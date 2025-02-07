@@ -11,3 +11,12 @@ config PHY_AIROHA_PCIE
 	  Say Y here to add support for Airoha AN7581 PCIe PHY driver.
 	  This driver creates the basic PHY instance and provides initialize
 	  callback for PCIe GEN3 port.
+
+config PHY_AIROHA_USB
+	tristate "Airoha AN7581 USB PHY driver"
+	depends on ARCH_AIROHA && OF
+	select GENERIC_PHY
+	select MFD_SYSCON
+	select REGMAP_MMIO
+	help
+	  Enable the USB2 and SuperSpeed PHYs on Airoha AN7581.
