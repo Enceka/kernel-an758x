@@ -8,6 +8,15 @@ menuconfig PINCTRL
 
 if PINCTRL
 
+config PINCTRL_AN7581
+	bool "Airoha AN7581 pin controller"
+	depends on ARCH_AIROHA
+	select GPIOLIB_IRQCHIP
+	select PINMUX
+	select GENERIC_PINCONF
+	select GENERIC_PINCTRL_GROUPS
+	select GENERIC_PINMUX_FUNCTIONS
+
 config GENERIC_PINCTRL_GROUPS
 	bool
 
