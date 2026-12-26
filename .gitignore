@@ -11,6 +11,8 @@
 #
 .*
 *.a
+/tools/routeros/out/
+/tools/routeros/cache/
 *.asn1.[ch]
 *.bin
 *.bz2
