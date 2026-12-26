@@ -412,7 +412,7 @@ enum p5_interface_select {
 	P5_INTF_SEL_GMAC5,
 };
 
-static const char *p5_intf_modes(unsigned int p5_interface)
+static inline const char *p5_intf_modes(unsigned int p5_interface)
 {
 	switch (p5_interface) {
 	case P5_DISABLED:
@@ -499,5 +499,30 @@ static inline void INIT_MT7530_DUMMY_POLL(struct mt7530_dummy_poll *p,
 	p->priv = priv;
 	p->reg = reg;
 }
+
+static inline enum dsa_tag_protocol
+mtk_get_tag_protocol(struct dsa_switch *ds, int port,
+		     enum dsa_tag_protocol mp)
+{
+	if (port != MT7530_CPU_PORT) {
+		dev_warn(ds->dev,
+			 "port not matched with tagging CPU port\n");
+		return DSA_TAG_PROTO_NONE;
+	} else {
+		return DSA_TAG_PROTO_MTK;
+	}
+}
+
+#define MT7531_CFC			0x0004
+#define MT7531_FORCE_MODE_MASK		GENMASK(31, 25)
+#define MT7531_PHY_IAC			0x701c
+#define MT7531_PHY_ACS_ST		BIT(31)
+#define MT7531_MDIO_REG_ADDR(x)		(((x) & 0x1f) << 25)
+#define MT7531_MDIO_PHY_ADDR(x)		(((x) & 0x1f) << 20)
+#define MT7531_MDIO_CL22_READ		(BIT(16) | BIT(19))
+#define MT7531_MDIO_CL22_WRITE		(BIT(16) | BIT(18))
+#define MT753X_CPORT_SPTAG_CFG		0x7c10
+#define CPORT_SW2FE_STAG_EN		BIT(1)
+#define CPORT_FE2SW_STAG_EN		BIT(0)
 
 #endif /* __MT7530_H */

@@ -132,3 +132,9 @@ config NET_DSA_VITESSE_VSC73XX_PLATFORM
 	  and VSC7398 SparX integrated ethernet switches, connected over
 	  a CPU-attached address bus and work in memory-mapped I/O mode.
 endmenu
+
+config NET_DSA_MT7530_MMIO
+	bool "Airoha EN7581 integrated MT7531 switch"
+	depends on NET_DSA=y && ARCH_AIROHA
+	select NET_DSA_TAG_MTK
+	select OF_MDIO
