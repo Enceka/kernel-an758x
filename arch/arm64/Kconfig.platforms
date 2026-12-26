@@ -313,3 +313,10 @@ config ARCH_ZYNQMP
 	  This enables support for Xilinx ZynqMP Family
 
 endmenu
+
+config ARCH_AIROHA
+	bool "Airoha ARM64 platforms"
+	select MFD_SYSCON
+	select RESET_CONTROLLER
+	select GPIOLIB
+	select PINCTRL

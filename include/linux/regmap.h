@@ -87,6 +87,13 @@ struct reg_sequence {
 	regmap_field_update_bits_base(field, ~0, val, NULL, false, false)
 #define	regmap_field_force_write(field, val) \
 	regmap_field_update_bits_base(field, ~0, val, NULL, false, true)
+#define regmap_set_bits(map, reg, mask) \
+	regmap_update_bits(map, reg, mask, mask)
+#define regmap_clear_bits(map, reg, mask) \
+	regmap_update_bits(map, reg, mask, 0)
+#define regmap_field_set_bits(field, mask) \
+	regmap_field_update_bits(field, mask, mask)
+
 #define	regmap_field_update_bits(field, mask, val)\
 	regmap_field_update_bits_base(field, mask, val, NULL, false, false)
 #define	regmap_field_force_update_bits(field, mask, val) \

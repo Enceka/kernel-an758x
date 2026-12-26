@@ -39,6 +39,9 @@
  *  reg |= FIELD_PREP(REG_FIELD_C, c);
  */
 
+#define FIELD_PREP_CONST(mask, val) \
+	((((typeof(mask))(val)) << __bf_shf(mask)) & (mask))
+
 #define __bf_shf(x) (__builtin_ffsll(x) - 1)
 
 #define __BF_FIELD_CHECK(_mask, _reg, _val, _pfx)			\
