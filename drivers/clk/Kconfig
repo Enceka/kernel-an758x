@@ -363,3 +363,7 @@ source "drivers/clk/uniphier/Kconfig"
 source "drivers/clk/zynqmp/Kconfig"
 
 endmenu
+
+config COMMON_CLK_EN7523
+	bool "Airoha EN7581 SCU clock and reset controller"
+	depends on ARCH_AIROHA
