@@ -12,29 +12,61 @@ import subprocess
 import time
 import tty
 
+RESOURCE = '/system/resource/print'
+LICENSE = '/system/license/print'
+ETHERNET = '/interface/ethernet/print'
+ADDRESS = '/ip/address/add address=10.0.2.15/24 interface=ether1'
+CHECK_ADDRESS = '/ip/address/print detail where interface=ether1'
+PING = '/ping 10.0.2.2 count=3'
+DIAGNOSTICS = '/system/shell cmd="dmesg; lsmod; uname -a; df -h"'
 COMMANDS = (
-    # The ARM64 image starts with identity arm64. Relogin under the test name.
     '/system/identity/set name=MikroTik',
     '/quit',
-    '/system/resource/print',
-    '/system/license/print',
-    '/interface/ethernet/print',
-    '/system/shell cmd="lsmod; uname -a; df -h"',
+    RESOURCE, ETHERNET, ADDRESS, CHECK_ADDRESS, PING, LICENSE, DIAGNOSTICS,
 )
-LINK_PROBE = (
-    '/system/shell cmd="ip link set eth0 up; ip addr add 10.0.2.15/24 dev eth0; '
-    'ip link show eth0; ping -c 2 10.0.2.2"'
-)
+KERNEL_FAULT = re.compile(rb'Kernel panic|\bOops:|BUG:|Unable to handle kernel|WARNING: CPU:')
+ETHER_ROW = re.compile(
+    rb'(?m)^[ \t]*\d+[ \t]+[A-Z ]*\bether1[ \t]+\d+[ \t]+'
+    rb'(?:[\da-fA-F]{2}:){5}[\da-fA-F]{2}\b')
 ANSI = re.compile(rb'\x1b\[[0-?]*[ -/]*[@-~]')
 PROMPT = rb'\[admin@[^\]]+\]\s*(?:/[^>]*?)?>\s*$'
 
 
-def run_console(proc, master, log, timeout, probe_link):
+def check_output(command, screen):
+    if command == RESOURCE:
+        if b'architecture-name: arm64' not in screen or b'board-name:' not in screen:
+            return 'missing ARM64 resource report'
+    elif command == ETHERNET:
+        if not ETHER_ROW.search(screen):
+            return 'missing ether1 row'
+    elif command == ADDRESS:
+        if b'failure:' in screen or b'input does not match' in screen:
+            return 'RouterOS rejected the IPv4 address'
+    elif command == CHECK_ADDRESS:
+        if not re.search(rb'\baddress=10\.0\.2\.15/24\s', screen):
+            return 'missing 10.0.2.15/24 on ether1'
+    elif command == PING:
+        if not re.search(rb'\bsent=3\s+received=3\s+packet-loss=0%', screen):
+            return 'RouterOS gateway ping failed'
+    elif command == LICENSE:
+        if b'expires-in:' in screen or not re.search(
+                rb'(?m)^\s*(?:level:\s*p-unlimited|nlevel:\s*6)\s*$', screen):
+            return 'permanent RouterOS license required'
+    elif command == DIAGNOSTICS:
+        for module in (b'packet_hook', b'switch', b'virtio_net'):
+            if not re.search(rb'(?m)^' + module + rb'\s+\d+\s+\d+', screen):
+                return 'missing module ' + module.decode()
+        if b'Linux ' not in screen or b'Filesystem' not in screen:
+            return 'missing uname or df output'
+        if not re.search(rb'\[\s*\d+\.\d+\]', screen):
+            return 'missing kernel log'
+
+
+def run_console(proc, master, log, timeout):
     deadline = time.monotonic() + timeout
     pending = b''
     commands = list(COMMANDS)
-    if probe_link:
-        commands.insert(-1, LINK_PROBE)
+    failures = []
     previous = None
     logged_in = False
     password_set = False
@@ -53,10 +85,12 @@ def run_console(proc, master, log, timeout, probe_link):
         if not data:
             break
         log.write(data)
-        pending = (pending + data)[-8192:]
+        pending += data
         screen = ANSI.sub(b'', pending).rstrip()
         if b'Kernel panic' in screen:
             raise RuntimeError('kernel panic')
+        if 'kernel fault' not in failures and KERNEL_FAULT.search(screen):
+            failures.append('kernel fault')
         if screen.endswith(b'Login:'):
             logged_in = screen.endswith(b'MikroTik Login:')
             reply = b'admin'
@@ -73,15 +107,14 @@ def run_console(proc, master, log, timeout, probe_link):
             # RouterOS repaints the prompt while echoing each command.
             if select.select([master], [], [], 0.5)[0]:
                 continue
-            if previous == LINK_PROBE and b'2 packets received' not in screen:
-                raise RuntimeError('QEMU gateway probe failed')
-            if previous == '/interface/ethernet/print' and b'MAC-ADDRESS' not in screen:
-                print('WARNING: no RouterOS Ethernet rows reported')
+            failure = check_output(previous, screen)
+            if failure:
+                failures.append(failure)
             if not commands:
                 if not logged_in:
-                    raise RuntimeError('MikroTik login prompt missing')
-                if b'Linux ' not in pending or b'Filesystem' not in pending:
-                    raise RuntimeError('missing uname or df output')
+                    failures.append('MikroTik login prompt missing')
+                if failures:
+                    raise RuntimeError(', '.join(failures))
                 return
             previous = commands.pop(0)
             reply = previous.encode()
@@ -96,17 +129,19 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--kernel', required=True)
     parser.add_argument('--initrd', required=True)
-    parser.add_argument('--log', required=True)
-    parser.add_argument('--probe-link', action='store_true',
-                        help='Configure eth0 in the guest and ping the QEMU user gateway')
+    parser.add_argument('--log', default='/workdir/ros-out/qemu-boot.log')
+    # Keep accepting the old opt-in flag. Both transports always run the probe.
+    parser.add_argument('--probe-link', action='store_true', help=argparse.SUPPRESS)
+    parser.add_argument('--transport', choices=('pci', 'mmio'), default='pci')
     parser.add_argument('--timeout', type=int, default=180)
     args = parser.parse_args()
+    nic = 'virtio-net-pci' if args.transport == 'pci' else 'virtio-net-device'
     qemu = [
         'qemu-system-aarch64', '-M', 'virt', '-cpu', 'cortex-a53',
         '-m', '512M', '-smp', '4', '-nographic', '-monitor', 'none',
         '-no-reboot', '-kernel', args.kernel, '-initrd', args.initrd,
         '-append', 'console=ttyAMA0 brd.max_part=8 ignore_loglevel',
-        '-netdev', 'user,id=n0', '-device', 'virtio-net-pci,netdev=n0',
+        '-netdev', 'user,id=n0', '-device', f'{nic},netdev=n0',
     ]
     master, slave = pty.openpty()
     tty.setraw(slave)
@@ -114,7 +149,7 @@ def main():
         proc = subprocess.Popen(qemu, stdin=slave, stdout=slave, stderr=slave)
         os.close(slave)
         try:
-            run_console(proc, master, log, args.timeout, args.probe_link)
+            run_console(proc, master, log, args.timeout)
         finally:
             proc.terminate()
             proc.wait()
