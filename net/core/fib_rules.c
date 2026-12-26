@@ -15,6 +15,9 @@
 #include <net/fib_rules.h>
 #include <net/ip_tunnels.h>
 
+DEFINE_STATIC_KEY_FALSE(policy_routing);
+EXPORT_SYMBOL_GPL(policy_routing);
+
 static const struct fib_kuid_range fib_kuid_range_unset = {
 	KUIDT_INIT(0),
 	KUIDT_INIT(~0),
@@ -65,6 +68,7 @@ int fib_default_rule_add(struct fib_rules_ops *ops,
 	/* The lock is not required here, the list in unreacheable
 	 * at the moment this function is called */
 	list_add_tail(&r->list, &ops->rules_list);
+	static_branch_inc(&policy_routing);
 	return 0;
 }
 EXPORT_SYMBOL(fib_default_rule_add);
@@ -178,6 +182,7 @@ static void fib_rules_cleanup_ops(struct fib_rules_ops *ops)
 
 	list_for_each_entry_safe(rule, tmp, &ops->rules_list, list) {
 		list_del_rcu(&rule->list);
+		static_branch_dec(&policy_routing);
 		if (ops->delete)
 			ops->delete(rule);
 		fib_rule_put(rule);
@@ -798,6 +803,7 @@ int fib_nl_newrule(struct sk_buff *skb, struct nlmsghdr *nlh,
 		last = r;
 	}
 
+	static_branch_inc(&policy_routing);
 	if (last)
 		list_add_rcu(&rule->list, &last->list);
 	else
@@ -896,6 +902,7 @@ int fib_nl_delrule(struct sk_buff *skb, struct nlmsghdr *nlh,
 		ip_tunnel_unneed_metadata();
 
 	list_del_rcu(&rule->list);
+	static_branch_dec(&policy_routing);
 
 	if (rule->action == FR_ACT_GOTO) {
 		ops->nr_goto_rules--;
@@ -1145,8 +1152,6 @@ skip:
 	return skb->len;
 }
 
-DEFINE_STATIC_KEY_FALSE(policy_routing);
-EXPORT_SYMBOL_GPL(policy_routing);
 static void notify_rule_change(int event, struct fib_rule *rule,
 			       struct fib_rules_ops *ops, struct nlmsghdr *nlh,
 			       u32 pid)
@@ -1155,12 +1160,6 @@ static void notify_rule_change(int event, struct fib_rule *rule,
 	struct sk_buff *skb;
 	int err = -ENOBUFS;
 
-	if (event == RTM_NEWRULE) {
-		static_branch_inc(&policy_routing);
-	}
-	else {
-		static_branch_dec(&policy_routing);
-	}
 	net = ops->fro_net;
 	skb = nlmsg_new(fib_rule_nlmsg_size(ops, rule), GFP_KERNEL);
 	if (skb == NULL)
@@ -1263,7 +1262,7 @@ static struct pernet_operations fib_rules_net_ops = {
 static int __init fib_rules_init(void)
 {
 	int err;
-	static_branch_inc(&policy_routing);
+
 	rtnl_register(PF_UNSPEC, RTM_NEWRULE, fib_nl_newrule, NULL, 0);
 	rtnl_register(PF_UNSPEC, RTM_DELRULE, fib_nl_delrule, NULL, 0);
 	rtnl_register(PF_UNSPEC, RTM_GETRULE, NULL, fib_nl_dumprule, 0);
