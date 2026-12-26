@@ -574,3 +574,8 @@ config NET_FAILOVER
 	  datapath when the VF is unplugged.
 
 endif # NETDEVICES
+
+config PCS_AIROHA_AN7581
+	bool "Airoha AN7581 Ethernet PCS"
+	depends on ARCH_AIROHA
+	select PHYLINK
