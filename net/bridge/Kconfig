@@ -50,6 +50,7 @@ config BRIDGE_IGMP_SNOOPING
 
 config BRIDGE_VLAN_FILTERING
 	bool "VLAN filtering"
+	depends on BRIDGE=y || NET_DSA!=y
 	depends on BRIDGE
 	depends on VLAN_8021Q
 	default n

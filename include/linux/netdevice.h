@@ -2015,7 +2015,7 @@ struct net_device {
 	struct vlan_info __rcu	*vlan_info_alt;
 #endif
 #endif
-#if IS_ENABLED(CONFIG_NET_DSA)
+#if IS_ENABLED(CONFIG_NET_DSA) && !defined(CONFIG_ROUTEROS_725_ABI)
 	struct dsa_port		*dsa_ptr;
 #endif
 #if IS_ENABLED(CONFIG_TIPC)
@@ -2183,7 +2183,13 @@ struct net_device {
 	struct list_head	net_notifier_list;
 #ifdef CONFIG_ROUTEROS_725_ABI
 	/* virtnet_open expects the private area at 0x880. */
+#if IS_ENABLED(CONFIG_NET_DSA)
+	/* Keep protocol pointers and the private area at their 7.25 offsets. */
+	struct dsa_port		*dsa_ptr;
+	u8			ros_reserved[56 - sizeof(void *)];
+#else
 	u8			ros_reserved[56];
+#endif
 #endif
 };
 #define to_net_dev(d) container_of(d, struct net_device, dev)
