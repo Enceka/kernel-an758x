@@ -1985,6 +1985,15 @@ menuconfig MODULES
 
 if MODULES
 
+config ROUTEROS_725_ABI
+	bool "RouterOS 7.25 ARM64 module ABI"
+	depends on ARM64 && COMPAT && NET
+	help
+	  Provide the exported hooks and network device layout used by
+	  RouterOS 7.25 ARM64 modules. Use with qemu_ros_defconfig.
+	  The jiffies, ticker and switch modules require ordinary exports
+	  for selected GPL-only timer, workqueue, GPIO and networking APIs.
+
 config MODULE_FORCE_LOAD
 	bool "Forced module loading"
 	default n

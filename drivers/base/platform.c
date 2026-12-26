@@ -9,6 +9,7 @@
  * information.
  */
 
+#include <linux/ros_export.h>
 #include <linux/string.h>
 #include <linux/platform_device.h>
 #include <linux/of_device.h>
@@ -768,7 +769,7 @@ int __platform_driver_register(struct platform_driver *drv,
 
 	return driver_register(&drv->driver);
 }
-EXPORT_SYMBOL_GPL(__platform_driver_register);
+EXPORT_SYMBOL_ROS(__platform_driver_register);
 
 /**
  * platform_driver_unregister - unregister a driver for platform-level devices
@@ -778,7 +779,7 @@ void platform_driver_unregister(struct platform_driver *drv)
 {
 	driver_unregister(&drv->driver);
 }
-EXPORT_SYMBOL_GPL(platform_driver_unregister);
+EXPORT_SYMBOL_ROS(platform_driver_unregister);
 
 /**
  * __platform_driver_probe - register driver for non-hotpluggable device

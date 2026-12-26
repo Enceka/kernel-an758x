@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0
+#include <linux/ros_export.h>
 #include <linux/gpio/consumer.h>
 #include <linux/gpio/driver.h>
 
@@ -10,7 +11,7 @@ void gpio_free(unsigned gpio)
 {
 	gpiod_free(gpio_to_desc(gpio));
 }
-EXPORT_SYMBOL_GPL(gpio_free);
+EXPORT_SYMBOL_ROS(gpio_free);
 
 /**
  * gpio_request_one - request a single GPIO with initial configuration
@@ -75,7 +76,7 @@ int gpio_request(unsigned gpio, const char *label)
 
 	return gpiod_request(desc, label);
 }
-EXPORT_SYMBOL_GPL(gpio_request);
+EXPORT_SYMBOL_ROS(gpio_request);
 
 /**
  * gpio_request_array - request multiple GPIOs in a single call

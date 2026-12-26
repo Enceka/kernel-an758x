@@ -22,6 +22,7 @@
  *	et. al.
  */
 
+#include <linux/ros_export.h>
 #include <linux/cpu.h>
 #include <linux/export.h>
 #include <linux/percpu.h>
@@ -948,7 +949,7 @@ u64 hrtimer_forward(struct hrtimer *timer, ktime_t now, ktime_t interval)
 
 	return orun;
 }
-EXPORT_SYMBOL_GPL(hrtimer_forward);
+EXPORT_SYMBOL_ROS(hrtimer_forward);
 
 /*
  * enqueue_hrtimer - internal function to (re)start a timer
@@ -1135,7 +1136,7 @@ void hrtimer_start_range_ns(struct hrtimer *timer, ktime_t tim,
 
 	unlock_hrtimer_base(timer, &flags);
 }
-EXPORT_SYMBOL_GPL(hrtimer_start_range_ns);
+EXPORT_SYMBOL_ROS(hrtimer_start_range_ns);
 
 /**
  * hrtimer_try_to_cancel - try to deactivate a timer
@@ -1282,7 +1283,7 @@ int hrtimer_cancel(struct hrtimer *timer)
 	} while (ret < 0);
 	return ret;
 }
-EXPORT_SYMBOL_GPL(hrtimer_cancel);
+EXPORT_SYMBOL_ROS(hrtimer_cancel);
 
 /**
  * hrtimer_get_remaining - get remaining time for the timer
@@ -1427,7 +1428,7 @@ void hrtimer_init(struct hrtimer *timer, clockid_t clock_id,
 	debug_init(timer, clock_id, mode);
 	__hrtimer_init(timer, clock_id, mode);
 }
-EXPORT_SYMBOL_GPL(hrtimer_init);
+EXPORT_SYMBOL_ROS(hrtimer_init);
 
 /*
  * A timer is active, when it is enqueued into the rbtree or the

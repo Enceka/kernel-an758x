@@ -421,6 +421,7 @@ void kernel_log_message(unsigned *topics, const char *format, ...) {
 		symbol_put(vlog_message);
 	}
 }
+EXPORT_SYMBOL(kernel_log_message);
 
 /*******************************************************************************
  *
@@ -3576,10 +3577,12 @@ static struct sk_buff *validate_xmit_vlan(struct sk_buff *skb,
 
 int (*rx_handler_hook)(struct sk_buff *);
 int (*tx_handler_hook)(struct sk_buff *);
+int (*netif_receive_try_fp)(struct sk_buff *);
 struct static_key rx_handler_jump = STATIC_KEY_INIT_FALSE;
 struct static_key tx_handler_jump = STATIC_KEY_INIT_FALSE;
 EXPORT_SYMBOL(rx_handler_hook);
 EXPORT_SYMBOL(tx_handler_hook);
+EXPORT_SYMBOL(netif_receive_try_fp);
 EXPORT_SYMBOL(rx_handler_jump);
 EXPORT_SYMBOL(tx_handler_jump);
 

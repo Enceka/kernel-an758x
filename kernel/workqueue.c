@@ -25,6 +25,7 @@
  * Please read Documentation/core-api/workqueue.rst for details.
  */
 
+#include <linux/ros_export.h>
 #include <linux/export.h>
 #include <linux/kernel.h>
 #include <linux/sched.h>
@@ -3165,7 +3166,7 @@ bool cancel_work_sync(struct work_struct *work)
 {
 	return __cancel_work_timer(work, false);
 }
-EXPORT_SYMBOL_GPL(cancel_work_sync);
+EXPORT_SYMBOL_ROS(cancel_work_sync);
 
 /**
  * flush_delayed_work - wait for a dwork to finish executing the last queueing
@@ -4315,7 +4316,7 @@ err_destroy:
 	destroy_workqueue(wq);
 	return NULL;
 }
-EXPORT_SYMBOL_GPL(alloc_workqueue);
+EXPORT_SYMBOL_ROS(alloc_workqueue);
 
 static bool pwq_busy(struct pool_workqueue *pwq)
 {
@@ -4426,7 +4427,7 @@ void destroy_workqueue(struct workqueue_struct *wq)
 		put_pwq_unlocked(pwq);
 	}
 }
-EXPORT_SYMBOL_GPL(destroy_workqueue);
+EXPORT_SYMBOL_ROS(destroy_workqueue);
 
 /**
  * workqueue_set_max_active - adjust max_active of a workqueue

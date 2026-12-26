@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0
+#include <linux/ros_export.h>
 #include <linux/bitmap.h>
 #include <linux/kernel.h>
 #include <linux/module.h>
@@ -127,7 +128,7 @@ struct gpio_desc *gpio_to_desc(unsigned gpio)
 
 	return NULL;
 }
-EXPORT_SYMBOL_GPL(gpio_to_desc);
+EXPORT_SYMBOL_ROS(gpio_to_desc);
 
 /**
  * gpiochip_get_desc - get the GPIO descriptor corresponding to the given
@@ -3205,7 +3206,7 @@ int gpiod_direction_output_raw(struct gpio_desc *desc, int value)
 	VALIDATE_DESC(desc);
 	return gpiod_direction_output_raw_commit(desc, value);
 }
-EXPORT_SYMBOL_GPL(gpiod_direction_output_raw);
+EXPORT_SYMBOL_ROS(gpiod_direction_output_raw);
 
 /**
  * gpiod_direction_output - set the GPIO direction to output
@@ -3548,7 +3549,7 @@ int gpiod_get_raw_value(const struct gpio_desc *desc)
 	WARN_ON(desc->gdev->chip->can_sleep);
 	return gpiod_get_raw_value_commit(desc);
 }
-EXPORT_SYMBOL_GPL(gpiod_get_raw_value);
+EXPORT_SYMBOL_ROS(gpiod_get_raw_value);
 
 /**
  * gpiod_get_value() - return a gpio's value
@@ -3833,7 +3834,7 @@ void gpiod_set_raw_value(struct gpio_desc *desc, int value)
 	WARN_ON(desc->gdev->chip->can_sleep);
 	gpiod_set_raw_value_commit(desc, value);
 }
-EXPORT_SYMBOL_GPL(gpiod_set_raw_value);
+EXPORT_SYMBOL_ROS(gpiod_set_raw_value);
 
 /**
  * gpiod_set_value_nocheck() - set a GPIO line value without checking

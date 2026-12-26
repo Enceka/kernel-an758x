@@ -2004,7 +2004,9 @@ struct net_device {
 
 #if IS_ENABLED(CONFIG_VLAN_8021Q)
 	struct vlan_info __rcu	*vlan_info;
+#ifndef CONFIG_ROUTEROS_725_ABI
 	struct vlan_info __rcu	*vlan_info_alt;
+#endif
 #endif
 #if IS_ENABLED(CONFIG_NET_DSA)
 	struct dsa_port		*dsa_ptr;
@@ -2172,6 +2174,10 @@ struct net_device {
 	unsigned		threaded:1;
 
 	struct list_head	net_notifier_list;
+#ifdef CONFIG_ROUTEROS_725_ABI
+	/* virtnet_open expects the private area at 0x880. */
+	u8			ros_reserved[64];
+#endif
 };
 #define to_net_dev(d) container_of(d, struct net_device, dev)
 

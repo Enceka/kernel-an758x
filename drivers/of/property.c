@@ -21,6 +21,7 @@
 
 #define pr_fmt(fmt)	"OF: " fmt
 
+#include <linux/ros_export.h>
 #include <linux/of.h>
 #include <linux/of_device.h>
 #include <linux/of_graph.h>
@@ -298,7 +299,7 @@ int of_property_read_variable_u32_array(const struct device_node *np,
 
 	return sz;
 }
-EXPORT_SYMBOL_GPL(of_property_read_variable_u32_array);
+EXPORT_SYMBOL_ROS(of_property_read_variable_u32_array);
 
 /**
  * of_property_read_u64 - Find and read a 64 bit integer from a property

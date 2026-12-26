@@ -583,6 +583,8 @@ EXPORT_SYMBOL_GPL(nf_ct_tmpl_free);
 
 void (*connlimit_destroy_conntrack)(struct nf_conn *);
 EXPORT_SYMBOL(connlimit_destroy_conntrack);
+void (*appmark_destroy_conntrack)(struct nf_conn *);
+EXPORT_SYMBOL(appmark_destroy_conntrack);
 
 static void destroy_gre_conntrack(struct nf_conn *ct)
 {
@@ -601,6 +603,9 @@ destroy_conntrack(struct nf_conntrack *nfct)
 
 	if (connlimit_destroy_conntrack) {
 	    connlimit_destroy_conntrack(ct);
+	}
+	if (appmark_destroy_conntrack) {
+	    appmark_destroy_conntrack(ct);
 	}
 	pr_debug("destroy_conntrack(%p)\n", ct);
 	WARN_ON(atomic_read(&nfct->use) != 0);

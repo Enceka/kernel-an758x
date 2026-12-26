@@ -160,6 +160,10 @@ struct net {
 #ifdef CONFIG_WEXT_CORE
 	struct sk_buff_head	wext_nlevents;
 #endif
+#ifdef CONFIG_ROUTEROS_725_ABI
+	/* Reserve the vendor namespace extension before net_generic(). */
+	u8			ros_reserved[216];
+#endif
 	struct net_generic __rcu	*gen;
 
 	struct bpf_prog __rcu	*flow_dissector_prog;

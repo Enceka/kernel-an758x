@@ -5,6 +5,7 @@
  * Copyright (c) 2014-2015 Scott Feldman <sfeldma@gmail.com>
  */
 
+#include <linux/ros_export.h>
 #include <linux/kernel.h>
 #include <linux/types.h>
 #include <linux/init.h>
@@ -386,7 +387,7 @@ int register_switchdev_notifier(struct notifier_block *nb)
 {
 	return atomic_notifier_chain_register(&switchdev_notif_chain, nb);
 }
-EXPORT_SYMBOL_GPL(register_switchdev_notifier);
+EXPORT_SYMBOL_ROS(register_switchdev_notifier);
 
 /**
  *	unregister_switchdev_notifier - Unregister notifier
@@ -398,7 +399,7 @@ int unregister_switchdev_notifier(struct notifier_block *nb)
 {
 	return atomic_notifier_chain_unregister(&switchdev_notif_chain, nb);
 }
-EXPORT_SYMBOL_GPL(unregister_switchdev_notifier);
+EXPORT_SYMBOL_ROS(unregister_switchdev_notifier);
 
 /**
  *	call_switchdev_notifiers - Call notifiers
@@ -424,7 +425,7 @@ int register_switchdev_blocking_notifier(struct notifier_block *nb)
 
 	return blocking_notifier_chain_register(chain, nb);
 }
-EXPORT_SYMBOL_GPL(register_switchdev_blocking_notifier);
+EXPORT_SYMBOL_ROS(register_switchdev_blocking_notifier);
 
 int unregister_switchdev_blocking_notifier(struct notifier_block *nb)
 {
@@ -432,7 +433,7 @@ int unregister_switchdev_blocking_notifier(struct notifier_block *nb)
 
 	return blocking_notifier_chain_unregister(chain, nb);
 }
-EXPORT_SYMBOL_GPL(unregister_switchdev_blocking_notifier);
+EXPORT_SYMBOL_ROS(unregister_switchdev_blocking_notifier);
 
 int call_switchdev_blocking_notifiers(unsigned long val, struct net_device *dev,
 				      struct switchdev_notifier_info *info,
@@ -500,7 +501,7 @@ int switchdev_handle_port_obj_add(struct net_device *dev,
 		err = 0;
 	return err;
 }
-EXPORT_SYMBOL_GPL(switchdev_handle_port_obj_add);
+EXPORT_SYMBOL_ROS(switchdev_handle_port_obj_add);
 
 static int __switchdev_handle_port_obj_del(struct net_device *dev,
 			struct switchdev_notifier_port_obj_info *port_obj_info,
@@ -549,7 +550,7 @@ int switchdev_handle_port_obj_del(struct net_device *dev,
 		err = 0;
 	return err;
 }
-EXPORT_SYMBOL_GPL(switchdev_handle_port_obj_del);
+EXPORT_SYMBOL_ROS(switchdev_handle_port_obj_del);
 
 static int __switchdev_handle_port_attr_set(struct net_device *dev,
 			struct switchdev_notifier_port_attr_info *port_attr_info,
@@ -600,4 +601,4 @@ int switchdev_handle_port_attr_set(struct net_device *dev,
 		err = 0;
 	return err;
 }
-EXPORT_SYMBOL_GPL(switchdev_handle_port_attr_set);
+EXPORT_SYMBOL_ROS(switchdev_handle_port_attr_set);
