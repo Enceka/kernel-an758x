@@ -10,6 +10,7 @@
  */
 
 #include <linux/export.h>
+#include <linux/ethtool.h>
 #include <linux/fs.h>
 #include <linux/kernel.h>
 #include <linux/netdevice.h>
@@ -19,6 +20,9 @@
 #include <net/net_namespace.h>
 
 /* Binary offsets used by packet_hook and virtio_net. */
+static_assert(offsetof(struct ethtool_ops, get_drvinfo) == 8);
+static_assert(offsetof(struct ethtool_ops, get_ethtool_stats) == 176);
+static_assert(offsetof(struct ethtool_ops, get_link_ksettings) == 416);
 static_assert(offsetof(struct net_device, dev_addr) == 768);
 static_assert(offsetof(struct net_device, dev) == 1224);
 static_assert(offsetof(struct net_device, fp) == 0x6f8);
