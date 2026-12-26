@@ -518,3 +518,7 @@ config MICREL_KS8995MA
 config MAXLINEAR_GPHY
 	bool "MaxLinear GPY211C PHY"
 	depends on PHYLIB=y
+
+config MEDIATEK_GE_PHY
+	bool "MediaTek MT7531 integrated gigabit PHY"
+	depends on PHYLIB=y
