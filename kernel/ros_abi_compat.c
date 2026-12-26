@@ -26,6 +26,9 @@ static_assert(offsetof(struct ethtool_ops, get_link_ksettings) == 416);
 static_assert(offsetof(struct net_device, dev_addr) == 768);
 static_assert(offsetof(struct net_device, dev) == 1224);
 static_assert(offsetof(struct net_device, fp) == 0x6f8);
+static_assert(offsetof(struct net_device, fp.fp_counter_725) == 1912);
+static_assert(offsetof(struct net_device, fp.queue_stopped_drop) == 1920);
+static_assert(offsetof(struct fp_dev_pcpu_stats, queue_stopped_drop) == 36);
 static_assert(sizeof(struct net_device) == 0x880);
 /* jf_open stores its context here, before the epoll lists. */
 static_assert(offsetof(struct file, private_data) == 200);

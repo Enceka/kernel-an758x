@@ -1654,6 +1654,22 @@ nest_cancel:
 	return ret;
 }
 
+/* 7.25 inserts a 64-bit fast path counter before the last drop count.
+ * Keep the original compact UAPI layout for older RouterOS builds.
+ */
+#ifdef CONFIG_ROUTEROS_725_ABI
+struct ros_compact_tail {
+	__u64 fp_counter;
+	__u32 tx_queue_drops;
+} __packed;
+
+#define ROS_TAIL_OFFSET offsetof(struct rtnl_link_compact, stats.tx_queue_drops)
+#define COMPACT_LINK_SIZE (ROS_TAIL_OFFSET + sizeof(struct ros_compact_tail))
+static_assert(COMPACT_LINK_SIZE == 140);
+#else
+#define COMPACT_LINK_SIZE sizeof(struct rtnl_link_compact)
+#endif
+
 static int rtnl_fill_ifinfo(struct sk_buff *skb,
 			    struct net_device *dev, struct net *src_net,
 			    int type, u32 pid, u32 seq, u32 change,
@@ -1669,7 +1685,9 @@ static int rtnl_fill_ifinfo(struct sk_buff *skb,
 		struct rtnl_link_stats64 temp;
 		const struct rtnl_link_stats64 *stats;
 		struct rtnl_link_compact *lc;
-		nlh = nlmsg_put(skb, pid, seq, type, sizeof(*lc), flags);
+		u32 drops;
+
+		nlh = nlmsg_put(skb, pid, seq, type, COMPACT_LINK_SIZE, flags);
 		if (nlh == NULL)
 			return -EMSGSIZE;
 		lc = nlmsg_data(nlh);
@@ -1690,7 +1708,7 @@ static int rtnl_fill_ifinfo(struct sk_buff *skb,
 		lc->name_type = IFLA_IFNAME;
 		memcpy(lc->name, dev->name, sizeof(lc->name));
 
-		lc->rest_len = sizeof(struct rtnl_link_compact) - offsetof(struct rtnl_link_compact, rest_len);
+		lc->rest_len = COMPACT_LINK_SIZE - offsetof(struct rtnl_link_compact, rest_len);
 		lc->rest_type = 0xff;
 		lc->mtu = dev->mtu;
 		lc->l2mtu = dev->l2mtu;
@@ -1709,8 +1727,17 @@ static int rtnl_fill_ifinfo(struct sk_buff *skb,
 		lc->stats.fp_tx_packets = dev->fp.fp_tx_packet;
 		lc->stats.fp_rx_bytes = dev->fp.fp_rx_byte;
 		lc->stats.fp_tx_bytes = dev->fp.fp_tx_byte;
-		lc->stats.tx_queue_drops = dev->fp.queue_stopped_drop +
-		    dev->qdisc->qstats.drops;
+		drops = dev->fp.queue_stopped_drop + dev->qdisc->qstats.drops;
+#ifdef CONFIG_ROUTEROS_725_ABI
+		{
+			struct ros_compact_tail *tail = nlmsg_data(nlh) + ROS_TAIL_OFFSET;
+
+			tail->fp_counter = dev->fp.fp_counter_725;
+			tail->tx_queue_drops = drops;
+		}
+#else
+		lc->stats.tx_queue_drops = drops;
+#endif
 		nlmsg_end(skb, nlh);
 		return 0;
 	}

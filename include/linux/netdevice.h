@@ -1845,6 +1845,9 @@ struct fp_dev_pcpu_stats {
     u32 fp_tx_packet;
     u32 fp_rx_byte;
     u32 fp_tx_byte;
+#ifdef CONFIG_ROUTEROS_725_ABI
+    u32 fp_counter_725;
+#endif
     u32 queue_stopped_drop;
     u32 tx_drop;
     u32 prev_fp_tx_packet;
@@ -1867,6 +1870,10 @@ struct fp_dev {
 	u64 fp_tx_packet;
 	u64 fp_rx_byte;
 	u64 fp_tx_byte;
+#ifdef CONFIG_ROUTEROS_725_ABI
+	/* packet_hook aggregates the extra per-CPU counter here. */
+	u64 fp_counter_725;
+#endif
 	u64 queue_stopped_drop;
 	u64 tx_drop;
 };
@@ -2176,7 +2183,7 @@ struct net_device {
 	struct list_head	net_notifier_list;
 #ifdef CONFIG_ROUTEROS_725_ABI
 	/* virtnet_open expects the private area at 0x880. */
-	u8			ros_reserved[64];
+	u8			ros_reserved[56];
 #endif
 };
 #define to_net_dev(d) container_of(d, struct net_device, dev)
