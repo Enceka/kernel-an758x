@@ -533,9 +533,18 @@ static netdev_tx_t dsa_slave_xmit(struct sk_buff *skb, struct net_device *dev)
 static void dsa_slave_get_drvinfo(struct net_device *dev,
 				  struct ethtool_drvinfo *drvinfo)
 {
+	struct dsa_port *dp = dsa_slave_to_port(dev);
+
 	strlcpy(drvinfo->driver, "dsa", sizeof(drvinfo->driver));
 	strlcpy(drvinfo->fw_version, "N/A", sizeof(drvinfo->fw_version));
-	strlcpy(drvinfo->bus_info, "platform", sizeof(drvinfo->bus_info));
+	/* RouterOS merges ports with the same bus identity. */
+	if (IS_ENABLED(CONFIG_ROUTEROS_725_ABI) &&
+	    of_property_read_bool(dp->dn, "ros-name"))
+		snprintf(drvinfo->bus_info, sizeof(drvinfo->bus_info),
+			 "dsa-%x:%x:%x", dp->ds->dst->index, dp->ds->index,
+			 dp->index);
+	else
+		strlcpy(drvinfo->bus_info, "platform", sizeof(drvinfo->bus_info));
 }
 
 static int dsa_slave_get_regs_len(struct net_device *dev)
@@ -1382,6 +1391,11 @@ int dsa_slave_create(struct dsa_port *port)
 
 	if (!ds->num_tx_queues)
 		ds->num_tx_queues = 1;
+
+	/* nova/bin/net discovers ethN, then reads the port's ros-name. */
+	if (IS_ENABLED(CONFIG_ROUTEROS_725_ABI) &&
+	    of_property_read_bool(port->dn, "ros-name"))
+		name = "eth%d";
 
 	slave_dev = alloc_netdev_mqs(sizeof(struct dsa_slave_priv), name,
 				     NET_NAME_UNKNOWN, ether_setup,
