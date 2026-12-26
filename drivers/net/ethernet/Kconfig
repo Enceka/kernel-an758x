@@ -188,3 +188,11 @@ source "drivers/net/ethernet/xilinx/Kconfig"
 source "drivers/net/ethernet/xircom/Kconfig"
 
 endif # ETHERNET
+
+config NET_AIROHA
+	bool "Airoha EN7581 Ethernet"
+	depends on ARCH_AIROHA && NETDEVICES && ETHERNET
+	select PAGE_POOL
+	select PHYLINK
+	select PCS_AIROHA_AN7581
+	select OF_MDIO

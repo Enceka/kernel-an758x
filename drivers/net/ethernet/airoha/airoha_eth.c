@@ -1674,3 +1674,218 @@ static const struct net_device_ops airoha_netdev_ops = {
 	.ndo_set_mac_address = airoha_change_mac,
 	.ndo_validate_addr = eth_validate_addr,
 };
+
+static void airoha_drvinfo(struct net_device *ndev, struct ethtool_drvinfo *info)
+{
+	struct airoha_mac *mac = netdev_priv(ndev);
+
+	strscpy(info->driver, "airoha_eth", sizeof(info->driver));
+	snprintf(info->bus_info, sizeof(info->bus_info), "airoha-gdm%u", mac->id);
+}
+
+static int airoha_ksettings(struct net_device *ndev,
+			    struct ethtool_link_ksettings *cmd)
+{
+	struct airoha_mac *mac = netdev_priv(ndev);
+
+	return phylink_ethtool_ksettings_get(mac->phylink, cmd);
+}
+
+static const struct ethtool_ops airoha_ethtool_ops = {
+	.get_drvinfo = airoha_drvinfo,
+	.get_link = ethtool_op_get_link,
+	.get_link_ksettings = airoha_ksettings,
+};
+
+static int airoha_add_mac(struct airoha_eth *eth, struct device_node *np)
+{
+	struct net_device *ndev;
+	struct airoha_mac *mac;
+	phy_interface_t mode;
+	const u8 *addr;
+	u32 id;
+	int ret;
+
+	if (of_property_read_u32(np, "reg", &id) ||
+	    (id != AIROHA_GDM1_IDX && id != AIROHA_GDM4_IDX) || eth->ports[id - 1])
+		return -EINVAL;
+	ret = of_get_phy_mode(np, &mode);
+	if (ret)
+		return ret;
+
+	ndev = devm_alloc_etherdev(eth->dev, sizeof(*mac));
+	if (!ndev)
+		return -ENOMEM;
+	SET_NETDEV_DEV(ndev, eth->dev);
+	ndev->dev.of_node = np;
+	ndev->netdev_ops = &airoha_netdev_ops;
+	ndev->ethtool_ops = &airoha_ethtool_ops;
+	ndev->max_mtu = ETH_DATA_LEN + MTK_HDR_LEN;
+	mac = netdev_priv(ndev);
+	mac->id = id;
+	mac->eth = eth;
+	mac->qdma = &eth->qdma[id == AIROHA_GDM4_IDX];
+	ndev->irq = mac->qdma->irq_banks[0].irq;
+	if (id == AIROHA_GDM4_IDX) {
+		mac->pcs = airoha_pcs_get(np);
+		if (IS_ERR(mac->pcs))
+			return PTR_ERR(mac->pcs);
+	}
+
+	addr = of_get_mac_address(np);
+	if (!IS_ERR_OR_NULL(addr) && is_valid_ether_addr(addr)) {
+		ether_addr_copy(ndev->dev_addr, addr);
+	} else {
+		u8 fallback[ETH_ALEN] = { 0x02, 0x75, 0x81, 0x55, 0x85, id };
+
+		ether_addr_copy(ndev->dev_addr, fallback);
+	}
+	mac->config.dev = &ndev->dev;
+	mac->config.type = PHYLINK_NETDEV;
+	mac->phylink = phylink_create(&mac->config, of_fwnode_handle(np), mode,
+				      &airoha_link_ops);
+	if (IS_ERR(mac->phylink))
+		return PTR_ERR(mac->phylink);
+	netif_carrier_off(ndev);
+	eth->ports[id - 1] = ndev;
+	return 0;
+}
+
+static int airoha_reset(struct device *dev)
+{
+	static const char * const names[] = {
+		"hsi0-mac", "hsi1-mac", "hsi-mac", "xfp-mac", "fe", "pdma", "qdma",
+	};
+	struct reset_control *rst[ARRAY_SIZE(names)];
+	int i, ret;
+
+	for (i = 0; i < ARRAY_SIZE(names); i++) {
+		rst[i] = devm_reset_control_get_exclusive(dev, names[i]);
+		if (IS_ERR(rst[i]))
+			return PTR_ERR(rst[i]);
+	}
+	for (i = 0; i < ARRAY_SIZE(names); i++) {
+		ret = reset_control_assert(rst[i]);
+		if (ret)
+			return ret;
+	}
+	for (i = 0; i < ARRAY_SIZE(names); i++) {
+		if (i == 4)
+			msleep(20);
+		ret = reset_control_deassert(rst[i]);
+		if (ret)
+			return ret;
+	}
+	msleep(20);
+	return 0;
+}
+
+static int airoha_probe(struct platform_device *pdev)
+{
+	struct device *dev = &pdev->dev;
+	struct device_node *np;
+	struct airoha_eth *eth;
+	int i, j, ret;
+
+	eth = devm_kzalloc(dev, sizeof(*eth), GFP_KERNEL);
+	if (!eth)
+		return -ENOMEM;
+	eth->dev = dev;
+	ret = dma_set_mask_and_coherent(dev, DMA_BIT_MASK(32));
+	if (ret)
+		return ret;
+	eth->fe_regs = devm_platform_ioremap_resource_byname(pdev, "fe");
+	if (IS_ERR(eth->fe_regs))
+		return PTR_ERR(eth->fe_regs);
+	eth->napi_dev = devm_kzalloc(dev, sizeof(*eth->napi_dev), GFP_KERNEL);
+	if (!eth->napi_dev)
+		return -ENOMEM;
+	init_dummy_netdev(eth->napi_dev);
+	ret = airoha_reset(dev);
+	if (ret)
+		return ret;
+	ret = airoha_fe_init(eth);
+	if (ret)
+		return ret;
+	for (i = 0; i < ARRAY_SIZE(eth->qdma); i++) {
+		ret = airoha_qdma_init(pdev, eth, &eth->qdma[i]);
+		if (ret)
+			goto cleanup;
+	}
+	for_each_available_child_of_node(dev->of_node, np) {
+		if (!of_device_is_compatible(np, "airoha,eth-mac"))
+			continue;
+		ret = airoha_add_mac(eth, np);
+		if (ret) {
+			of_node_put(np);
+			goto cleanup;
+		}
+	}
+
+	for (i = 0; i < ARRAY_SIZE(eth->qdma); i++)
+		airoha_qdma_start_napi(&eth->qdma[i]);
+	set_bit(DEV_STATE_INITIALIZED, &eth->state);
+	for (i = 0; i < ARRAY_SIZE(eth->qdma); i++)
+		airoha_qdma_set(&eth->qdma[i], REG_QDMA_GLOBAL_CFG,
+				GLOBAL_CFG_TX_DMA_EN_MASK | GLOBAL_CFG_RX_DMA_EN_MASK);
+
+	for (i = 0; i < ARRAY_SIZE(eth->ports); i++) {
+		if (!eth->ports[i])
+			continue;
+		ret = register_netdev(eth->ports[i]);
+		if (ret)
+			goto unregister;
+	}
+	return 0;
+
+unregister:
+	while (i--)
+		if (eth->ports[i])
+			unregister_netdev(eth->ports[i]);
+	clear_bit(DEV_STATE_INITIALIZED, &eth->state);
+	for (i = 0; i < ARRAY_SIZE(eth->qdma); i++) {
+		struct airoha_qdma *qdma = &eth->qdma[i];
+		u32 status;
+
+		airoha_qdma_clear(qdma, REG_QDMA_GLOBAL_CFG,
+				  GLOBAL_CFG_TX_DMA_EN_MASK | GLOBAL_CFG_RX_DMA_EN_MASK);
+		if (readl_poll_timeout(qdma->regs + REG_QDMA_GLOBAL_CFG, status,
+				       !(status & (GLOBAL_CFG_RX_DMA_BUSY_MASK |
+						   GLOBAL_CFG_TX_DMA_BUSY_MASK)),
+				       1000, 50000))
+			dev_warn(dev, "QDMA%d busy on shutdown\n", i);
+		for (j = 0; j < ARRAY_SIZE(qdma->irq_banks); j++)
+			synchronize_irq(qdma->irq_banks[j].irq);
+		airoha_qdma_stop_napi(qdma);
+	}
+cleanup:
+	for (i = 0; i < ARRAY_SIZE(eth->qdma); i++)
+		airoha_qdma_cleanup(&eth->qdma[i]);
+	for (i = 0; i < ARRAY_SIZE(eth->ports); i++) {
+		struct airoha_mac *mac;
+
+		if (!eth->ports[i])
+			continue;
+		mac = netdev_priv(eth->ports[i]);
+		phylink_destroy(mac->phylink);
+	}
+	return ret;
+}
+
+static const struct of_device_id airoha_match[] = {
+	{ .compatible = "airoha,en7581-eth" },
+	{}
+};
+
+static struct platform_driver airoha_driver = {
+	.probe = airoha_probe,
+	.driver = {
+		.name = "airoha-eth",
+		.of_match_table = airoha_match,
+		.suppress_bind_attrs = true,
+	},
+};
+builtin_platform_driver(airoha_driver);
+
+MODULE_AUTHOR("Lorenzo Bianconi <lorenzo@kernel.org>");
+MODULE_LICENSE("GPL");
