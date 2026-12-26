@@ -1,0 +1,96 @@
+// SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+/dts-v1/;
+
+#include "an7581.dtsi"
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/input/input.h>
+
+/ {
+	model = "FiberHome HG5585F-CT RouterOS RAMBoot";
+	compatible = "fiberhome,hg5585f-ct", "airoha,en7581";
+
+	aliases {
+		serial0 = &uart1;
+		ethernet0 = &gdm4;
+		ethernet1 = &gdm1;
+	};
+
+	chosen {
+		bootargs = "console=ttyS0,115200 earlycon brd.max_part=8";
+		stdout-path = "serial0:115200n8";
+	};
+
+	memory@80000000 {
+		device_type = "memory";
+		reg = <0 0x80000000 0 0x20000000>;
+	};
+
+	leds {
+		compatible = "gpio-leds";
+
+		power {
+			label = "blue:power";
+			gpios = <&en7581_pinctrl 13 GPIO_ACTIVE_LOW>;
+			default-state = "on";
+		};
+	};
+
+	keys {
+		compatible = "gpio-keys";
+
+		reset {
+			label = "reset";
+			linux,code = <KEY_RESTART>;
+			gpios = <&en7581_pinctrl 35 GPIO_ACTIVE_LOW>;
+		};
+	};
+};
+
+&en7581_pinctrl {
+	gpio-ranges = <&en7581_pinctrl 0 13 50>;
+	airoha,chip-scu = <&chip_scu>;
+
+	mdio_pins: mdio-pins {
+		mux {
+			function = "mdio";
+			groups = "mdio";
+		};
+	};
+};
+
+&switch {
+	pinctrl-names = "default";
+	pinctrl-0 = <&mdio_pins>;
+};
+
+&mdio {
+	/* Supply the ID so phylib releases reset before the first MDIO read. */
+	gpy211: ethernet-phy@7 {
+		compatible = "ethernet-phy-id67c9.de10";
+		reg = <7>;
+		reset-gpios = <&en7581_pinctrl 34 GPIO_ACTIVE_LOW>;
+		reset-assert-us = <100000>;
+		reset-deassert-us = <100000>;
+	};
+};
+
+&gdm4 {
+	phy-handle = <&gpy211>;
+	phy-mode = "2500base-x";
+	ros-name = "ether1";
+};
+
+&gsw_port2 {
+	label = "lan2";
+	ros-name = "ether2";
+};
+
+&gsw_port3 {
+	label = "lan3";
+	ros-name = "ether3";
+};
+
+&gsw_port4 {
+	label = "lan4";
+	ros-name = "ether4";
+};
