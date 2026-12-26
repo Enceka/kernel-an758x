@@ -22,7 +22,16 @@ static void remove_nexthop(struct net *net, struct nexthop *nh,
 #define NH_DEV_HASHBITS  8
 #define NH_DEV_HASHSIZE (1U << NH_DEV_HASHBITS)
 
-static const struct nla_policy rtm_nh_policy[NHA_MAX + 1] = {
+/* RouterOS 7.25 sends its source selection hint as attribute 12.
+ * Accept the original NHA_SOME_DST as well for existing clients.
+ */
+#ifdef CONFIG_ROUTEROS_725_ABI
+#define NH_NEW_MAX 12
+#else
+#define NH_NEW_MAX NHA_MAX
+#endif
+
+static const struct nla_policy rtm_nh_policy[NH_NEW_MAX + 1] = {
 	[NHA_ID]		= { .type = NLA_U32 },
 	[NHA_GROUP]		= { .type = NLA_BINARY },
 	[NHA_GROUP_TYPE]	= { .type = NLA_U16 },
@@ -34,6 +43,9 @@ static const struct nla_policy rtm_nh_policy[NHA_MAX + 1] = {
 	[NHA_GROUPS]		= { .type = NLA_FLAG },
 	[NHA_MASTER]		= { .type = NLA_U32 },
 	[NHA_SOME_DST]		= { .type = NLA_U32 },
+#ifdef CONFIG_ROUTEROS_725_ABI
+	[NH_NEW_MAX]		= { .type = NLA_U32 },
+#endif
 };
 
 static unsigned int nh_dev_hashfn(unsigned int val)
@@ -1314,14 +1326,21 @@ static int rtm_to_nh_config(struct net *net, struct sk_buff *skb,
 			    struct netlink_ext_ack *extack)
 {
 	struct nhmsg *nhm = nlmsg_data(nlh);
-	struct nlattr *tb[NHA_MAX + 1];
+	struct nlattr *tb[NH_NEW_MAX + 1];
 	int err;
 
-	err = nlmsg_parse(nlh, sizeof(*nhm), tb, NHA_MAX, rtm_nh_policy,
+	err = nlmsg_parse(nlh, sizeof(*nhm), tb, NH_NEW_MAX, rtm_nh_policy,
 			  extack);
 	if (err < 0)
 		return err;
 
+#ifdef CONFIG_ROUTEROS_725_ABI
+	if (tb[NH_NEW_MAX]) {
+		if (tb[NHA_SOME_DST])
+			return -EINVAL;
+		tb[NHA_SOME_DST] = tb[NH_NEW_MAX];
+	}
+#endif
 	err = -EINVAL;
 	if (nhm->resvd || nhm->nh_scope) {
 		NL_SET_ERR_MSG(extack, "Invalid values in ancillary header");
