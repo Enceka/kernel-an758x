@@ -1716,6 +1716,9 @@ static int airoha_add_mac(struct airoha_eth *eth, struct device_node *np)
 	ndev = devm_alloc_etherdev(eth->dev, sizeof(*mac));
 	if (!ndev)
 		return -ENOMEM;
+	/* RouterOS enumerates eth* devices even without a ros-name. */
+	if (!of_property_read_bool(np, "ros-name"))
+		snprintf(ndev->name, IFNAMSIZ, "gdm%u", id);
 	SET_NETDEV_DEV(ndev, eth->dev);
 	ndev->dev.of_node = np;
 	ndev->netdev_ops = &airoha_netdev_ops;
