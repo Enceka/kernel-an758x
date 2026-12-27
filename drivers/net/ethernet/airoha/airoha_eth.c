@@ -443,6 +443,8 @@ static int airoha_fe_init(struct airoha_eth *eth)
 	airoha_fe_rmw(eth, REG_CDM_FWD_CFG(2), CDM_OAM_QSEL_MASK,
 		      FIELD_PREP(CDM_OAM_QSEL_MASK, 15));
 
+	airoha_fe_set(eth, REG_GDM_FWD_CFG(AIROHA_GDM1_IDX),
+		      GDM_PAD_EN_MASK);
 	airoha_fe_set(eth, REG_GDM_FWD_CFG(AIROHA_GDM4_IDX),
 		      GDM_PAD_EN_MASK | GDM_STRIP_CRC_MASK);
 
@@ -550,7 +552,7 @@ static int airoha_qdma_rx_process(struct airoha_queue *q, int budget)
 			goto recycle;
 
 		sport = FIELD_GET(QDMA_ETH_RXMSG_SPORT_MASK, le32_to_cpu(desc->msg1));
-		if (sport >= 0x10 && sport <= 0x14)
+		if (sport == 1 || (sport >= 0x10 && sport <= 0x14))
 			ndev = eth->ports[AIROHA_GDM1_IDX - 1];
 		else if (sport == HSGMII_LAN_7581_ETH_SRCPORT || sport == 4)
 			ndev = eth->ports[AIROHA_GDM4_IDX - 1];

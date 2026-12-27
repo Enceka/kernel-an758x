@@ -54,14 +54,14 @@ static void mt7531_link_down(struct dsa_switch *ds, int port, unsigned int mode,
 {
 	struct mt7531_mmio *sw = ds->priv;
 
-	writel(MT7531_FORCE_MODE_MASK, sw->base + MT7530_PMCR_P(port));
+	writel(PMCR_FORCE_MODE, sw->base + MT7530_PMCR_P(port));
 }
 
 static void mt7531_link_up(struct dsa_switch *ds, int port, unsigned int mode,
 			    phy_interface_t interface, struct phy_device *phy)
 {
 	struct mt7531_mmio *sw = ds->priv;
-	u32 val = MT7531_FORCE_MODE_MASK | PMCR_IFG_XMIT(1) | PMCR_MAC_MODE |
+	u32 val = PMCR_FORCE_MODE | PMCR_IFG_XMIT(1) | PMCR_MAC_MODE |
 		  PMCR_TX_EN | PMCR_RX_EN | PMCR_BACKOFF_EN | PMCR_BACKPR_EN |
 		  PMCR_FORCE_LNK;
 
@@ -102,9 +102,11 @@ static void mt7531_validate(struct dsa_switch *ds, int port,
 static int mt7531_setup(struct dsa_switch *ds)
 {
 	struct mt7531_mmio *sw = ds->priv;
+	struct device_node *np;
+	struct mii_bus *bus;
 	unsigned int cpu = BIT(MT7530_CPU_PORT);
 	unsigned int users = 0;
-	int i;
+	int i, ret;
 
 	for (i = 0; i < ds->num_ports; i++) {
 		if (dsa_is_user_port(ds, i))
@@ -113,15 +115,38 @@ static int mt7531_setup(struct dsa_switch *ds)
 		writel(0, sw->base + MT7530_PCR_P(i));
 		writel(readl(sw->base + MT7530_PSC_P(i)) | SA_DIS,
 		       sw->base + MT7530_PSC_P(i));
-		writel(MT7530_STP_FORWARDING, sw->base + MT7530_SSP_P(i));
+		writel(0x0000ffff, sw->base + MT7530_SSP_P(i));
 	}
-	writel(BC_FFP(cpu) | UNM_FFP(cpu) | UNU_FFP(cpu), sw->base + MT7530_MFC);
-	writel(cpu, sw->base + MT7531_CFC);
+	writel(BC_FFP(cpu) | UNM_FFP(cpu) | UNU_FFP(cpu) |
+	       CPU_EN | CPU_PORT(MT7530_CPU_PORT), sw->base + MT7530_MFC);
+	writel((readl(sw->base + MT7531_CFC) & ~0xffU) | cpu,
+	       sw->base + MT7531_CFC);
 	writel(PORT_SPEC_TAG, sw->base + MT7530_PVC_P(MT7530_CPU_PORT));
+	writel(CCR_MIB_ACTIVATE, sw->base + MT7530_MIB_CCR);
 	writel(PCR_MATRIX(users), sw->base + MT7530_PCR_P(MT7530_CPU_PORT));
 	writel(CPORT_SW2FE_STAG_EN | CPORT_FE2SW_STAG_EN,
 	       sw->base + MT753X_CPORT_SPTAG_CFG);
 	mt7531_link_up(ds, MT7530_CPU_PORT, 0, PHY_INTERFACE_MODE_INTERNAL, NULL);
+
+	np = of_get_child_by_name(ds->dev->of_node, "mdio");
+	if (!np)
+		return -EINVAL;
+	bus = devm_mdiobus_alloc(ds->dev);
+	if (!bus) {
+		of_node_put(np);
+		return -ENOMEM;
+	}
+	bus->priv = sw;
+	bus->name = "MT7531 MDIO";
+	bus->parent = ds->dev;
+	bus->read = mt7531_read;
+	bus->write = mt7531_write;
+	strscpy(bus->id, dev_name(ds->dev), MII_BUS_ID_SIZE);
+	ret = of_mdiobus_register(bus, np);
+	of_node_put(np);
+	if (ret)
+		return ret;
+	sw->bus = bus;
 	return 0;
 }
 
@@ -155,7 +180,6 @@ static int mt7531_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
 	struct mt7531_mmio *sw;
-	struct device_node *np;
 	struct reset_control *rst;
 	int ret;
 
@@ -179,23 +203,6 @@ static int mt7531_probe(struct platform_device *pdev)
 	writel(SYS_CTRL_PHY_RST, sw->base + MT7530_SYS_CTRL);
 	usleep_range(1000, 2000);
 
-	sw->bus = devm_mdiobus_alloc(dev);
-	if (!sw->bus)
-		return -ENOMEM;
-	sw->bus->priv = sw;
-	sw->bus->name = "MT7531 MDIO";
-	sw->bus->parent = dev;
-	sw->bus->read = mt7531_read;
-	sw->bus->write = mt7531_write;
-	strscpy(sw->bus->id, dev_name(dev), MII_BUS_ID_SIZE);
-	np = of_get_child_by_name(dev->of_node, "mdio");
-	if (!np)
-		return -EINVAL;
-	ret = of_mdiobus_register(sw->bus, np);
-	of_node_put(np);
-	if (ret)
-		return ret;
-
 	sw->ds.dev = dev;
 	sw->ds.priv = sw;
 	sw->ds.num_ports = MT7530_NUM_PORTS;
@@ -212,7 +219,8 @@ static int mt7531_probe(struct platform_device *pdev)
 		return 0;
 	dsa_unregister_switch(&sw->ds);
 unregister_bus:
-	mdiobus_unregister(sw->bus);
+	if (sw->bus)
+		mdiobus_unregister(sw->bus);
 	return ret;
 }
 
