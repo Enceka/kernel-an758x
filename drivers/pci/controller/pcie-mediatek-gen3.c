@@ -675,7 +675,17 @@ static void mtk_msi_bottom_irq_unmask(struct irq_data *data)
 	raw_spin_unlock_irqrestore(&pcie->irq_lock, flags);
 }
 
+/* Linux 5.6 forwards MSI affinity requests to the parent unconditionally.
+ * All vectors share the controller interrupt and cannot be steered alone.
+ */
+static int mtk_msi_bottom_set_affinity(struct irq_data *data,
+				       const struct cpumask *mask, bool force)
+{
+	return -EINVAL;
+}
+
 static struct irq_chip mtk_msi_bottom_irq_chip = {
+	.irq_set_affinity	= mtk_msi_bottom_set_affinity,
 	.irq_ack		= mtk_msi_bottom_irq_ack,
 	.irq_mask		= mtk_msi_bottom_irq_mask,
 	.irq_unmask		= mtk_msi_bottom_irq_unmask,
