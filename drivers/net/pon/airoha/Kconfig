@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: GPL-2.0-only
+
+menu "Airoha passive optical networks"
+	depends on OF
+
+config AIROHA_PON_FRONTENDS
+	tristate "Airoha optical frontend providers"
+
+config AIROHA_PAGED_BOSA
+	tristate "GN28L95 and UX3363 optical frontends"
+	depends on I2C && AIROHA_PON_FRONTENDS
+
+config AIROHA_EN7572
+	tristate "Airoha EN7572 optical frontend"
+	depends on I2C && AIROHA_PON_FRONTENDS
+
+config AIROHA_XPON
+	tristate "Airoha AN7581 xPON MAC"
+	depends on NET_AIROHA && AIROHA_PON_FRONTENDS && PCS_AIROHA_AN7581
+	select CRYPTO
+	select CRYPTO_AES
+	select CRYPTO_CMAC
+
+endmenu
