@@ -588,7 +588,9 @@ void airoha_ppe_port(struct airoha_mac *mac)
 {
 	struct airoha_eth *eth = mac->eth;
 	struct airoha_ppe *ppe = eth->ppe;
-	bool wan = mac->pcs || mac->pon_data_path;
+	struct net_device *ndev = eth->ports[mac->id - 1];
+	bool wan = mac->pon_data_path ||
+		   (mac->pcs && !(ndev && (ndev->flags & IFF_PROMISC)));
 	u32 port = wan ? FE_PSE_PORT_CDM2 : FE_PSE_PORT_CDM1;
 
 	if (ppe && ppe->ready && ppe->enabled)

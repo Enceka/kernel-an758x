@@ -2017,12 +2017,21 @@ void airoha_eth_sync_fe_macs(struct airoha_eth *eth)
 	struct airoha_mac_range lan = {}, wan = {};
 	struct net_device *dev;
 
+	bool gdm4_bridged = gdm4 && (gdm4->flags & IFF_PROMISC);
+
 	ASSERT_RTNL();
+
+	/* Bridged GDM4 acts as a LAN port (FE_LAN_MAC / PPE1) so GDM2 PON can
+	 * own FE_WAN_MAC / PPE2 without an OUI conflict.
+	 */
+	airoha_fe_rmw(eth, REG_FE_WAN_PORT, WAN0_MASK,
+		      FIELD_PREP(WAN0_MASK,
+				 gdm4_bridged ? 0 : HSGMII_LAN_7581_ETH_SRCPORT));
 
 	/* The first address selects the only OUI each comparator can match.
 	 * RouterOS signals a bridged GDM4 via promiscuity, without an upper.
 	 */
-	if (gdm4 && (gdm4->flags & IFF_UP) && !(gdm4->flags & IFF_PROMISC))
+	if (gdm4 && (gdm4->flags & IFF_UP) && !gdm4_bridged)
 		airoha_mac_range_add(&wan, gdm4->dev_addr);
 	if (gdm2 && (gdm2->flags & IFF_UP))
 		airoha_mac_range_add(&wan, gdm2->dev_addr);
@@ -2035,7 +2044,8 @@ void airoha_eth_sync_fe_macs(struct airoha_eth *eth)
 			continue;
 
 		airoha_mac_range_add(&lan, dev->dev_addr);
-		airoha_mac_range_add(&wan, dev->dev_addr);
+		if (!gdm4_bridged)
+			airoha_mac_range_add(&wan, dev->dev_addr);
 	}
 
 	if (gdm1) {
@@ -2044,9 +2054,8 @@ void airoha_eth_sync_fe_macs(struct airoha_eth *eth)
 			airoha_mac_range_add(&lan, gdm1->dev_addr);
 		airoha_mac_range_write(eth, REG_FE_LAN_MAC_H, &lan);
 	}
-	if ((gdm4 && (gdm4->flags & IFF_UP)) || (gdm2 && (gdm2->flags & IFF_UP))) {
-		if (gdm4 && (gdm4->flags & IFF_PROMISC))
-			airoha_mac_range_add(&wan, gdm4->dev_addr);
+	if ((gdm4 && (gdm4->flags & IFF_UP) && !gdm4_bridged) ||
+	    (gdm2 && (gdm2->flags & IFF_UP))) {
 		airoha_mac_range_write(eth, REG_FE_WAN_MAC_H, &wan);
 	}
 }
@@ -2072,8 +2081,16 @@ static void airoha_change_rx_flags(struct net_device *ndev, int flags)
 	struct airoha_mac *mac = netdev_priv(ndev);
 
 	/* Linux 5.6 excludes standalone IFF_PROMISC changes from NETDEV_CHANGE. */
-	if (mac->id == AIROHA_GDM4_IDX && (flags & IFF_PROMISC))
+	if (mac->id == AIROHA_GDM4_IDX && (flags & IFF_PROMISC)) {
+		bool wan = !(ndev->flags & IFF_PROMISC);
+
 		airoha_eth_sync_fe_macs(mac->eth);
+		airoha_set_gdm_port_fwd_cfg(mac->eth, REG_GDM_FWD_CFG(mac->id),
+					    wan ? FE_PSE_PORT_CDM2 : FE_PSE_PORT_CDM1);
+#ifdef CONFIG_NET_AIROHA_PPE
+		airoha_ppe_port(mac);
+#endif
+	}
 }
 
 static int airoha_change_mac(struct net_device *ndev, void *addr)
@@ -2124,7 +2141,8 @@ static int airoha_open(struct net_device *ndev)
 	airoha_fe_set(mac->eth, REG_GDM_INGRESS_CFG(mac->id), GDM_STAG_EN_MASK);
 	/* Keep flood traffic on the CPU when PPE handles unicast. */
 	airoha_set_gdm_port_fwd_cfg(mac->eth, REG_GDM_FWD_CFG(mac->id),
-				    mac->pcs ? FE_PSE_PORT_CDM2 : FE_PSE_PORT_CDM1);
+				    (mac->pcs && !(ndev->flags & IFF_PROMISC)) ?
+					    FE_PSE_PORT_CDM2 : FE_PSE_PORT_CDM1);
 #ifdef CONFIG_NET_AIROHA_PPE
 	airoha_ppe_port(mac);
 #endif
