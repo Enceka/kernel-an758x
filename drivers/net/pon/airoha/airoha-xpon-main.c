@@ -3,10 +3,12 @@
 #include "airoha-pon-frontend.h"
 #include <linux/airoha-eth.h>
 #include <linux/atomic.h>
+#include <linux/etherdevice.h>
 #include <linux/interrupt.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/netdevice.h>
+#include <linux/nvmem-consumer.h>
 #include <linux/of.h>
 #include <linux/of_net.h>
 #include <linux/pcs-airoha.h>
@@ -678,6 +680,23 @@ static int airoha_xpon_get_data_path(struct device *dev,
 	                               xpon->pon_netdev);
 	if (ret)
 		return ret;
+
+	/* UBI NVMEM registers after airoha_eth probe; backfill factory MAC if still random. */
+	if (xpon->pon_netdev->addr_assign_type == NET_ADDR_RANDOM) {
+		u8 mac[ETH_ALEN];
+
+		if (!nvmem_get_mac_address(&xpon->pon_netdev->dev, mac) &&
+		    is_valid_ether_addr(mac)) {
+			rtnl_lock();
+			if (!netif_running(xpon->pon_netdev)) {
+				ether_addr_copy(xpon->pon_netdev->dev_addr, mac);
+				xpon->pon_netdev->addr_assign_type = NET_ADDR_PERM;
+				call_netdevice_notifiers(NETDEV_CHANGEADDR,
+							 xpon->pon_netdev);
+			}
+			rtnl_unlock();
+		}
+	}
 
 	/*
 	 * The phandle identifies airoha_eth's PON GDM2 instance. Carrier remains

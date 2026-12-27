@@ -1381,6 +1381,19 @@ MODULE_DEVICE_TABLE(of, en7572_of_match);
 static const struct i2c_device_id en7572_ids[] = { { "en7572" }, {} };
 MODULE_DEVICE_TABLE(i2c, en7572_ids);
 
+static ssize_t model_show(struct device *dev, struct device_attribute *attr,
+                          char *buf)
+{
+	return scnprintf(buf, PAGE_SIZE, "EN7572\n");
+}
+static DEVICE_ATTR_RO(model);
+
+static struct attribute *en7572_attrs[] = {
+	&dev_attr_model.attr,
+	NULL,
+};
+ATTRIBUTE_GROUPS(en7572);
+
 static struct i2c_driver en7572_driver = {
 	.probe_new = en7572_probe,
 	.remove = en7572_remove,
@@ -1388,6 +1401,7 @@ static struct i2c_driver en7572_driver = {
 	.driver = {
 		.name = "airoha-en7572",
 		.of_match_table = en7572_of_match,
+		.dev_groups = en7572_groups,
 	},
 };
 module_i2c_driver(en7572_driver);

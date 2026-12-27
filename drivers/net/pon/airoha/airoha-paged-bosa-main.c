@@ -424,10 +424,77 @@ static void bosa_shutdown(struct i2c_client *client)
 	bosa_unprepare(&bosa->frontend);
 }
 
+static ssize_t model_show(struct device *dev, struct device_attribute *attr,
+                          char *buf)
+{
+	struct airoha_paged_bosa *bosa = dev_get_drvdata(dev);
+
+	return scnprintf(buf, PAGE_SIZE, "%s\n",
+	                 bosa && bosa->chip ? bosa->chip->name : "unknown");
+}
+static DEVICE_ATTR_RO(model);
+
+static ssize_t calibration_show(struct device *dev,
+                                struct device_attribute *attr, char *buf)
+{
+	struct airoha_paged_bosa *bosa = dev_get_drvdata(dev);
+	const char *state = "unknown";
+
+	if (bosa) {
+		switch (bosa->calibration_state) {
+		case AIROHA_PON_FRONTEND_CALIBRATION_READY:
+			state = "ready";
+			break;
+		case AIROHA_PON_FRONTEND_CALIBRATION_MISSING:
+			state = "missing";
+			break;
+		case AIROHA_PON_FRONTEND_CALIBRATION_INVALID:
+			state = "invalid";
+			break;
+		case AIROHA_PON_FRONTEND_CALIBRATION_NOT_REQUIRED:
+			state = "not-required";
+			break;
+		default:
+			break;
+		}
+	}
+	return scnprintf(buf, PAGE_SIZE, "%s\n", state);
+}
+static DEVICE_ATTR_RO(calibration);
+
+static ssize_t ddm_show(struct device *dev, struct device_attribute *attr,
+                        char *buf)
+{
+	struct airoha_paged_bosa *bosa = dev_get_drvdata(dev);
+	struct airoha_pon_frontend_diagnostics diag = {};
+	int ret;
+
+	if (!bosa)
+		return -ENODEV;
+	ret = bosa_get_diagnostics(&bosa->frontend, &diag);
+	if (ret)
+		return ret;
+	return scnprintf(
+		buf, PAGE_SIZE,
+		"temperature_8472=%d\nvoltage_8472=%u\ntx_bias_8472=%u\ntx_power_8472=%u\nrx_power_8472=%u\ntx_gate_enabled=%u\n",
+		diag.temperature, diag.voltage, diag.tx_bias, diag.tx_power,
+		diag.rx_power, diag.tx_gate_enabled ? 1U : 0U);
+}
+static DEVICE_ATTR_RO(ddm);
+
+static struct attribute *bosa_attrs[] = {
+	&dev_attr_model.attr,
+	&dev_attr_calibration.attr,
+	&dev_attr_ddm.attr,
+	NULL,
+};
+ATTRIBUTE_GROUPS(bosa);
+
 static struct i2c_driver bosa_driver = {
 	.driver = {
 		.name = "airoha-paged-bosa",
 		.of_match_table = bosa_of_match,
+		.dev_groups = bosa_groups,
 	},
 	.probe_new = bosa_probe,
 	.remove = bosa_remove,
