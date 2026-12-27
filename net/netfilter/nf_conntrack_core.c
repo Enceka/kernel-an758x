@@ -664,6 +664,10 @@ static void nf_ct_delete_from_lists(struct nf_conn *ct)
 	local_bh_enable();
 }
 
+#ifdef CONFIG_NET_AIROHA_PPE
+ATOMIC_NOTIFIER_HEAD(nf_ct_destroy_chain);
+#endif
+
 bool nf_ct_delete(struct nf_conn *ct, u32 portid, int report)
 {
 	struct nf_conn_tstamp *tstamp;
@@ -675,6 +679,9 @@ bool nf_ct_delete(struct nf_conn *ct, u32 portid, int report)
 	if (tstamp && tstamp->stop == 0)
 		tstamp->stop = ktime_get_real_ns();
 
+#ifdef CONFIG_NET_AIROHA_PPE
+	atomic_notifier_call_chain(&nf_ct_destroy_chain, IPCT_DESTROY, ct);
+#endif
 	if (nf_conntrack_event_report(IPCT_DESTROY, ct,
 				    portid, report) < 0) {
 		/* destroy event was not delivered. nf_ct_put will
@@ -1993,6 +2000,9 @@ static void nf_conntrack_change_tuple_ip(struct nf_conntrack_tuple_hash *th,
      * To workaround this, we send IPCT_DESTROY on old conntrack,
      * modify conntrack and send IPCT_NEW on this new one.
      */
+#ifdef CONFIG_NET_AIROHA_PPE
+    atomic_notifier_call_chain(&nf_ct_destroy_chain, IPCT_DESTROY, ct);
+#endif
     nf_conntrack_event(IPCT_DESTROY, ct);
 
     th->tuple.src.u3.ip = new_ip;

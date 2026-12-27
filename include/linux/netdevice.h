@@ -2057,7 +2057,7 @@ struct net_device {
 	struct mini_Qdisc __rcu	*miniq_ingress;
 #endif
 	struct netdev_queue __rcu *ingress_queue;
-#ifdef CONFIG_NETFILTER_INGRESS
+#if defined(CONFIG_NETFILTER_INGRESS) && !defined(CONFIG_ROUTEROS_725_ABI)
 	struct nf_hook_entries __rcu *nf_hooks_ingress;
 #endif
 
@@ -2186,10 +2186,13 @@ struct net_device {
 #if IS_ENABLED(CONFIG_NET_DSA)
 	/* Keep protocol pointers and the private area at their 7.25 offsets. */
 	struct dsa_port		*dsa_ptr;
-	u8			ros_reserved[56 - sizeof(void *)];
-#else
-	u8			ros_reserved[56];
 #endif
+#ifdef CONFIG_NETFILTER_INGRESS
+	struct nf_hook_entries __rcu *nf_hooks_ingress;
+#endif
+	u8			ros_reserved[56 - sizeof(void *) *
+					     (IS_ENABLED(CONFIG_NET_DSA) +
+					      IS_ENABLED(CONFIG_NETFILTER_INGRESS))];
 #endif
 };
 #define to_net_dev(d) container_of(d, struct net_device, dev)

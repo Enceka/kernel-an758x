@@ -4172,6 +4172,15 @@ static inline void skb_set_nfct(struct sk_buff *skb, unsigned long nfct)
 }
 
 #ifdef CONFIG_SKB_EXTENSIONS
+#ifdef CONFIG_NET_AIROHA_PPE
+struct airoha_skb_ext {
+	u32 generation;
+	u32 ct_id;
+	u16 slot;
+	u8 reason;
+	u8 stage;
+};
+#endif
 enum skb_ext_id {
 #if IS_ENABLED(CONFIG_BRIDGE_NETFILTER)
 	SKB_EXT_BRIDGE_NF,
@@ -4184,6 +4193,9 @@ enum skb_ext_id {
 #endif
 #if IS_ENABLED(CONFIG_MPTCP)
 	SKB_EXT_MPTCP,
+#endif
+#ifdef CONFIG_NET_AIROHA_PPE
+	SKB_EXT_AIROHA,
 #endif
 	SKB_EXT_NUM, /* must be last */
 };

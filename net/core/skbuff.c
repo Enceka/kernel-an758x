@@ -4228,6 +4228,9 @@ EXPORT_SYMBOL_GPL(skb_gro_receive);
 #define SKB_EXT_CHUNKSIZEOF(x)	(ALIGN((sizeof(x)), SKB_EXT_ALIGN_VALUE) / SKB_EXT_ALIGN_VALUE)
 
 static const u8 skb_ext_type_len[] = {
+#ifdef CONFIG_NET_AIROHA_PPE
+	[SKB_EXT_AIROHA] = SKB_EXT_CHUNKSIZEOF(struct airoha_skb_ext),
+#endif
 #if IS_ENABLED(CONFIG_BRIDGE_NETFILTER)
 	[SKB_EXT_BRIDGE_NF] = SKB_EXT_CHUNKSIZEOF(struct nf_bridge_info),
 #endif
@@ -4245,6 +4248,9 @@ static const u8 skb_ext_type_len[] = {
 static __always_inline unsigned int skb_ext_total_length(void)
 {
 	return SKB_EXT_CHUNKSIZEOF(struct skb_ext) +
+#ifdef CONFIG_NET_AIROHA_PPE
+		skb_ext_type_len[SKB_EXT_AIROHA] +
+#endif
 #if IS_ENABLED(CONFIG_BRIDGE_NETFILTER)
 		skb_ext_type_len[SKB_EXT_BRIDGE_NF] +
 #endif
@@ -5249,11 +5255,28 @@ EXPORT_SYMBOL(skb_try_coalesce);
  */
 void skb_scrub_packet(struct sk_buff *skb, bool xnet)
 {
+#ifdef CONFIG_NET_AIROHA_PPE
+	/* Same-namespace PPP and bridge egress scrub nfct and extensions.
+	 * Preserve only the wired RX cookie, never a connection reference.
+	 */
+	struct airoha_skb_ext saved, *ext;
+
+	ext = xnet ? NULL : skb_ext_find(skb, SKB_EXT_AIROHA);
+	if (ext)
+		saved = *ext;
+#endif
 	skb->pkt_type = PACKET_HOST;
 	skb->skb_iif = 0;
 	skb->ignore_df = 0;
 	skb_dst_drop(skb);
 	skb_ext_reset(skb);
+#ifdef CONFIG_NET_AIROHA_PPE
+	if (ext) {
+		ext = skb_ext_add(skb, SKB_EXT_AIROHA);
+		if (ext)
+			*ext = saved;
+	}
+#endif
 	nf_reset_ct(skb);
 	nf_reset_trace(skb);
 

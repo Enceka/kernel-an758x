@@ -25,6 +25,11 @@
 unsigned int nf_conntrack_in(struct sk_buff *skb,
 			     const struct nf_hook_state *state);
 
+#ifdef CONFIG_NET_AIROHA_PPE
+/* A destroy-only observer leaves the 5.6 ctnetlink notifier slot free. */
+extern struct atomic_notifier_head nf_ct_destroy_chain;
+#endif
+
 int nf_conntrack_init_net(struct net *net);
 void nf_conntrack_cleanup_net(struct net *net);
 void nf_conntrack_cleanup_net_list(struct list_head *net_exit_list);
