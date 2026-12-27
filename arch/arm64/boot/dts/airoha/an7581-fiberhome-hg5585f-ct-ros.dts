@@ -16,7 +16,7 @@
 	};
 
 	chosen {
-		bootargs = "console=ttyS0,115200 earlycon brd.max_part=8";
+		bootargs = "console=ttyS0,115200 earlycon loglevel=7 brd.max_part=8";
 		stdout-path = "serial0:115200n8";
 	};
 
