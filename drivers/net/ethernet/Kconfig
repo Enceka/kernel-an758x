@@ -203,6 +203,14 @@ config NET_AIROHA_PPE
 	select REGMAP_MMIO
 	select SKB_EXTENSIONS
 
+config NET_MEDIATEK_WED_COMMON
+	bool
+
+config NET_AIROHA_SOC_WED
+	bool "AN7581 WED v1 transmit offload"
+	depends on NET_AIROHA_PPE && PCI
+	select NET_MEDIATEK_WED_COMMON
+
 config NET_AIROHA_NPU
 	tristate "AN7581 NPU firmware loader"
 	depends on NET_AIROHA_PPE

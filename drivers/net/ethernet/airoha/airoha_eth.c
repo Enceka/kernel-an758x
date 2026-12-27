@@ -19,6 +19,7 @@
 
 #include "airoha_regs.h"
 #include "airoha_eth.h"
+#include "airoha_wed.h"
 
 u32 airoha_rr(void __iomem *base, u32 offset)
 {
@@ -459,6 +460,8 @@ static int airoha_fe_init(struct airoha_eth *eth)
 
 	airoha_fe_set(eth, REG_GDM_FWD_CFG(AIROHA_GDM1_IDX),
 		      GDM_PAD_EN_MASK);
+	airoha_fe_set(eth, REG_GDM_FWD_CFG(AIROHA_GDM3_IDX),
+		      GDM_PAD_EN_MASK | GDM_STRIP_CRC_MASK);
 	airoha_fe_set(eth, REG_GDM_FWD_CFG(AIROHA_GDM4_IDX),
 		      GDM_PAD_EN_MASK | GDM_STRIP_CRC_MASK);
 
@@ -2045,6 +2048,16 @@ static int airoha_probe(struct platform_device *pdev)
 		goto unregister;
 #ifdef CONFIG_NET_AIROHA_PPE
 	airoha_ppe_register(eth);
+	for (i = 0; i < 2; i++) {
+		np = of_parse_phandle(dev->of_node, "airoha,wed", i);
+		if (!np)
+			break;
+		ret = airoha_wed_add_hw(eth, np, i);
+		if (ret) {
+			dev_warn(dev, "WED%d unavailable: %d\n", i, ret);
+			break;
+		}
+	}
 #endif
 	return 0;
 
