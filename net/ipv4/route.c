@@ -61,6 +61,7 @@
 #define pr_fmt(fmt) "IPv4: " fmt
 
 #include <linux/module.h>
+#include <linux/ros_export.h>
 #include <linux/uaccess.h>
 #include <linux/bitops.h>
 #include <linux/types.h>
@@ -2776,7 +2777,7 @@ struct rtable *ip_route_output_flow(struct net *net, struct flowi4 *flp4,
 
 	return rt;
 }
-EXPORT_SYMBOL_GPL(ip_route_output_flow);
+EXPORT_SYMBOL_ROS(ip_route_output_flow);
 
 /* called with rcu_read_lock held */
 static int rt_fill_info(struct net *net, __be32 dst, __be32 src,

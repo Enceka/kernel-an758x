@@ -25,6 +25,7 @@
 #include <linux/capability.h>
 #include <linux/errno.h>
 #include <linux/export.h>
+#include <linux/ros_export.h>
 #include <linux/types.h>
 #include <linux/times.h>
 #include <linux/socket.h>
@@ -2515,7 +2516,7 @@ struct dst_entry *ip6_route_output_flags(struct net *net,
 
         return dst;
 }
-EXPORT_SYMBOL_GPL(ip6_route_output_flags);
+EXPORT_SYMBOL_ROS(ip6_route_output_flags);
 
 struct dst_entry *ip6_blackhole_route(struct net *net, struct dst_entry *dst_orig)
 {

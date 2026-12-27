@@ -15,6 +15,7 @@
 #include <linux/kernel.h>
 #include <linux/kmod.h>
 #include <linux/module.h>
+#include <linux/ros_export.h>
 #include <linux/param.h>
 #include <linux/sched/signal.h>
 #include <linux/slab.h>
@@ -566,7 +567,7 @@ void crypto_destroy_tfm(void *mem, struct crypto_tfm *tfm)
 	crypto_mod_put(alg);
 	kzfree(mem);
 }
-EXPORT_SYMBOL_GPL(crypto_destroy_tfm);
+EXPORT_SYMBOL_ROS(crypto_destroy_tfm);
 
 int crypto_has_alg(const char *name, u32 type, u32 mask)
 {

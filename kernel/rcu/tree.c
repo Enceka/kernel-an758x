@@ -30,6 +30,7 @@
 #include <linux/atomic.h>
 #include <linux/bitops.h>
 #include <linux/export.h>
+#include <linux/ros_export.h>
 #include <linux/completion.h>
 #include <linux/moduleparam.h>
 #include <linux/percpu.h>
@@ -2682,7 +2683,7 @@ void call_rcu(struct rcu_head *head, rcu_callback_t func)
 {
 	__call_rcu(head, func);
 }
-EXPORT_SYMBOL_GPL(call_rcu);
+EXPORT_SYMBOL_ROS(call_rcu);
 
 
 /* Maximum number of jiffies to wait before draining a batch. */
@@ -2877,7 +2878,7 @@ unlock_return:
 		spin_unlock(&krcp->lock);
 	local_irq_restore(flags);
 }
-EXPORT_SYMBOL_GPL(kfree_call_rcu);
+EXPORT_SYMBOL_ROS(kfree_call_rcu);
 
 void __init kfree_rcu_scheduler_running(void)
 {

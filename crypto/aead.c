@@ -12,6 +12,7 @@
 #include <linux/init.h>
 #include <linux/kernel.h>
 #include <linux/module.h>
+#include <linux/ros_export.h>
 #include <linux/slab.h>
 #include <linux/seq_file.h>
 #include <linux/cryptouser.h>
@@ -59,7 +60,7 @@ int crypto_aead_setkey(struct crypto_aead *tfm,
 	crypto_aead_clear_flags(tfm, CRYPTO_TFM_NEED_KEY);
 	return 0;
 }
-EXPORT_SYMBOL_GPL(crypto_aead_setkey);
+EXPORT_SYMBOL_ROS(crypto_aead_setkey);
 
 int crypto_aead_setauthsize(struct crypto_aead *tfm, unsigned int authsize)
 {
@@ -78,7 +79,7 @@ int crypto_aead_setauthsize(struct crypto_aead *tfm, unsigned int authsize)
 	tfm->authsize = authsize;
 	return 0;
 }
-EXPORT_SYMBOL_GPL(crypto_aead_setauthsize);
+EXPORT_SYMBOL_ROS(crypto_aead_setauthsize);
 
 int crypto_aead_encrypt(struct aead_request *req)
 {
@@ -95,7 +96,7 @@ int crypto_aead_encrypt(struct aead_request *req)
 	crypto_stats_aead_encrypt(cryptlen, alg, ret);
 	return ret;
 }
-EXPORT_SYMBOL_GPL(crypto_aead_encrypt);
+EXPORT_SYMBOL_ROS(crypto_aead_encrypt);
 
 int crypto_aead_decrypt(struct aead_request *req)
 {
@@ -114,7 +115,7 @@ int crypto_aead_decrypt(struct aead_request *req)
 	crypto_stats_aead_decrypt(cryptlen, alg, ret);
 	return ret;
 }
-EXPORT_SYMBOL_GPL(crypto_aead_decrypt);
+EXPORT_SYMBOL_ROS(crypto_aead_decrypt);
 
 static void crypto_aead_exit_tfm(struct crypto_tfm *tfm)
 {
@@ -215,7 +216,7 @@ struct crypto_aead *crypto_alloc_aead(const char *alg_name, u32 type, u32 mask)
 {
 	return crypto_alloc_tfm(alg_name, &crypto_aead_type, type, mask);
 }
-EXPORT_SYMBOL_GPL(crypto_alloc_aead);
+EXPORT_SYMBOL_ROS(crypto_alloc_aead);
 
 static int aead_prepare_alg(struct aead_alg *alg)
 {
