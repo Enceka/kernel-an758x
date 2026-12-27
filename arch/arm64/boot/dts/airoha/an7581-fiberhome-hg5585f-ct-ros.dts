@@ -16,7 +16,7 @@
 	};
 
 	chosen {
-		bootargs = "console=ttyS0,115200 earlycon loglevel=7 brd.max_part=8";
+		bootargs = "console=ttyS0,115200 earlycon loglevel=7 brd.max_part=8 ubi.mtd=ubi";
 		stdout-path = "serial0:115200n8";
 	};
 
@@ -54,6 +54,13 @@
 		mux {
 			function = "mdio";
 			groups = "mdio";
+		};
+	};
+
+	pnand_pins: pnand-pins {
+		mux {
+			function = "pnand";
+			groups = "pnand";
 		};
 	};
 
@@ -109,6 +116,52 @@
 	ros-name = "ether4";
 };
 
+&pnand_ecc {
+	status = "okay";
+};
+
+&pnand {
+	pinctrl-names = "default";
+	pinctrl-0 = <&pnand_pins>;
+	status = "okay";
+
+	nand@0 {
+		reg = <0>;
+		nand-bus-width = <8>;
+		nand-ecc-mode = "hw";
+
+		partitions {
+			compatible = "fixed-partitions";
+			#address-cells = <1>;
+			#size-cells = <1>;
+
+			partition@0 {
+				label = "bl2";
+				reg = <0x00000000 0x00020000>;
+				read-only;
+			};
+
+			partition@20000 {
+				label = "ubi";
+				reg = <0x00020000 0x00000000>;
+				read-only;
+
+				volumes {
+					ubi_factory: ubi-volume-factory {
+						volname = "factory";
+						#address-cells = <1>;
+						#size-cells = <1>;
+
+						wifi_eeprom: eeprom@1000 {
+							reg = <0x1000 0x1000>;
+						};
+					};
+				};
+			};
+		};
+	};
+};
+
 &pcie0 {
 	status = "okay";
 	max-link-speed = <2>;
@@ -145,6 +198,8 @@
 		wifi@0,0 {
 			compatible = "mediatek,mt76";
 			reg = <0x0000 0 0 0 0>;
+			nvmem-cells = <&wifi_eeprom>;
+			nvmem-cell-names = "eeprom";
 		};
 	};
 };

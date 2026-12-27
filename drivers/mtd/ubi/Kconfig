@@ -104,4 +104,12 @@ config MTD_UBI_BLOCK
 
 	   If in doubt, say "N".
 
+config MTD_UBI_NVMEM
+	bool "Read-only NVMEM provider on top of UBI volumes"
+	default n
+	depends on NVMEM && OF
+	help
+	  Expose UBI volumes with Device Tree child cells as read-only NVMEM
+	  providers (for board factory calibration and MAC data).
+
 endif # MTD_UBI
