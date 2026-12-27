@@ -234,6 +234,7 @@ struct airoha_ppe_stats {
 };
 
 struct airoha_flow {
+	struct airoha_mac *egress;
 	struct hlist_node node;
 	struct nf_conn *ct;
 	struct airoha_foe_stats64 baseline, last;

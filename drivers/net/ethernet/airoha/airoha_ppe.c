@@ -334,6 +334,9 @@ static void airoha_ppe_hw_init(struct airoha_ppe *ppe)
 		airoha_fe_rmw(eth, REG_PPE_DFT_CPORT(i, FE_PSE_PORT_GDM1),
 			      DFT_CPORT_MASK(FE_PSE_PORT_GDM1),
 			      FIELD_PREP(DFT_CPORT_MASK(FE_PSE_PORT_GDM1), FE_PSE_PORT_CDM1));
+		airoha_fe_rmw(eth, REG_PPE_DFT_CPORT(i, FE_PSE_PORT_GDM2),
+			      DFT_CPORT_MASK(FE_PSE_PORT_GDM2),
+			      FIELD_PREP(DFT_CPORT_MASK(FE_PSE_PORT_GDM2), FE_PSE_PORT_CDM2));
 		airoha_fe_rmw(eth, REG_PPE_DFT_CPORT(i, FE_PSE_PORT_GDM4),
 			      DFT_CPORT_MASK(FE_PSE_PORT_GDM4),
 			      FIELD_PREP(DFT_CPORT_MASK(FE_PSE_PORT_GDM4), FE_PSE_PORT_CDM2));
@@ -585,10 +588,11 @@ void airoha_ppe_port(struct airoha_mac *mac)
 {
 	struct airoha_eth *eth = mac->eth;
 	struct airoha_ppe *ppe = eth->ppe;
-	u32 port = mac->pcs ? FE_PSE_PORT_CDM2 : FE_PSE_PORT_CDM1;
+	bool wan = mac->pcs || mac->pon_data_path;
+	u32 port = wan ? FE_PSE_PORT_CDM2 : FE_PSE_PORT_CDM1;
 
 	if (ppe && ppe->ready && ppe->enabled)
-		port = mac->pcs ? FE_PSE_PORT_PPE2 : FE_PSE_PORT_PPE1;
+		port = wan ? FE_PSE_PORT_PPE2 : FE_PSE_PORT_PPE1;
 	airoha_fe_rmw(eth, REG_GDM_FWD_CFG(mac->id), GDM_UCFQ_MASK,
 		      FIELD_PREP(GDM_UCFQ_MASK, port));
 }

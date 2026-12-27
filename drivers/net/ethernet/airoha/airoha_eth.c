@@ -20,6 +20,7 @@
 #include "airoha_regs.h"
 #include "airoha_eth.h"
 #include "airoha_wed.h"
+#include "airoha_pon_retire.h"
 
 u32 airoha_rr(void __iomem *base, u32 offset)
 {
@@ -541,6 +542,62 @@ static int airoha_qdma_fill_rx_queue(struct airoha_queue *q)
 	return nframes;
 }
 
+static void airoha_qdma_decode_pon_control(u32 msg0,
+					  struct airoha_pon_ctrl_rx_info *info)
+{
+	/* Translate QDMA fields into protocol-neutral control metadata. */
+	info->id = FIELD_GET(QDMA_ETH_RXMSG_GEM_MASK, msg0);
+	info->channel = FIELD_GET(QDMA_ETH_RXMSG_CHANNEL_MASK, msg0);
+	info->oam = !!(msg0 & QDMA_ETH_RXMSG_OAM_MASK);
+	info->no_mic = !!(msg0 & QDMA_ETH_RXMSG_NO_MIC_MASK);
+}
+
+static bool airoha_qdma_is_pon_control(struct airoha_mac *dev,
+				       u32 msg0)
+{
+	const struct airoha_pon_link_ops *ops;
+	struct airoha_pon_ctrl_rx_info info;
+	bool matched = false;
+	void *priv;
+
+	airoha_qdma_decode_pon_control(msg0, &info);
+	if (info.oam)
+		return true;
+
+	/* The ITU-T path also matches the active OMCC ID for control frames. */
+	rcu_read_lock();
+	ops = smp_load_acquire(&dev->pon_link_ops);
+	priv = READ_ONCE(dev->pon_link_priv);
+	if (ops && ops->match_control && priv)
+		matched = ops->match_control(priv, &info);
+	rcu_read_unlock();
+
+	return matched;
+}
+
+static void airoha_qdma_dispatch_pon_control(struct airoha_mac *dev,
+					      struct sk_buff *skb, u32 msg0)
+{
+	const struct airoha_pon_link_ops *ops;
+	struct airoha_pon_ctrl_rx_info info;
+	void *priv;
+
+	/* AN7581 marks valid 44/48-byte OMCI PDUs as Ethernet runts. */
+	/* The control layer validates protocol, OMCC ID, length, and MIC status. */
+
+	airoha_qdma_decode_pon_control(msg0, &info);
+
+	/* RCU keeps controller private data alive through NAPI callbacks. */
+	rcu_read_lock();
+	ops = smp_load_acquire(&dev->pon_link_ops);
+	priv = READ_ONCE(dev->pon_link_priv);
+	if (ops && ops->rx_control && priv)
+		ops->rx_control(priv, skb, &info);
+	else
+		dev_kfree_skb(skb);
+	rcu_read_unlock();
+}
+
 static int airoha_qdma_rx_process(struct airoha_queue *q, int budget)
 {
 	struct airoha_eth *eth = q->qdma->eth;
@@ -552,7 +609,9 @@ static int airoha_qdma_rx_process(struct airoha_queue *q, int budget)
 		u32 ctrl = le32_to_cpu(READ_ONCE(desc->ctrl));
 		struct net_device *ndev;
 		struct sk_buff *skb;
-		u32 sport, tag, len;
+		struct airoha_mac *pon = NULL;
+		u32 sport, tag, len, msg0;
+		bool control = false;
 		struct page *page;
 
 		if (!(ctrl & QDMA_DESC_DONE_MASK))
@@ -565,6 +624,8 @@ static int airoha_qdma_rx_process(struct airoha_queue *q, int budget)
 		sport = FIELD_GET(QDMA_ETH_RXMSG_SPORT_MASK, le32_to_cpu(desc->msg1));
 		if (sport == 1 || (sport >= 0x10 && sport <= 0x14))
 			ndev = eth->ports[AIROHA_GDM1_IDX - 1];
+		else if (sport == AIROHA_GDM2_IDX)
+			ndev = eth->ports[AIROHA_GDM2_IDX - 1];
 		else if (sport == HSGMII_LAN_7581_ETH_SRCPORT || sport == 4)
 			ndev = eth->ports[AIROHA_GDM4_IDX - 1];
 		else
@@ -572,8 +633,21 @@ static int airoha_qdma_rx_process(struct airoha_queue *q, int budget)
 		if (!ndev)
 			goto recycle;
 
+		msg0 = le32_to_cpu(desc->msg0);
+		if (sport == AIROHA_GDM2_IDX) {
+			pon = netdev_priv(ndev);
+			control = airoha_qdma_is_pon_control(pon, msg0);
+			WRITE_ONCE(pon->pon_stats.last_rx_msg0, msg0);
+			WRITE_ONCE(pon->pon_stats.last_rx_msg1, le32_to_cpu(desc->msg1));
+			if (msg0 & QDMA_ETH_RXMSG_CRC_ERR_MASK)
+				atomic64_inc(&pon->pon_stats.rx_crc_errors);
+			if (msg0 & QDMA_ETH_RXMSG_RUNT_MASK)
+				atomic64_inc(&pon->pon_stats.rx_runt_frames);
+			if (msg0 & QDMA_ETH_RXMSG_LONG_MASK)
+				atomic64_inc(&pon->pon_stats.rx_long_frames);
+		}
 		len = FIELD_GET(QDMA_DESC_LEN_MASK, ctrl);
-		if (len < ETH_HLEN || len > e->dma_len ||
+		if (!len || (!control && len < ETH_HLEN) || len > e->dma_len ||
 		    ctrl & (QDMA_DESC_MORE_MASK | QDMA_DESC_DROP_MASK)) {
 			ndev->stats.rx_errors++;
 			goto recycle;
@@ -587,6 +661,8 @@ static int airoha_qdma_rx_process(struct airoha_queue *q, int budget)
 		skb = build_skb(page_address(page), q->buf_size);
 		if (!skb) {
 			put_page(page);
+			if (pon)
+				atomic64_inc(&pon->pon_stats.rx_descriptors_dropped);
 			ndev->stats.rx_dropped++;
 			continue;
 		}
@@ -605,6 +681,23 @@ static int airoha_qdma_rx_process(struct airoha_queue *q, int budget)
 			skb_reserve(skb, AIROHA_RX_HEADROOM);
 			__skb_put(skb, len);
 		}
+		if (pon) {
+			u8 channel = FIELD_GET(QDMA_ETH_RXMSG_CHANNEL_MASK, msg0);
+
+			atomic64_inc(&pon->pon_stats.rx_channel_packets[channel]);
+			if (control) {
+				atomic64_inc(&pon->pon_stats.rx_control_packets);
+				if (!(msg0 & QDMA_ETH_RXMSG_OAM_MASK))
+					atomic64_inc(&pon->pon_stats.rx_control_fallback);
+				skb->dev = ndev;
+				skb->ip_summed = CHECKSUM_UNNECESSARY;
+				skb_record_rx_queue(skb, q - q->qdma->q_rx);
+				airoha_qdma_dispatch_pon_control(pon, skb, msg0);
+				continue;
+			}
+			atomic64_inc(&pon->pon_stats.rx_data_packets);
+			atomic64_inc(&pon->pon_stats.rx_packets_delivered);
+		}
 		ndev->stats.rx_packets++;
 		ndev->stats.rx_bytes += len;
 		skb->protocol = eth_type_trans(skb, ndev);
@@ -617,6 +710,8 @@ static int airoha_qdma_rx_process(struct airoha_queue *q, int budget)
 		napi_gro_receive(&q->napi, skb);
 		continue;
 recycle:
+		if (pon)
+			atomic64_inc(&pon->pon_stats.rx_descriptors_dropped);
 		page_pool_put_page(q->page_pool, page, true);
 	}
 	airoha_qdma_fill_rx_queue(q);
@@ -783,6 +878,27 @@ static void airoha_unmap_xmit_buf(struct airoha_eth *eth,
 	e->dma_type = AIROHA_DMA_UNMAPPED;
 }
 
+static void airoha_pon_tx_complete(struct airoha_queue_entry *e,
+				   struct sk_buff *skb, bool dropped)
+{
+	struct airoha_mac *mac = e->pon_owner;
+
+	if (!mac)
+		return;
+	if (skb->dev == mac->eth->ports[AIROHA_GDM2_IDX - 1]) {
+		if (dropped) {
+			atomic64_inc(&mac->pon_stats.tx_packets_hw_dropped);
+		} else {
+			atomic64_inc(&mac->pon_stats.tx_packets_completed);
+			atomic64_add(skb->len, &mac->pon_stats.tx_bytes_completed);
+		}
+	}
+	dev_put(skb->dev);
+	e->pon_owner = NULL;
+	if (atomic_dec_and_test(&mac->pon_tx_pending))
+		wake_up(&mac->pon_tx_wait);
+}
+
 static int airoha_qdma_tx_napi_poll(struct napi_struct *napi, int budget)
 {
 	struct airoha_tx_irq_queue *irq_q;
@@ -861,6 +977,7 @@ static int airoha_qdma_tx_napi_poll(struct napi_struct *napi, int budget)
 				skb->dev->stats.tx_packets++;
 				skb->dev->stats.tx_bytes += skb->len;
 			}
+			airoha_pon_tx_complete(e, skb, desc_ctrl & QDMA_DESC_DROP_MASK);
 			dev_kfree_skb_any(skb);
 		}
 		if (q->txq_stopped && q->ndesc - q->queued >= q->free_thr) {
@@ -874,8 +991,21 @@ static int airoha_qdma_tx_napi_poll(struct napi_struct *napi, int budget)
 				if (!ndev || !netif_running(ndev))
 					continue;
 				mac = netdev_priv(ndev);
-				if (mac->qdma == qdma)
+				if (mac->qdma != qdma || READ_ONCE(mac->pon_update_blocked))
+					continue;
+				if (!mac->pon_data_path || netif_carrier_ok(ndev))
 					netif_wake_queue(ndev);
+				if (mac->pon_data_path) {
+					const struct airoha_pon_link_ops *ops;
+					void *priv;
+
+					rcu_read_lock();
+					ops = smp_load_acquire(&mac->pon_link_ops);
+					priv = READ_ONCE(mac->pon_link_priv);
+					if (ops && ops->wake_control_tx && priv)
+						ops->wake_control_tx(priv);
+					rcu_read_unlock();
+				}
 			}
 		}
 unlock:
@@ -1419,6 +1549,7 @@ static void airoha_qdma_cleanup(struct airoha_qdma *qdma)
 
 			if (e->dma_type == AIROHA_DMA_UNMAPPED)
 				continue;
+			airoha_pon_tx_complete(e, e->skb, true);
 			airoha_unmap_xmit_buf(qdma->eth, e);
 			if (e->skb)
 				dev_kfree_skb_any(e->skb);
@@ -1500,41 +1631,100 @@ static int airoha_get_dsa_tag(struct sk_buff *skb, struct net_device *dev)
 #endif
 }
 
-
-static netdev_tx_t airoha_xmit(struct sk_buff *skb, struct net_device *ndev)
+static void airoha_pon_skb_vlan(struct sk_buff *skb, u16 *vlan_id,
+				 u8 *pbit)
 {
-	struct airoha_mac *mac = netdev_priv(ndev);
+	struct vlan_ethhdr vlan_header;
+	const struct vlan_ethhdr *header;
+	u16 tci;
+
+	*vlan_id = AIROHA_PON_VID_ANY;
+	*pbit = 0;
+	if (skb_vlan_tag_present(skb)) {
+		*vlan_id = skb_vlan_tag_get_id(skb);
+		*pbit = skb_vlan_tag_get_prio(skb);
+		return;
+	}
+	header = skb_header_pointer(skb, 0, sizeof(vlan_header), &vlan_header);
+	if (!header || !eth_type_vlan(header->h_vlan_proto))
+		return;
+
+	tci = ntohs(header->h_vlan_TCI);
+	*vlan_id = tci & VLAN_VID_MASK;
+	*pbit = (tci & VLAN_PRIO_MASK) >> VLAN_PRIO_SHIFT;
+}
+
+static netdev_tx_t airoha_dev_xmit_common(
+	struct sk_buff *skb, struct net_device *ndev, struct airoha_mac *mac,
+	const struct airoha_pon_ctrl_tx_info *control)
+{
 	struct airoha_qdma *qdma = mac->qdma;
 	struct airoha_queue *q = &qdma->q_tx[0];
 	struct airoha_queue_entry *mapped[MAX_SKB_FRAGS + 1];
 	struct device *dev = mac->eth->dev;
-	int nr_frags, tag, i;
+	bool pon_data = mac->pon_data_path && !control;
+	u8 channel = 0;
+	int nr_frags, tag = 0, i;
 	u32 fport, index, msg0, msg1;
 
 	spin_lock_bh(&q->lock);
 	/* Reserve the list terminator before modifying a possibly retried skb. */
 	nr_frags = 1 + skb_shinfo(skb)->nr_frags;
+	if (mac->pon_data_path && smp_load_acquire(&mac->pon_update_blocked)) {
+		netif_stop_queue(ndev);
+		spin_unlock_bh(&q->lock);
+		return NETDEV_TX_BUSY;
+	}
 	if (q->queued + nr_frags >= q->ndesc) {
+		if (pon_data)
+			atomic64_inc(&mac->pon_stats.tx_busy);
 		netif_stop_queue(ndev);
 		q->txq_stopped = true;
 		spin_unlock_bh(&q->lock);
 		return NETDEV_TX_BUSY;
 	}
-	tag = airoha_get_dsa_tag(skb, ndev);
-	if (tag < 0)
-		goto drop;
+	if (control) {
+		msg0 = QDMA_ETH_TXMSG_OAM_MASK;
+		if (control->type == AIROHA_PON_CTRL_OMCI) {
+			msg0 |= FIELD_PREP(QDMA_ETH_TXMSG_SP_TAG_MASK, control->id) |
+				FIELD_PREP(QDMA_ETH_TXMSG_MIC_IDX_MASK, control->key_index);
+		} else {
+			channel = control->channel;
+			msg0 |= FIELD_PREP(QDMA_ETH_TXMSG_CHAN_MASK, channel);
+		}
+	} else if (pon_data) {
+		u16 vid;
+		u8 pbit;
+		u32 bearer;
+
+		airoha_pon_skb_vlan(skb, &vid, &pbit);
+		bearer = airoha_pon_select_flow(mac, vid, pbit);
+		if (!(bearer & AIROHA_PON_QDMA_VALID)) {
+			atomic64_inc(&mac->pon_stats.tx_no_mapping);
+			goto drop;
+		}
+		channel = FIELD_GET(AIROHA_PON_QDMA_TCONT_MASK, bearer);
+		msg0 = FIELD_PREP(QDMA_ETH_TXMSG_CHAN_MASK, channel);
+		if (!(bearer & AIROHA_PON_QDMA_EPON))
+			msg0 |= FIELD_PREP(QDMA_ETH_TXMSG_SP_TAG_MASK,
+					   FIELD_GET(AIROHA_PON_QDMA_GEM_MASK, bearer));
+	} else {
+		tag = airoha_get_dsa_tag(skb, ndev);
+		if (tag < 0)
+			goto drop;
+		msg0 = FIELD_PREP(QDMA_ETH_TXMSG_SP_TAG_MASK, tag);
+	}
 #ifdef CONFIG_NET_AIROHA_PPE
-	if (skb_ext_exist(skb, SKB_EXT_AIROHA))
+	if (!control && skb_ext_exist(skb, SKB_EXT_AIROHA))
 		airoha_ppe_nf_xmit(mac, skb, tag);
 #endif
-	if (skb->len < ETH_ZLEN && __skb_put_padto(skb, ETH_ZLEN, false))
+	if (!control && skb->len < ETH_ZLEN && __skb_put_padto(skb, ETH_ZLEN, false))
 		goto drop;
 
-	msg0 = FIELD_PREP(QDMA_ETH_TXMSG_SP_TAG_MASK, tag);
-	if (skb->ip_summed == CHECKSUM_PARTIAL)
+	if (!control && skb->ip_summed == CHECKSUM_PARTIAL)
 		msg0 |= QDMA_ETH_TXMSG_TCO_MASK | QDMA_ETH_TXMSG_UCO_MASK |
 			QDMA_ETH_TXMSG_ICO_MASK;
-	if (skb_is_gso(skb) &&
+	if (!control && skb_is_gso(skb) &&
 	    (skb_shinfo(skb)->gso_type & (SKB_GSO_TCPV4 | SKB_GSO_TCPV6))) {
 		if (skb_cow_head(skb, 0))
 			goto drop;
@@ -1543,8 +1733,17 @@ static netdev_tx_t airoha_xmit(struct sk_buff *skb, struct net_device *ndev)
 	}
 
 	fport = mac->id == AIROHA_GDM4_IDX ? FE_PSE_PORT_GDM4 : FE_PSE_PORT_GDM1;
+	if (mac->pon_data_path)
+		fport = FE_PSE_PORT_GDM2;
 	msg1 = FIELD_PREP(QDMA_ETH_TXMSG_FPORT_MASK, fport) |
 	       FIELD_PREP(QDMA_ETH_TXMSG_METER_MASK, 0x7f);
+
+	if (mac->pon_data_path)
+		msg1 |= FIELD_PREP(QDMA_ETH_TXMSG_NBOQ_MASK, channel) |
+			FIELD_PREP(QDMA_ETH_TXMSG_ACNT_G0_MASK, 0x1f) |
+			FIELD_PREP(QDMA_ETH_TXMSG_ACNT_G1_MASK, 0x1f);
+	if (control)
+		msg1 |= QDMA_ETH_TXMSG_NO_DROP;
 
 	/* Pulling the DSA tag or padding may have consumed fragments. */
 	nr_frags = 1 + skb_shinfo(skb)->nr_frags;
@@ -1587,6 +1786,20 @@ static netdev_tx_t airoha_xmit(struct sk_buff *skb, struct net_device *ndev)
 		desc->msg2 = cpu_to_le32(0xffff);
 		desc->ctrl = cpu_to_le32(ctrl);
 	}
+	if (mac->pon_data_path) {
+		mapped[nr_frags - 1]->pon_owner = mac;
+		atomic_inc(&mac->pon_tx_pending);
+		/* Control interfaces can disappear while DMA is outstanding. */
+		dev_hold(ndev);
+		skb->dev = ndev;
+	}
+	if (pon_data) {
+		atomic64_inc(&mac->pon_stats.tx_packets_submitted);
+		atomic64_add(skb->len, &mac->pon_stats.tx_bytes_submitted);
+		atomic64_inc(&mac->pon_stats.tx_channel_packets[channel]);
+		WRITE_ONCE(mac->pon_stats.last_tx_msg0, msg0);
+		WRITE_ONCE(mac->pon_stats.last_tx_msg1, msg1);
+	}
 	q->queued += nr_frags;
 	if (q->ndesc - q->queued < q->free_thr) {
 		netif_stop_queue(ndev);
@@ -1607,10 +1820,61 @@ unmap:
 		list_add(&e->list, &q->tx_list);
 	}
 drop:
+	if (pon_data)
+		atomic64_inc(&mac->pon_stats.tx_dropped);
 	spin_unlock_bh(&q->lock);
 	ndev->stats.tx_dropped++;
 	dev_kfree_skb_any(skb);
 	return NETDEV_TX_OK;
+}
+
+static netdev_tx_t airoha_xmit(struct sk_buff *skb,
+				   struct net_device *netdev)
+{
+	return airoha_dev_xmit_common(skb, netdev, netdev_priv(netdev), NULL);
+}
+
+static void airoha_pon_read_datapath_stats(
+	struct airoha_mac *dev, struct airoha_pon_datapath_stats *stats)
+{
+	unsigned int i;
+
+	stats->tx_packets_submitted =
+		atomic64_read(&dev->pon_stats.tx_packets_submitted);
+	stats->tx_bytes_submitted =
+		atomic64_read(&dev->pon_stats.tx_bytes_submitted);
+	stats->tx_packets_completed =
+		atomic64_read(&dev->pon_stats.tx_packets_completed);
+	stats->tx_bytes_completed =
+		atomic64_read(&dev->pon_stats.tx_bytes_completed);
+	stats->tx_packets_hw_dropped =
+		atomic64_read(&dev->pon_stats.tx_packets_hw_dropped);
+	stats->tx_busy = atomic64_read(&dev->pon_stats.tx_busy);
+	stats->tx_dropped = atomic64_read(&dev->pon_stats.tx_dropped);
+	stats->tx_no_mapping = atomic64_read(&dev->pon_stats.tx_no_mapping);
+	stats->rx_data_packets =
+		atomic64_read(&dev->pon_stats.rx_data_packets);
+	stats->rx_control_packets =
+		atomic64_read(&dev->pon_stats.rx_control_packets);
+	stats->rx_control_fallback =
+		atomic64_read(&dev->pon_stats.rx_control_fallback);
+	stats->rx_packets_delivered =
+		atomic64_read(&dev->pon_stats.rx_packets_delivered);
+	stats->rx_descriptors_dropped =
+		atomic64_read(&dev->pon_stats.rx_descriptors_dropped);
+	stats->rx_crc_errors = atomic64_read(&dev->pon_stats.rx_crc_errors);
+	stats->rx_runt_frames = atomic64_read(&dev->pon_stats.rx_runt_frames);
+	stats->rx_long_frames = atomic64_read(&dev->pon_stats.rx_long_frames);
+	for (i = 0; i < AIROHA_PON_MAX_QDMA_CHANNELS; i++) {
+		stats->tx_channel_packets[i] =
+			atomic64_read(&dev->pon_stats.tx_channel_packets[i]);
+		stats->rx_channel_packets[i] =
+			atomic64_read(&dev->pon_stats.rx_channel_packets[i]);
+	}
+	stats->last_tx_msg0 = READ_ONCE(dev->pon_stats.last_tx_msg0);
+	stats->last_tx_msg1 = READ_ONCE(dev->pon_stats.last_tx_msg1);
+	stats->last_rx_msg0 = READ_ONCE(dev->pon_stats.last_rx_msg0);
+	stats->last_rx_msg1 = READ_ONCE(dev->pon_stats.last_rx_msg1);
 }
 
 static void airoha_validate(struct phylink_config *config, unsigned long *supported,
@@ -1748,6 +2012,7 @@ static void airoha_add_dsa_macs(struct airoha_mac_range *lan,
 void airoha_eth_sync_fe_macs(struct airoha_eth *eth)
 {
 	struct net_device *gdm1 = eth->ports[AIROHA_GDM1_IDX - 1];
+	struct net_device *gdm2 = eth->ports[AIROHA_GDM2_IDX - 1];
 	struct net_device *gdm4 = eth->ports[AIROHA_GDM4_IDX - 1];
 	struct airoha_mac_range lan = {}, wan = {};
 	struct net_device *dev;
@@ -1757,8 +2022,10 @@ void airoha_eth_sync_fe_macs(struct airoha_eth *eth)
 	/* The first address selects the only OUI each comparator can match.
 	 * RouterOS signals a bridged GDM4 via promiscuity, without an upper.
 	 */
-	if (gdm4 && !(gdm4->flags & IFF_PROMISC))
+	if (gdm4 && (gdm4->flags & IFF_UP) && !(gdm4->flags & IFF_PROMISC))
 		airoha_mac_range_add(&wan, gdm4->dev_addr);
+	if (gdm2 && (gdm2->flags & IFF_UP))
+		airoha_mac_range_add(&wan, gdm2->dev_addr);
 
 	for_each_netdev(&init_net, dev) {
 		if (!(dev->flags & IFF_UP) || dev->type != ARPHRD_ETHER ||
@@ -1777,8 +2044,8 @@ void airoha_eth_sync_fe_macs(struct airoha_eth *eth)
 			airoha_mac_range_add(&lan, gdm1->dev_addr);
 		airoha_mac_range_write(eth, REG_FE_LAN_MAC_H, &lan);
 	}
-	if (gdm4 && (gdm4->flags & IFF_UP)) {
-		if (gdm4->flags & IFF_PROMISC)
+	if ((gdm4 && (gdm4->flags & IFF_UP)) || (gdm2 && (gdm2->flags & IFF_UP))) {
+		if (gdm4 && (gdm4->flags & IFF_PROMISC))
 			airoha_mac_range_add(&wan, gdm4->dev_addr);
 		airoha_mac_range_write(eth, REG_FE_WAN_MAC_H, &wan);
 	}
@@ -1824,6 +2091,23 @@ static int airoha_open(struct net_device *ndev)
 	struct airoha_mac *mac = netdev_priv(ndev);
 	int ret;
 
+	if (mac->pon_data_path) {
+		if (!mac->pon_link_ops)
+			return -ENODEV;
+		netif_carrier_off(ndev);
+		netif_tx_disable(ndev);
+		airoha_eth_sync_fe_macs(mac->eth);
+		airoha_set_gdm_port_fwd_cfg(mac->eth, REG_GDM_FWD_CFG(mac->id),
+					    FE_PSE_PORT_CDM2);
+#ifdef CONFIG_NET_AIROHA_PPE
+		airoha_ppe_port(mac);
+#endif
+		ret = mac->pon_link_ops->start(mac->pon_link_priv);
+		if (ret)
+			airoha_set_gdm_port_fwd_cfg(mac->eth, REG_GDM_FWD_CFG(mac->id),
+						    FE_PSE_PORT_DROP);
+		return ret;
+	}
 	ret = phylink_of_phy_connect(mac->phylink, ndev->dev.of_node, 0);
 	if (ret)
 		return ret;
@@ -1857,9 +2141,14 @@ static int airoha_stop(struct net_device *ndev)
 	airoha_set_gdm_port_fwd_cfg(mac->eth, REG_GDM_FWD_CFG(mac->id),
 				    FE_PSE_PORT_DROP);
 #ifdef CONFIG_NET_AIROHA_PPE
-	if (mac->eth->ppe)
+	if (!mac->pon_data_path && mac->eth->ppe)
 		airoha_ppe_flush(mac->eth->ppe);
 #endif
+	if (mac->pon_data_path) {
+		mac->pon_link_ops->stop(mac->pon_link_priv);
+		netif_carrier_off(ndev);
+		return 0;
+	}
 	phylink_stop(mac->phylink);
 	phylink_disconnect_phy(mac->phylink);
 	return 0;
@@ -1874,6 +2163,241 @@ static const struct net_device_ops airoha_netdev_ops = {
 	.ndo_validate_addr = eth_validate_addr,
 };
 
+int airoha_eth_pon_xmit_control(
+	struct net_device *pon_netdev, struct net_device *control_netdev,
+	struct sk_buff *skb, const struct airoha_pon_ctrl_tx_info *info)
+{
+	struct airoha_mac *dev;
+
+	/* pon_netdev owns QDMA while control_netdev owns the control queue. */
+	if (!pon_netdev || !control_netdev || !skb || !info ||
+	    pon_netdev->netdev_ops != &airoha_netdev_ops)
+		goto drop;
+	dev = netdev_priv(pon_netdev);
+	if (!dev->pon_data_path ||
+	    !netif_running(pon_netdev) || !READ_ONCE(dev->pon_link_ops))
+		goto drop;
+	if (info->type != AIROHA_PON_CTRL_OMCI &&
+	    info->type != AIROHA_PON_CTRL_EPON_OAM)
+		goto drop;
+	if (info->channel >= 32 || info->key_index >= 2)
+		goto drop;
+	if (info->type == AIROHA_PON_CTRL_OMCI && info->channel)
+		goto drop;
+
+	return airoha_dev_xmit_common(skb, control_netdev, dev, info);
+
+drop:
+	if (skb)
+		dev_kfree_skb_any(skb);
+	if (control_netdev)
+		control_netdev->stats.tx_dropped++;
+	return NETDEV_TX_OK;
+}
+EXPORT_SYMBOL_GPL(airoha_eth_pon_xmit_control);
+
+#include "airoha_pon_transaction.h"
+
+static int airoha_eth_pon_commit_config(struct airoha_mac *dev,
+					struct airoha_pon_flow_table *table, u32 tag)
+{
+	struct airoha_pon_flow_table *old;
+	int err;
+
+	/* update_begin has blocked TX and drained all pre-update readers. */
+	mutex_lock(&dev->pon_config_lock);
+	err = -EBUSY;
+	if (!dev->pon_update_ready)
+		goto unlock;
+	err = -EINVAL;
+	if (airoha_pon_table_channels(table, tag) & ~dev->pon_update_channels)
+		goto unlock;
+	err = airoha_ppe_remove_egress_flows(dev);
+	if (err)
+		goto unlock;
+	old = rcu_replace_pointer(dev->pon_flow_table, table,
+				  lockdep_is_held(&dev->pon_config_lock));
+	WRITE_ONCE(dev->pon_qdma_tag, tag);
+	if (old)
+		kfree_rcu(old, rcu);
+unlock:
+	mutex_unlock(&dev->pon_config_lock);
+	if (err)
+		kfree(table);
+	return err;
+}
+
+int airoha_eth_pon_replace_flows(
+	struct net_device *netdev, const struct airoha_pon_flow_config *flows,
+	unsigned int count)
+{
+	struct airoha_pon_flow_table *table = NULL;
+	struct airoha_mac *dev;
+	unsigned int i, j;
+
+	if (!netdev || netdev->netdev_ops != &airoha_netdev_ops)
+		return -EINVAL;
+	dev = netdev_priv(netdev);
+	if (!dev->pon_data_path)
+		return -EOPNOTSUPP;
+	if (count > 32 || (count && !flows))
+		return -EINVAL;
+	if (count) {
+		table = kzalloc(struct_size(table, entries, count), GFP_KERNEL);
+		if (!table)
+			return -ENOMEM;
+		table->count = count;
+		for (i = 0; i < count; i++) {
+			if (flows[i].tcont >= 32 ||
+			    (flows[i].vlan_id > 4094 &&
+			     flows[i].vlan_id != AIROHA_PON_VID_ANY) ||
+			    !flows[i].pbit_mask) {
+				kfree(table);
+				return -EINVAL;
+			}
+			/*
+			 * VID_ANY matches untagged frames and follows exact VID lookup.
+			 * Duplicate VID and P-bit keys conflict.
+			 */
+			for (j = 0; j < i; j++)
+				if (flows[i].vlan_id == flows[j].vlan_id &&
+				    flows[i].pbit_mask & flows[j].pbit_mask) {
+					kfree(table);
+					return -EINVAL;
+				}
+			table->entries[i].vlan_id = flows[i].vlan_id;
+			table->entries[i].pbit_mask = flows[i].pbit_mask;
+			table->entries[i].tag = AIROHA_PON_QDMA_VALID |
+				FIELD_PREP(AIROHA_PON_QDMA_TCONT_MASK,
+					   flows[i].tcont) |
+				FIELD_PREP(AIROHA_PON_QDMA_GEM_MASK,
+					   flows[i].gem_id) |
+				FIELD_PREP(AIROHA_PON_QDMA_PBIT_MASK,
+					   flows[i].pbit_mask);
+		}
+	}
+
+	return airoha_eth_pon_commit_config(dev, table, 0);
+}
+EXPORT_SYMBOL_GPL(airoha_eth_pon_replace_flows);
+
+int airoha_eth_pon_configure(struct net_device *netdev, u8 tcont,
+			     u16 gem_id, bool valid)
+{
+	struct airoha_pon_flow_config flow = {
+		.tcont = tcont,
+		.gem_id = gem_id,
+		.vlan_id = AIROHA_PON_VID_ANY,
+		.pbit_mask = 0xff,
+	};
+
+	return airoha_eth_pon_replace_flows(netdev, valid ? &flow : NULL,
+					    valid ? 1 : 0);
+}
+EXPORT_SYMBOL_GPL(airoha_eth_pon_configure);
+
+int airoha_eth_pon_configure_epon(struct net_device *netdev, u8 channel,
+				  bool valid)
+{
+	struct airoha_mac *dev;
+	u32 value = 0;
+
+	if (!netdev || netdev->netdev_ops != &airoha_netdev_ops)
+		return -EINVAL;
+	dev = netdev_priv(netdev);
+	if (!dev->pon_data_path)
+		return -EOPNOTSUPP;
+	if (valid && channel >= 32)
+		return -ERANGE;
+	if (valid)
+		value = AIROHA_PON_QDMA_VALID | AIROHA_PON_QDMA_EPON |
+			FIELD_PREP(AIROHA_PON_QDMA_TCONT_MASK, channel);
+
+	return airoha_eth_pon_commit_config(dev, NULL, value);
+}
+EXPORT_SYMBOL_GPL(airoha_eth_pon_configure_epon);
+
+int airoha_eth_pon_get_datapath_stats(
+	struct net_device *netdev, struct airoha_pon_datapath_stats *stats)
+{
+	struct airoha_mac *dev;
+
+	if (!netdev || !stats || netdev->netdev_ops != &airoha_netdev_ops)
+		return -EINVAL;
+	dev = netdev_priv(netdev);
+	if (!dev->pon_data_path)
+		return -EOPNOTSUPP;
+
+	memset(stats, 0, sizeof(*stats));
+	airoha_pon_read_datapath_stats(dev, stats);
+	return 0;
+}
+EXPORT_SYMBOL_GPL(airoha_eth_pon_get_datapath_stats);
+
+int airoha_eth_pon_register_controller(
+	struct net_device *netdev, const struct airoha_pon_link_ops *ops,
+	void *priv)
+{
+	struct airoha_mac *dev;
+	int ret = 0;
+
+	if (!netdev || !ops || !ops->start || !ops->stop || !priv ||
+	    netdev->netdev_ops != &airoha_netdev_ops)
+		return -EINVAL;
+	dev = netdev_priv(netdev);
+	if (!dev->pon_data_path)
+		return -EOPNOTSUPP;
+
+	/* RTNL serializes controller registration and interface state. */
+	/* The controller takes line ownership while the interface is down. */
+	rtnl_lock();
+	if (netif_running(netdev))
+		ret = -EBUSY;
+	else if (dev->pon_link_ops)
+		ret = -EEXIST;
+	else {
+		/* The factory UBI provider registers after the Ethernet controller. */
+		if (netdev->addr_assign_type == NET_ADDR_RANDOM) {
+			struct sockaddr addr = { .sa_family = ARPHRD_ETHER };
+
+			if (!nvmem_get_mac_address(&netdev->dev, addr.sa_data))
+				dev_set_mac_address(netdev, &addr, NULL);
+		}
+		WRITE_ONCE(dev->pon_link_priv, priv);
+		/* Publishing ops marks the fully initialized private context. */
+		smp_store_release(&dev->pon_link_ops, ops);
+	}
+	rtnl_unlock();
+
+	return ret;
+}
+EXPORT_SYMBOL_GPL(airoha_eth_pon_register_controller);
+
+void airoha_eth_pon_unregister_controller(struct net_device *netdev,
+					  void *priv)
+{
+	struct airoha_mac *dev;
+
+	if (!netdev || netdev->netdev_ops != &airoha_netdev_ops)
+		return;
+	dev = netdev_priv(netdev);
+	if (!dev->pon_data_path)
+		return;
+
+	rtnl_lock();
+	if (READ_ONCE(dev->pon_link_priv) == priv) {
+		/* dev_close() completes ndo_stop before clearing the controller pointer. */
+		if (netif_running(netdev))
+			dev_close(netdev);
+		/* synchronize_net() drains NAPI callbacks holding the old ops pointer. */
+		WRITE_ONCE(dev->pon_link_ops, NULL);
+		synchronize_net();
+		WRITE_ONCE(dev->pon_link_priv, NULL);
+	}
+	rtnl_unlock();
+}
+EXPORT_SYMBOL_GPL(airoha_eth_pon_unregister_controller);
+
 static void airoha_drvinfo(struct net_device *ndev, struct ethtool_drvinfo *info)
 {
 	struct airoha_mac *mac = netdev_priv(ndev);
@@ -1887,6 +2411,8 @@ static int airoha_ksettings(struct net_device *ndev,
 {
 	struct airoha_mac *mac = netdev_priv(ndev);
 
+	if (mac->pon_data_path)
+		return -EOPNOTSUPP;
 	return phylink_ethtool_ksettings_get(mac->phylink, cmd);
 }
 
@@ -1900,17 +2426,21 @@ static int airoha_add_mac(struct airoha_eth *eth, struct device_node *np)
 {
 	struct net_device *ndev;
 	struct airoha_mac *mac;
-	phy_interface_t mode;
+	bool pon = of_property_read_bool(np, "airoha,pon-data-path");
+	phy_interface_t mode = PHY_INTERFACE_MODE_NA;
 	const u8 *addr;
 	u32 id;
 	int ret;
 
 	if (of_property_read_u32(np, "reg", &id) ||
-	    (id != AIROHA_GDM1_IDX && id != AIROHA_GDM4_IDX) || eth->ports[id - 1])
+	    (id != AIROHA_GDM1_IDX && id != AIROHA_GDM2_IDX && id != AIROHA_GDM4_IDX) ||
+	    pon != (id == AIROHA_GDM2_IDX) || eth->ports[id - 1])
 		return -EINVAL;
-	ret = of_get_phy_mode(np, &mode);
-	if (ret)
-		return ret;
+	if (!pon) {
+		ret = of_get_phy_mode(np, &mode);
+		if (ret)
+			return ret;
+	}
 
 	ndev = devm_alloc_etherdev(eth->dev, sizeof(*mac));
 	if (!ndev)
@@ -1930,7 +2460,8 @@ static int airoha_add_mac(struct airoha_eth *eth, struct device_node *np)
 	mac = netdev_priv(ndev);
 	mac->id = id;
 	mac->eth = eth;
-	mac->qdma = &eth->qdma[id == AIROHA_GDM4_IDX];
+	mac->qdma = &eth->qdma[pon || id == AIROHA_GDM4_IDX];
+	mac->pon_data_path = pon;
 	ndev->irq = mac->qdma->irq_banks[0].irq;
 	if (id == AIROHA_GDM4_IDX) {
 		mac->pcs = airoha_pcs_get(np);
@@ -1941,10 +2472,33 @@ static int airoha_add_mac(struct airoha_eth *eth, struct device_node *np)
 	addr = of_get_mac_address(np);
 	if (!IS_ERR_OR_NULL(addr) && is_valid_ether_addr(addr)) {
 		ether_addr_copy(ndev->dev_addr, addr);
+	} else if (pon) {
+		if (nvmem_get_mac_address(&ndev->dev, ndev->dev_addr))
+			eth_hw_addr_random(ndev);
 	} else {
 		u8 fallback[ETH_ALEN] = { 0x02, 0x75, 0x81, 0x55, 0x85, id };
 
 		ether_addr_copy(ndev->dev_addr, fallback);
+	}
+	if (pon) {
+		mac->pon_retirement = devm_kzalloc(eth->dev,
+						    sizeof(*mac->pon_retirement), GFP_KERNEL);
+		if (!mac->pon_retirement)
+			return -ENOMEM;
+		mutex_init(&mac->pon_config_lock);
+		init_waitqueue_head(&mac->pon_tx_wait);
+		/* Keep GDM4 on WAN0. GDM2 uses the second WAN source on QDMA1. */
+		airoha_set_gdm_port_fwd_cfg(eth, REG_GDM_FWD_CFG(id), FE_PSE_PORT_DROP);
+		airoha_fe_clear(eth, REG_GDM_LPBK_CFG(id),
+				LPBK_CHAN_MASK | LPBK_MODE_MASK | LPBK_EN_MASK);
+		airoha_fe_set(eth, REG_GDM_FWD_CFG(id), GDM_STRIP_CRC_MASK);
+		airoha_fe_rmw(eth, REG_FE_WAN_PORT, WAN1_EN_MASK | WAN1_MASK,
+			      WAN1_EN_MASK | FIELD_PREP(WAN1_MASK, AIROHA_GDM2_IDX));
+		airoha_fe_rmw(eth, REG_SP_DFT_CPORT(0), SP_CPORT_MASK(2),
+			      FIELD_PREP(SP_CPORT_MASK(2), FE_PSE_PORT_CDM2));
+		airoha_fe_set(eth, REG_FE_VIP_PORT_EN, BIT(AIROHA_GDM2_IDX));
+		airoha_fe_set(eth, REG_FE_IFC_PORT_EN, BIT(AIROHA_GDM2_IDX));
+		goto ready;
 	}
 	mac->config.dev = &ndev->dev;
 	mac->config.type = PHYLINK_NETDEV;
@@ -1952,6 +2506,7 @@ static int airoha_add_mac(struct airoha_eth *eth, struct device_node *np)
 				      &airoha_link_ops);
 	if (IS_ERR(mac->phylink))
 		return PTR_ERR(mac->phylink);
+ready:
 	netif_carrier_off(ndev);
 	eth->ports[id - 1] = ndev;
 	return 0;
@@ -2090,7 +2645,8 @@ cleanup:
 		if (!eth->ports[i])
 			continue;
 		mac = netdev_priv(eth->ports[i]);
-		phylink_destroy(mac->phylink);
+		if (mac->phylink)
+			phylink_destroy(mac->phylink);
 	}
 	return ret;
 }

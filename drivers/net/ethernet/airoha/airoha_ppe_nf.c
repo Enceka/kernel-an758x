@@ -119,11 +119,15 @@ static void account_flow(struct airoha_ppe *ppe, struct airoha_flow *flow,
 	}
 }
 
-static void remove_flow(struct airoha_ppe *ppe, struct airoha_flow *flow)
+static int remove_flow(struct airoha_ppe *ppe, struct airoha_flow *flow)
 {
 	if (flow->bound) {
-		if (airoha_ppe_write(ppe, flow->slot, NULL))
+		if (airoha_ppe_write(ppe, flow->slot, NULL)) {
 			ppe->stats.offload_errs++;
+			/* Keep ownership so a failed PON retirement can be retried. */
+			if (flow->egress && flow->egress->pon_data_path)
+				return -EIO;
+		}
 		account_flow(ppe, flow, false, false);
 		ppe->owners[flow->slot] = NULL;
 		ppe->stats.bound_flows--;
@@ -139,6 +143,24 @@ static void remove_flow(struct airoha_ppe *ppe, struct airoha_flow *flow)
 	hash_del(&flow->node);
 	nf_ct_put(flow->ct);
 	kfree(flow);
+	return 0;
+}
+
+int airoha_ppe_remove_egress_flows(struct airoha_mac *mac)
+{
+	struct airoha_ppe *ppe = smp_load_acquire(&mac->eth->ppe);
+	struct airoha_flow *flow;
+	struct hlist_node *tmp;
+	int bucket, err = 0;
+
+	if (!ppe)
+		return 0;
+	spin_lock_bh(&ppe->lock);
+	hash_for_each_safe(ppe->flows, bucket, tmp, flow, node)
+		if (flow->egress == mac && remove_flow(ppe, flow))
+			err = -EIO;
+	spin_unlock_bh(&ppe->lock);
+	return err;
 }
 
 static void flush_flows(struct airoha_ppe *ppe, bool wifi_only)
@@ -314,7 +336,7 @@ static bool wire_tuple(struct sk_buff *skb, struct wire_header *wire,
 	return nf_ct_get_tuplepr(skb, off, family, &init_net, tuple);
 }
 
-static void build_entry(struct airoha_foe_entry *entry, struct airoha_mac *mac,
+static bool build_entry(struct airoha_foe_entry *entry, struct airoha_mac *mac,
 			const struct wire_header *wire, int tag,
 			const struct airoha_wlan_path *path,
 			const struct nf_conntrack_tuple *in,
@@ -326,6 +348,7 @@ static void build_entry(struct airoha_foe_entry *entry, struct airoha_mac *mac,
 	int smac = path ? 5 + path->bss_idx : mac->id;
 	int channel = tag ? __ffs(tag) : smac;
 	u16 wlan_etype = 0;
+	u32 pon_tag = 0;
 	struct airoha_foe_mac_info_common *l2;
 	u32 data, ib2;
 	int i;
@@ -352,6 +375,20 @@ static void build_entry(struct airoha_foe_entry *entry, struct airoha_mac *mac,
 		data |= FIELD_PREP(AIROHA_FOE_CHANNEL, 6 + nbq);
 		wlan_etype = FIELD_PREP(AIROHA_FOE_MAC_WED_WCID, path->wcid) |
 			     FIELD_PREP(AIROHA_FOE_MAC_WED_BSS, path->bss_idx);
+	} else if (mac->pon_data_path) {
+		u16 tci = wire->vlan[0];
+		u16 vid = wire->layers ? tci & VLAN_VID_MASK : AIROHA_PON_VID_ANY;
+		u8 pbit = wire->layers ? tci >> VLAN_PRIO_SHIFT : 0;
+
+		pon_tag = airoha_pon_select_flow(mac, vid, pbit);
+		if (!(pon_tag & AIROHA_PON_QDMA_VALID))
+			return false;
+
+		channel = FIELD_GET(AIROHA_PON_QDMA_TCONT_MASK, pon_tag);
+		ib2 |= FIELD_PREP(AIROHA_FOE_IB2_PSE_PORT, FE_PSE_PORT_GDM2) |
+		       FIELD_PREP(AIROHA_FOE_IB2_NBQ, channel) |
+		       AIROHA_FOE_IB2_PSE_QOS | AIROHA_FOE_IB2_FAST_PATH;
+		data |= FIELD_PREP(AIROHA_FOE_CHANNEL, channel);
 	} else {
 		ib2 |= FIELD_PREP(AIROHA_FOE_IB2_PSE_PORT, port) |
 		       FIELD_PREP(AIROHA_FOE_IB2_NBQ, tag ? channel : 0) |
@@ -400,8 +437,13 @@ static void build_entry(struct airoha_foe_entry *entry, struct airoha_mac *mac,
 		l2->etype = wlan_etype;
 	else if (tag)
 		l2->etype = tag | (wire->layers ? 0 : BIT(15));
+	else if (pon_tag)
+		/* PPPoE has its own IB1 flag and session field. */
+		l2->etype = pon_tag & AIROHA_PON_QDMA_EPON ? 0 :
+			    FIELD_GET(AIROHA_PON_QDMA_GEM_MASK, pon_tag);
 	else if (wire->sid)
 		l2->etype = ETH_P_PPP_SES;
+	return true;
 }
 
 static bool match_key(struct airoha_foe_entry *hw, struct airoha_foe_entry *key)
@@ -433,6 +475,7 @@ static void bind_flow(struct airoha_ppe *ppe, struct nf_conn *ct, int dir,
 	spin_lock_bh(&ppe->lock);
 	if (!ppe->enabled || (wifi && !READ_ONCE(ppe->wifi_enabled)) ||
 	    ext->generation != ppe->generation ||
+	    (mac && READ_ONCE(mac->pon_update_blocked)) ||
 	    !eligible(ct) || ppe->owners[slot])
 		goto out;
 	hw = airoha_ppe_read(ppe, slot);
@@ -442,7 +485,7 @@ static void bind_flow(struct airoha_ppe *ppe, struct nf_conn *ct, int dir,
 	hash_for_each_possible(ppe->flows, flow, node, (unsigned long)ct) {
 		if (flow->ct != ct || flow->dir != dir)
 			continue;
-		if (flow->bound || flow->wifi != wifi || flow->hash != hash)
+		if (flow->egress != mac || flow->bound || flow->wifi != wifi || flow->hash != hash)
 			goto out;
 		if (flow->slot == slot) {
 			struct airoha_foe_stats64 now;
@@ -471,6 +514,7 @@ static void bind_flow(struct airoha_ppe *ppe, struct nf_conn *ct, int dir,
 	if (!flow)
 		goto error;
 	nf_conntrack_get(&ct->ct_general);
+	flow->egress = mac;
 	flow->wifi = wifi;
 	flow->ct = ct;
 	flow->hash = hash;
@@ -543,7 +587,7 @@ static void learn_xmit(struct airoha_ppe *ppe, struct airoha_mac *mac,
 	if (!ext || (ext->stage & ~WLAN_RX) != POST_NAT || !ppe ||
 	    (path && (ext->stage & WLAN_RX)) ||
 	    !net_eq(dev_net(skb->dev), &init_net) ||
-	    (mac && !mac->pcs && (!is_power_of_2(tag) || tag > BIT(5))) ||
+	    (mac && mac->id == AIROHA_GDM1_IDX && (!is_power_of_2(tag) || tag > BIT(5))) ||
 	    !wire_tuple(skb, &wire, &out) || !nf_ct_invert_tuple(&reverse, &out))
 		return;
 	ct = nf_ct_get(skb, &info);
@@ -571,7 +615,8 @@ static void learn_xmit(struct airoha_ppe *ppe, struct airoha_mac *mac,
 	if (out.src.l3num == NFPROTO_IPV6 &&
 	    !nf_ct_tuple_equal(&out, &ct->tuplehash[dir].tuple))
 		goto put;
-	build_entry(&entry, mac, &wire, tag, path, &ct->tuplehash[dir].tuple, &out);
+	if (!build_entry(&entry, mac, &wire, tag, path, &ct->tuplehash[dir].tuple, &out))
+		goto put;
 	bind_flow(ppe, ct, dir, ext, &entry, mac, wire.eth.h_source, path);
 put:
 	if (found)

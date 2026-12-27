@@ -7,6 +7,7 @@
 #ifndef AIROHA_ETH_H
 #define AIROHA_ETH_H
 
+#include <linux/airoha-eth.h>
 #include <linux/etherdevice.h>
 #include <linux/iopoll.h>
 #include <linux/kernel.h>
@@ -125,6 +126,7 @@ struct airoha_queue_entry {
 		struct {
 			struct list_head list;
 			struct sk_buff *skb;
+			struct airoha_mac *pon_owner;
 			enum airoha_dma_map_type dma_type;
 		};
 	};
@@ -200,14 +202,107 @@ struct airoha_eth {
 	struct net_device *ports[AIROHA_MAX_NUM_GDM_PORTS];
 };
 
+#define AIROHA_PON_QDMA_GEM_MASK	GENMASK(15, 0)
+#define AIROHA_PON_QDMA_TCONT_MASK	GENMASK(20, 16)
+#define AIROHA_PON_QDMA_PBIT_MASK	GENMASK(28, 21)
+#define AIROHA_PON_QDMA_EPON		BIT(30)
+#define AIROHA_PON_QDMA_VALID		BIT(31)
+
+struct airoha_pon_flow_entry {
+	u32 tag;
+	u16 vlan_id;
+	u8 pbit_mask;
+};
+
+struct airoha_pon_flow_table {
+	struct rcu_head rcu;
+	unsigned int count;
+	struct airoha_pon_flow_entry entries[];
+};
+
+/* NAPI completes descriptors; atomic counters span the TX and RX queues. */
+struct airoha_pon_datapath_counters {
+	atomic64_t tx_packets_submitted;
+	atomic64_t tx_bytes_submitted;
+	atomic64_t tx_packets_completed;
+	atomic64_t tx_bytes_completed;
+	atomic64_t tx_packets_hw_dropped;
+	atomic64_t tx_busy;
+	atomic64_t tx_dropped;
+	atomic64_t tx_no_mapping;
+	atomic64_t rx_data_packets;
+	atomic64_t rx_control_packets;
+	atomic64_t rx_control_fallback;
+	atomic64_t rx_packets_delivered;
+	atomic64_t rx_descriptors_dropped;
+	atomic64_t rx_crc_errors;
+	atomic64_t rx_runt_frames;
+	atomic64_t rx_long_frames;
+	atomic64_t tx_channel_packets[AIROHA_PON_MAX_QDMA_CHANNELS];
+	atomic64_t rx_channel_packets[AIROHA_PON_MAX_QDMA_CHANNELS];
+	u32 last_tx_msg0;
+	u32 last_tx_msg1;
+	u32 last_rx_msg0;
+	u32 last_rx_msg1;
+};
+
 struct airoha_mac {
 	struct airoha_eth *eth;
 	struct airoha_qdma *qdma;
 	struct airoha_pcs_priv *pcs;
 	struct phylink_config config;
 	struct phylink *phylink;
+	bool pon_data_path;
+	bool pon_update_blocked;
+	bool pon_update_ready;
+	u32 pon_update_channels;
+	atomic_t pon_tx_pending;
+	wait_queue_head_t pon_tx_wait;
+	struct mutex pon_config_lock;
+	struct airoha_pon_retirement *pon_retirement;
+	u32 pon_qdma_tag;
+	struct airoha_pon_flow_table __rcu *pon_flow_table;
+	const struct airoha_pon_link_ops *pon_link_ops;
+	void *pon_link_priv;
+	struct airoha_pon_datapath_counters pon_stats;
 	u32 id;
 };
+
+static inline u32 airoha_pon_select_flow(struct airoha_mac *dev,
+					 u16 vlan_id, u8 pbit)
+{
+	const struct airoha_pon_flow_table *table;
+	const struct airoha_pon_flow_entry *fallback = NULL;
+	u32 tag = READ_ONCE(dev->pon_qdma_tag);
+	unsigned int i;
+
+	if (tag & AIROHA_PON_QDMA_VALID)
+		return tag;
+	table = rcu_dereference(dev->pon_flow_table);
+	if (!table)
+		return 0;
+	for (i = 0; i < table->count; i++) {
+		const struct airoha_pon_flow_entry *entry = &table->entries[i];
+
+		if (!(entry->pbit_mask & BIT(pbit)))
+			continue;
+		if (entry->vlan_id == vlan_id)
+			return entry->tag;
+		if (entry->vlan_id == AIROHA_PON_VID_ANY && !fallback)
+			fallback = entry;
+	}
+
+	return fallback ? fallback->tag : 0;
+}
+
+#ifdef CONFIG_NET_AIROHA_PPE
+int airoha_ppe_remove_egress_flows(struct airoha_mac *mac);
+#else
+static inline int airoha_ppe_remove_egress_flows(struct airoha_mac *mac)
+{
+	return 0;
+}
+#endif
 
 #ifdef CONFIG_NET_AIROHA_PPE
 void airoha_ppe_register(struct airoha_eth *eth);
