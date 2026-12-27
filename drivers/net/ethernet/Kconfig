@@ -196,3 +196,14 @@ config NET_AIROHA
 	select PHYLINK
 	select PCS_AIROHA_AN7581
 	select OF_MDIO
+
+config NET_AIROHA_PPE
+	bool "AN7581 wired conntrack offload"
+	depends on NET_AIROHA && NF_CONNTRACK=y && NF_CONNTRACK_EVENTS && IPV6=y
+	select REGMAP_MMIO
+	select SKB_EXTENSIONS
+
+config NET_AIROHA_NPU
+	tristate "AN7581 NPU firmware loader"
+	depends on NET_AIROHA_PPE
+	select FW_LOADER

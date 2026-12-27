@@ -5,6 +5,7 @@
  */
 #include <linux/bitfield.h>
 #include <linux/dma-mapping.h>
+#include <linux/if_arp.h>
 #include <linux/if_vlan.h>
 #include <linux/module.h>
 #include <linux/of_net.h>
@@ -250,6 +251,17 @@ static void airoha_fe_pse_ports_init(struct airoha_eth *eth)
 	};
 	int q;
 
+	/* Hardware omits PPE2's reset reservations from the shared total.
+	 * Account for them once, before applying per-queue deltas.
+	 */
+	if (IS_ENABLED(CONFIG_NET_AIROHA_PPE)) {
+		u32 all_rsv = airoha_fe_get_pse_all_rsv(eth);
+
+		all_rsv += PSE_RSV_PAGES * pse_port_num_queues[FE_PSE_PORT_PPE2];
+		airoha_fe_rmw(eth, REG_FE_PSE_BUF_SET, PSE_ALLRSV_MASK,
+			      FIELD_PREP(PSE_ALLRSV_MASK, all_rsv));
+	}
+
 	/* CDM1 */
 	for (q = 0; q < pse_port_num_queues[FE_PSE_PORT_CDM1]; q++)
 		airoha_fe_set_pse_oq_rsv(eth, FE_PSE_PORT_CDM1, q,
@@ -265,13 +277,14 @@ static void airoha_fe_pse_ports_init(struct airoha_eth *eth)
 	for (q = 0; q < pse_port_num_queues[FE_PSE_PORT_GDM3]; q++)
 		airoha_fe_set_pse_oq_rsv(eth, FE_PSE_PORT_GDM3, q,
 					 PSE_QUEUE_RSV_PAGES);
-	/* PPE1 */
+	/* Both engines reserve pages for the first half of their queues. */
 	for (q = 0; q < pse_port_num_queues[FE_PSE_PORT_PPE1]; q++) {
-		if (q < pse_port_num_queues[FE_PSE_PORT_PPE1] / 2)
-			airoha_fe_set_pse_oq_rsv(eth, FE_PSE_PORT_PPE1, q,
-						 PSE_QUEUE_RSV_PAGES);
-		else
-			airoha_fe_set_pse_oq_rsv(eth, FE_PSE_PORT_PPE1, q, 0);
+		u32 pages = q < pse_port_num_queues[FE_PSE_PORT_PPE1] / 2 ?
+			    PSE_QUEUE_RSV_PAGES : 0;
+
+		airoha_fe_set_pse_oq_rsv(eth, FE_PSE_PORT_PPE1, q, pages);
+		if (IS_ENABLED(CONFIG_NET_AIROHA_PPE))
+			airoha_fe_set_pse_oq_rsv(eth, FE_PSE_PORT_PPE2, q, pages);
 	}
 	/* CDM2 */
 	for (q = 0; q < pse_port_num_queues[FE_PSE_PORT_CDM2]; q++)
@@ -594,6 +607,10 @@ static int airoha_qdma_rx_process(struct airoha_queue *q, int budget)
 		skb->protocol = eth_type_trans(skb, ndev);
 		if (ndev->features & NETIF_F_RXCSUM)
 			skb->ip_summed = CHECKSUM_UNNECESSARY;
+#ifdef CONFIG_NET_AIROHA_PPE
+		if (READ_ONCE(eth->ppe))
+			airoha_ppe_rx(eth->ppe, skb, le32_to_cpu(desc->msg1));
+#endif
 		napi_gro_receive(&q->napi, skb);
 		continue;
 recycle:
@@ -1503,6 +1520,10 @@ static netdev_tx_t airoha_xmit(struct sk_buff *skb, struct net_device *ndev)
 	tag = airoha_get_dsa_tag(skb, ndev);
 	if (tag < 0)
 		goto drop;
+#ifdef CONFIG_NET_AIROHA_PPE
+	if (skb_ext_exist(skb, SKB_EXT_AIROHA))
+		airoha_ppe_nf_xmit(mac, skb, tag);
+#endif
 	if (skb->len < ETH_ZLEN && __skb_put_padto(skb, ETH_ZLEN, false))
 		goto drop;
 
@@ -1672,24 +1693,126 @@ static const struct phylink_mac_ops airoha_link_ops = {
 	.mac_link_down = airoha_mac_down,
 };
 
-static void airoha_write_mac(struct net_device *ndev)
+struct airoha_mac_range {
+	u32 high;
+	u32 low_min;
+	u32 low_max;
+	bool valid;
+};
+
+static void airoha_mac_range_add(struct airoha_mac_range *range, const u8 *addr)
 {
-	struct airoha_mac *mac = netdev_priv(ndev);
-	const u8 *addr = ndev->dev_addr;
-	u32 reg = mac->pcs ? REG_FE_WAN_MAC_H : REG_FE_LAN_MAC_H;
+	u32 high = (addr[0] << 16) | (addr[1] << 8) | addr[2];
 	u32 low = (addr[3] << 16) | (addr[4] << 8) | addr[5];
 
-	airoha_fe_wr(mac->eth, reg, (addr[0] << 16) | (addr[1] << 8) | addr[2]);
-	airoha_fe_wr(mac->eth, REG_FE_MAC_LMIN(reg), low);
-	airoha_fe_wr(mac->eth, REG_FE_MAC_LMAX(reg), low);
+	if (!range->valid) {
+		range->high = high;
+		range->low_min = low;
+		range->low_max = low;
+		range->valid = true;
+	} else if (range->high == high) {
+		range->low_min = min(range->low_min, low);
+		range->low_max = max(range->low_max, low);
+	}
+}
+
+static void airoha_mac_range_write(struct airoha_eth *eth, u32 reg,
+				   const struct airoha_mac_range *range)
+{
+	airoha_fe_wr(eth, reg, range->high);
+	airoha_fe_wr(eth, REG_FE_MAC_LMIN(reg), range->low_min);
+	airoha_fe_wr(eth, REG_FE_MAC_LMAX(reg), range->low_max);
+}
+
+static void airoha_add_dsa_macs(struct airoha_mac_range *lan,
+				struct net_device *master)
+{
+#if IS_ENABLED(CONFIG_NET_DSA)
+	struct dsa_port *cpu = master->dsa_ptr;
+	struct dsa_port *dp;
+
+	if (!cpu)
+		return;
+
+	list_for_each_entry(dp, &cpu->dst->ports, list) {
+		if (dp->type == DSA_PORT_TYPE_USER && dp->cpu_dp == cpu &&
+		    dp->slave && (dp->slave->flags & IFF_UP))
+			airoha_mac_range_add(lan, dp->slave->dev_addr);
+	}
+#endif
+}
+
+void airoha_eth_sync_fe_macs(struct airoha_eth *eth)
+{
+	struct net_device *gdm1 = eth->ports[AIROHA_GDM1_IDX - 1];
+	struct net_device *gdm4 = eth->ports[AIROHA_GDM4_IDX - 1];
+	struct airoha_mac_range lan = {}, wan = {};
+	struct net_device *dev;
+
+	ASSERT_RTNL();
+
+	/* The first address selects the only OUI each comparator can match.
+	 * RouterOS signals a bridged GDM4 via promiscuity, without an upper.
+	 */
+	if (gdm4 && !(gdm4->flags & IFF_PROMISC))
+		airoha_mac_range_add(&wan, gdm4->dev_addr);
+
+	for_each_netdev(&init_net, dev) {
+		if (!(dev->flags & IFF_UP) || dev->type != ARPHRD_ETHER ||
+		    dev->dev.parent || dev->ieee80211_ptr ||
+		    (dev->flags & (IFF_LOOPBACK | IFF_POINTOPOINT)) ||
+		    !is_valid_ether_addr(dev->dev_addr))
+			continue;
+
+		airoha_mac_range_add(&lan, dev->dev_addr);
+		airoha_mac_range_add(&wan, dev->dev_addr);
+	}
+
+	if (gdm1) {
+		airoha_add_dsa_macs(&lan, gdm1);
+		if (!lan.valid)
+			airoha_mac_range_add(&lan, gdm1->dev_addr);
+		airoha_mac_range_write(eth, REG_FE_LAN_MAC_H, &lan);
+	}
+	if (gdm4 && (gdm4->flags & IFF_UP)) {
+		if (gdm4->flags & IFF_PROMISC)
+			airoha_mac_range_add(&wan, gdm4->dev_addr);
+		airoha_mac_range_write(eth, REG_FE_WAN_MAC_H, &wan);
+	}
+}
+
+static int airoha_netdev_event(struct notifier_block *nb, unsigned long event,
+			       void *ptr)
+{
+	struct airoha_eth *eth = container_of(nb, struct airoha_eth, netdev_nb);
+
+	switch (event) {
+	case NETDEV_UP:
+	case NETDEV_DOWN:
+	case NETDEV_CHANGEADDR:
+	case NETDEV_CHANGE:
+		airoha_eth_sync_fe_macs(eth);
+		break;
+	}
+	return NOTIFY_DONE;
+}
+
+static void airoha_change_rx_flags(struct net_device *ndev, int flags)
+{
+	struct airoha_mac *mac = netdev_priv(ndev);
+
+	/* Linux 5.6 excludes standalone IFF_PROMISC changes from NETDEV_CHANGE. */
+	if (mac->id == AIROHA_GDM4_IDX && (flags & IFF_PROMISC))
+		airoha_eth_sync_fe_macs(mac->eth);
 }
 
 static int airoha_change_mac(struct net_device *ndev, void *addr)
 {
+	struct airoha_mac *mac = netdev_priv(ndev);
 	int ret = eth_mac_addr(ndev, addr);
 
 	if (!ret)
-		airoha_write_mac(ndev);
+		airoha_eth_sync_fe_macs(mac->eth);
 	return ret;
 }
 
@@ -1710,11 +1833,14 @@ static int airoha_open(struct net_device *ndev)
 		airoha_fe_set(mac->eth, REG_FE_VIP_PORT_EN, XSI_ETH_VIP_PORT_MASK);
 		airoha_fe_set(mac->eth, REG_FE_IFC_PORT_EN, XSI_ETH_VIP_PORT_MASK);
 	}
-	airoha_write_mac(ndev);
+	airoha_eth_sync_fe_macs(mac->eth);
 	airoha_fe_set(mac->eth, REG_GDM_INGRESS_CFG(mac->id), GDM_STAG_EN_MASK);
-	/* Route all four traffic classes directly to the CPU QDMA. */
+	/* Keep flood traffic on the CPU when PPE handles unicast. */
 	airoha_set_gdm_port_fwd_cfg(mac->eth, REG_GDM_FWD_CFG(mac->id),
 				    mac->pcs ? FE_PSE_PORT_CDM2 : FE_PSE_PORT_CDM1);
+#ifdef CONFIG_NET_AIROHA_PPE
+	airoha_ppe_port(mac);
+#endif
 	phylink_start(mac->phylink);
 	netif_start_queue(ndev);
 	return 0;
@@ -1727,6 +1853,10 @@ static int airoha_stop(struct net_device *ndev)
 	netif_tx_disable(ndev);
 	airoha_set_gdm_port_fwd_cfg(mac->eth, REG_GDM_FWD_CFG(mac->id),
 				    FE_PSE_PORT_DROP);
+#ifdef CONFIG_NET_AIROHA_PPE
+	if (mac->eth->ppe)
+		airoha_ppe_flush(mac->eth->ppe);
+#endif
 	phylink_stop(mac->phylink);
 	phylink_disconnect_phy(mac->phylink);
 	return 0;
@@ -1734,6 +1864,7 @@ static int airoha_stop(struct net_device *ndev)
 
 static const struct net_device_ops airoha_netdev_ops = {
 	.ndo_open = airoha_open,
+	.ndo_change_rx_flags = airoha_change_rx_flags,
 	.ndo_stop = airoha_stop,
 	.ndo_start_xmit = airoha_xmit,
 	.ndo_set_mac_address = airoha_change_mac,
@@ -1908,6 +2039,13 @@ static int airoha_probe(struct platform_device *pdev)
 		if (ret)
 			goto unregister;
 	}
+	eth->netdev_nb.notifier_call = airoha_netdev_event;
+	ret = register_netdevice_notifier_net(&init_net, &eth->netdev_nb);
+	if (ret)
+		goto unregister;
+#ifdef CONFIG_NET_AIROHA_PPE
+	airoha_ppe_register(eth);
+#endif
 	return 0;
 
 unregister:

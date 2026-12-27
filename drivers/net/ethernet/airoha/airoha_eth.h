@@ -190,6 +190,8 @@ struct airoha_qdma {
 };
 
 struct airoha_eth {
+	struct notifier_block netdev_nb;
+	struct airoha_ppe *ppe;
 	struct device *dev;
 	void __iomem *fe_regs;
 	unsigned long state;
@@ -207,6 +209,15 @@ struct airoha_mac {
 	u32 id;
 };
 
+#ifdef CONFIG_NET_AIROHA_PPE
+void airoha_ppe_register(struct airoha_eth *eth);
+void airoha_ppe_rx(struct airoha_ppe *ppe, struct sk_buff *skb, u32 msg);
+void airoha_ppe_nf_xmit(struct airoha_mac *mac, struct sk_buff *skb, int tag);
+void airoha_ppe_port(struct airoha_mac *mac);
+void airoha_ppe_flush(struct airoha_ppe *ppe);
+#endif
+
+void airoha_eth_sync_fe_macs(struct airoha_eth *eth);
 u32 airoha_rr(void __iomem *base, u32 offset);
 void airoha_wr(void __iomem *base, u32 offset, u32 val);
 u32 airoha_rmw(void __iomem *base, u32 offset, u32 mask, u32 val);
