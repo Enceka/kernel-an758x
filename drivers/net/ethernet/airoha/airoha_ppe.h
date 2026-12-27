@@ -12,7 +12,7 @@
 #include <linux/hashtable.h>
 #include "airoha_eth.h"
 
-#define NPU_NUM_CORES	8
+#include <linux/soc/airoha/airoha_offload.h>
 #define PPE_COUNT	2
 #define PPE_IFC_GROUPS	32
 #define PPE_UNBIND	0x0e
@@ -50,6 +50,10 @@ enum {
 #define AIROHA_FOE_MAC_WDMA_QOS		GENMASK(15, 12)
 #define AIROHA_FOE_MAC_WDMA_BAND	BIT(11)
 #define AIROHA_FOE_MAC_WDMA_WCID	GENMASK(10, 0)
+
+/* AN7581 WED v1 direct WDMA (fport=3 / GDM3) l2->etype layout */
+#define AIROHA_FOE_MAC_WED_WCID		GENMASK(13, 6)
+#define AIROHA_FOE_MAC_WED_BSS		GENMASK(5, 0)
 
 struct airoha_foe_mac_info_common {
 	u16 vlan1;
@@ -223,39 +227,8 @@ struct airoha_foe_stats64 {
 	u64 packets;
 };
 
-struct airoha_npu {
-	struct device *dev;
-	struct regmap *regmap;
-
-	struct airoha_npu_core {
-		struct airoha_npu *npu;
-		/* protect concurrent npu memory accesses */
-		spinlock_t lock;
-		struct work_struct wdt_work;
-	} cores[NPU_NUM_CORES];
-
-	void *buf;
-	dma_addr_t addr;
-	bool mt7916;
-	struct airoha_foe_stats __iomem *stats;
-
-	struct {
-		int (*ppe_init)(struct airoha_npu *npu);
-		int (*ppe_deinit)(struct airoha_npu *npu);
-		int (*ppe_init_stats)(struct airoha_npu *npu,
-				      dma_addr_t addr, u32 num_stats_entries);
-		int (*ppe_flush_sram_entries)(struct airoha_npu *npu,
-					      dma_addr_t foe_addr,
-					      int sram_num_entries);
-		int (*ppe_foe_commit_entry)(struct airoha_npu *npu,
-					    dma_addr_t foe_addr,
-					    u32 entry_size, u32 hash,
-					    bool ppe2);
-	} ops;
-};
-
 struct airoha_ppe_stats {
-	u32 bound_flows, ipv4_flows, ipv6_flows;
+	u32 wifi_flows, bound_flows, ipv4_flows, ipv6_flows;
 	u64 offload_adds, offload_dels, offload_errs;
 	u64 aging_refreshes, aging_evicts, hw_packets, hw_bytes;
 };
@@ -269,7 +242,7 @@ struct airoha_flow {
 	u16 slot, timestamp;
 	u8 dir;
 	int group;
-	bool bound;
+	bool bound, wifi;
 };
 
 struct airoha_ppe {
@@ -285,12 +258,13 @@ struct airoha_ppe {
 	unsigned long groups;
 	struct airoha_ppe_stats stats;
 	u32 min_pkts, generation;
-	bool enabled, ready, ifc;
+	bool enabled, wifi_enabled, ready, ifc;
 };
 
 int airoha_ppe_attach(struct airoha_npu *npu);
 void airoha_ppe_detach(struct airoha_npu *npu);
 void airoha_ppe_enable(struct airoha_ppe *ppe, bool enable);
+void airoha_ppe_flush_wifi(struct airoha_ppe *ppe);
 void airoha_ppe_flush(struct airoha_ppe *ppe);
 int airoha_ppe_debugfs_init(struct airoha_ppe *ppe);
 int airoha_ppe_nf_start(struct airoha_ppe *ppe);

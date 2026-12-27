@@ -77,7 +77,7 @@ static int airoha_ppe_debugfs_foe_show(struct seq_file *m, void *private,
 		unsigned char h_dest[ETH_ALEN];
 		struct airoha_foe_entry copy, *hwe;
 		u32 type, state, ib2, data;
-		bool ipv6 = false;
+		bool ipv6 = false, wifi = false;
 
 		if (seq_has_overflowed(m))
 			break;
@@ -86,8 +86,10 @@ static int airoha_ppe_debugfs_foe_show(struct seq_file *m, void *private,
 		hwe = airoha_ppe_read(ppe, i);
 		if (hwe)
 			copy = *hwe;
-		if (ppe->owners[i])
+		if (ppe->owners[i]) {
+			wifi = ppe->owners[i]->wifi;
 			airoha_ppe_foe_entry_get_stats(ppe, ppe->owners[i], &stats);
+		}
 		spin_unlock_bh(&ppe->lock);
 		if (!hwe)
 			continue;
@@ -171,10 +173,10 @@ static int airoha_ppe_debugfs_foe_show(struct seq_file *m, void *private,
 
 		seq_printf(m, " eth=%pM->%pM etype=%04x data=%08x"
 			      " vlan=%d,%d ib1=%08x ib2=%08x"
-			      " packets=%llu bytes=%llu\n",
+			      " packets=%llu bytes=%llu wifi=%u\n",
 			   h_source, h_dest, l2->etype, data,
 			   l2->vlan1, l2->vlan2, hwe->ib1, ib2,
-			   stats.packets, stats.bytes);
+			   stats.packets, stats.bytes, wifi);
 	}
 
 	return 0;
@@ -210,6 +212,29 @@ static int ppe_enabled_set(void *data, u64 val)
 	return 0;
 }
 DEFINE_SIMPLE_ATTRIBUTE(enabled_fops, ppe_enabled_get, ppe_enabled_set, "%llu\n");
+
+static int wifi_enabled_get(void *data, u64 *val)
+{
+	struct airoha_ppe *ppe = data;
+
+	*val = READ_ONCE(ppe->wifi_enabled);
+	return 0;
+}
+
+static int wifi_enabled_set(void *data, u64 val)
+{
+	struct airoha_ppe *ppe = data;
+
+	if (val > 1)
+		return -EINVAL;
+	rtnl_lock();
+	WRITE_ONCE(ppe->wifi_enabled, !!val);
+	if (!val)
+		airoha_ppe_flush_wifi(ppe);
+	rtnl_unlock();
+	return 0;
+}
+DEFINE_SIMPLE_ATTRIBUTE(wifi_fops, wifi_enabled_get, wifi_enabled_set, "%llu\n");
 
 static ssize_t flush_write(struct file *file, const char __user *buf,
 			   size_t len, loff_t *pos)
@@ -260,6 +285,7 @@ static int stats_show(struct seq_file *m, void *private)
 	spin_unlock_bh(&ppe->lock);
 	seq_printf(m, "enabled %u\nbound_flows %u\nipv4_flows %u\nipv6_flows %u\n",
 		   enabled, stats.bound_flows, stats.ipv4_flows, stats.ipv6_flows);
+	seq_printf(m, "wifi_flows %u\n", stats.wifi_flows);
 	seq_printf(m, "offload_adds %llu\noffload_dels %llu\noffload_errs %llu\n",
 		   stats.offload_adds, stats.offload_dels, stats.offload_errs);
 	seq_printf(m, "aging_refreshes %llu\naging_evicts %llu\nhw_packets %llu\nhw_bytes %llu\n",
@@ -271,6 +297,7 @@ DEFINE_SHOW_ATTRIBUTE(stats);
 int airoha_ppe_debugfs_init(struct airoha_ppe *ppe)
 {
 	ppe->debugfs_dir = debugfs_create_dir("ppe", NULL);
+	debugfs_create_file("wifi_offload_enable", 0600, ppe->debugfs_dir, ppe, &wifi_fops);
 	debugfs_create_file("offload_enable", 0600, ppe->debugfs_dir, ppe, &enabled_fops);
 	debugfs_create_u32("offload_min_pkts", 0600, ppe->debugfs_dir, &ppe->min_pkts);
 	debugfs_create_file("flush", 0200, ppe->debugfs_dir, ppe, &flush_fops);

@@ -279,6 +279,8 @@ static void airoha_ppe_hw_init(struct airoha_ppe *ppe)
 		airoha_fe_wr(eth, REG_PPE_TB_BASE(i), ppe->foe_dma + sram_tb_size);
 		airoha_fe_rmw(eth, REG_PPE_MTU(i, 1), FP_EGRESS_MTU_MASK(1),
 			      FIELD_PREP(FP_EGRESS_MTU_MASK(1), frame));
+		airoha_fe_rmw(eth, REG_PPE_MTU(i, 3), FP_EGRESS_MTU_MASK(3),
+			      FIELD_PREP(FP_EGRESS_MTU_MASK(3), frame));
 		airoha_fe_rmw(eth, REG_PPE_MTU(i, 7), FP_EGRESS_MTU_MASK(7),
 			      FIELD_PREP(FP_EGRESS_MTU_MASK(7), frame));
 
@@ -647,6 +649,7 @@ int airoha_ppe_attach(struct airoha_npu *npu)
 	}
 	ppe->npu = npu;
 	ppe->min_pkts = 8;
+	ppe->wifi_enabled = true;
 	memset(ppe->foe, 0, PPE_ENTRIES * PPE_ENTRY_SIZE);
 	dma_wmb();
 	airoha_ppe_an7581_hw_init(eth);
@@ -663,6 +666,10 @@ int airoha_ppe_attach(struct airoha_npu *npu)
 	ppe->ifc = ifc_available(eth);
 	if (ppe->ifc) {
 		ppe->groups = 0;
+		/* Cover TDMA reinjection and both AN7581 PCIe source IDs. */
+		airoha_fe_set(eth, REG_FE_IFC_PORT_EN,
+			      BIT(FE_PSE_PORT_CDM4) | XSI_PCIE0_VIP_PORT_MASK |
+			      XSI_PCIE1_VIP_PORT_MASK);
 		airoha_fe_set(eth, REG_FE_CSR_IFC_CFG, FE_IFC_EN_MASK);
 	}
 	airoha_eth_sync_fe_macs(eth);
