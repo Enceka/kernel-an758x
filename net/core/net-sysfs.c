@@ -1758,7 +1758,10 @@ bool netdev_hide_sysfs(const struct net_device *ndev)
 	       strncmp(ndev->name, "wlan", 4) &&
 	       strncmp(ndev->name, "terra", 5) &&
 	       strncmp(ndev->name, "soc", 3) &&
-	       strncmp(ndev->name, "gdm", 3);
+	       strncmp(ndev->name, "gdm", 3) &&
+	       strncmp(ndev->name, "omci", 4) &&
+	       strncmp(ndev->name, "oam", 3) &&
+	       strncmp(ndev->name, "pon", 3);
 }
 EXPORT_SYMBOL(netdev_hide_sysfs);
 
