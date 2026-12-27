@@ -49,7 +49,7 @@ struct ipv6_devconf {
 	__s32		optimistic_dad;
 	__s32		use_optimistic;
 #endif
-#ifdef CONFIG_IPV6_MROUTE
+#if defined(CONFIG_IPV6_MROUTE) || defined(CONFIG_ROUTEROS_725_ABI)
 	__s32		mc_forwarding;
 #endif
 	__s32		disable_ipv6;

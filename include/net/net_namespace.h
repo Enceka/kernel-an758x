@@ -162,7 +162,7 @@ struct net {
 #endif
 #ifdef CONFIG_ROUTEROS_725_ABI
 	/* Reserve the vendor namespace extension before net_generic(). */
-	u8			ros_reserved[216];
+	u8			ros_reserved[152];
 #endif
 	struct net_generic __rcu	*gen;
 

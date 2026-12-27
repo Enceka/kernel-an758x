@@ -17,6 +17,7 @@
 #include <linux/notifier.h>
 #include <linux/string.h>
 #include <linux/types.h>
+#include <net/if_inet6.h>
 #include <net/net_namespace.h>
 
 /* Binary offsets used by packet_hook and virtio_net. */
@@ -32,7 +33,11 @@ static_assert(offsetof(struct fp_dev_pcpu_stats, queue_stopped_drop) == 36);
 static_assert(sizeof(struct net_device) == 0x880);
 /* jf_open stores its context here, before the epoll lists. */
 static_assert(offsetof(struct file, private_data) == 200);
-static_assert(offsetof(struct net, nf.hooks_bridge) == 2800);
+static_assert(offsetof(struct ipv6_devconf, disable_ipv6) == 112);
+static_assert(offsetof(struct inet6_dev, cnf.disable_ipv6) == 392);
+static_assert(offsetof(struct net, ipv6.devconf_all) == 1800);
+static_assert(offsetof(struct net, nf.hooks_ipv6) == 2800);
+static_assert(offsetof(struct net, nf.hooks_bridge) == 2864);
 static_assert(offsetof(struct net, gen) == 3704);
 static_assert(WORK_CPU_UNBOUND == 128);
 static_assert(VA_BITS == 48 && PAGE_SHIFT == 12);
