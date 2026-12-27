@@ -1763,7 +1763,8 @@ void netdev_unregister_kobject(struct net_device *ndev)
 	    strncmp(ndev->name, "ath", 3) &&
 	    strncmp(ndev->name, "wlan", 4) &&
 	    strncmp(ndev->name, "terra", 5) &&
-	    strncmp(ndev->name, "soc", 3)) {
+	    strncmp(ndev->name, "soc", 3) &&
+	    strncmp(ndev->name, "gdm", 3)) {
 		return;
 	}
 
@@ -1816,7 +1817,8 @@ int netdev_register_kobject(struct net_device *ndev)
 	    strncmp(ndev->name, "ath", 3) &&
 	    strncmp(ndev->name, "wlan", 4) &&
 	    strncmp(ndev->name, "terra", 5) &&
-	    strncmp(ndev->name, "soc", 3)) {
+	    strncmp(ndev->name, "soc", 3) &&
+	    strncmp(ndev->name, "gdm", 3)) {
 		return 0;
 	}
 
