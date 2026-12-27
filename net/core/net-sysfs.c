@@ -1742,6 +1742,26 @@ struct net_device *of_find_net_device_by_node(struct device_node *np)
 EXPORT_SYMBOL(of_find_net_device_by_node);
 #endif
 
+bool netdev_hide_sysfs(const struct net_device *ndev)
+{
+	if (ndev->priv_flags & IFF_EBRIDGE)
+		return false;
+
+	return strncmp(ndev->name, "br", 2) &&
+	       strncmp(ndev->name, "bond", 4) &&
+	       strncmp(ndev->name, "eth", 3) &&
+	       strncmp(ndev->name, "wwan", 4) &&
+	       strncmp(ndev->name, "wil", 3) &&
+	       strncmp(ndev->name, "lte", 3) &&
+	       strncmp(ndev->name, "wifi", 4) &&
+	       strncmp(ndev->name, "ath", 3) &&
+	       strncmp(ndev->name, "wlan", 4) &&
+	       strncmp(ndev->name, "terra", 5) &&
+	       strncmp(ndev->name, "soc", 3) &&
+	       strncmp(ndev->name, "gdm", 3);
+}
+EXPORT_SYMBOL(netdev_hide_sysfs);
+
 /* Delete sysfs entries but hold kobject reference until after all
  * netdev references are gone.
  */
@@ -1754,19 +1774,8 @@ void netdev_unregister_kobject(struct net_device *ndev)
 
 	kobject_get(&dev->kobj);
 
-	if (strncmp(ndev->name, "bond", 4) &&
-	    strncmp(ndev->name, "eth", 3) &&
-	    strncmp(ndev->name, "wwan", 4) &&
-	    strncmp(ndev->name, "wil", 3) &&
-	    strncmp(ndev->name, "lte", 3) &&
-	    strncmp(ndev->name, "wifi", 4) &&
-	    strncmp(ndev->name, "ath", 3) &&
-	    strncmp(ndev->name, "wlan", 4) &&
-	    strncmp(ndev->name, "terra", 5) &&
-	    strncmp(ndev->name, "soc", 3) &&
-	    strncmp(ndev->name, "gdm", 3)) {
+	if (netdev_hide_sysfs(ndev))
 		return;
-	}
 
 	remove_queue_kobjects(ndev);
 
@@ -1808,19 +1817,8 @@ int netdev_register_kobject(struct net_device *ndev)
 
 	/* no need to send hotplug events & populate /sys/class/net
 	   with interces, just waistes precious time */
-	if (strncmp(ndev->name, "bond", 4) &&
-	    strncmp(ndev->name, "eth", 3) &&
-	    strncmp(ndev->name, "wwan", 4) &&
-	    strncmp(ndev->name, "wil", 3) &&
-	    strncmp(ndev->name, "lte", 3) &&
-	    strncmp(ndev->name, "wifi", 4) &&
-	    strncmp(ndev->name, "ath", 3) &&
-	    strncmp(ndev->name, "wlan", 4) &&
-	    strncmp(ndev->name, "terra", 5) &&
-	    strncmp(ndev->name, "soc", 3) &&
-	    strncmp(ndev->name, "gdm", 3)) {
+	if (netdev_hide_sysfs(ndev))
 		return 0;
-	}
 
 	error = device_add(dev);
 	if (error)

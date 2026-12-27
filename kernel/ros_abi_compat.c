@@ -57,13 +57,6 @@ ssize_t sized_strscpy(char *dest, const char *src, size_t count)
 }
 EXPORT_SYMBOL(sized_strscpy);
 
-bool netdev_hide_sysfs(const struct net_device *dev)
-{
-	(void)dev;
-	return false;
-}
-EXPORT_SYMBOL(netdev_hide_sysfs);
-
 void make_world_runny(u8 val)
 {
 	(void)val;
