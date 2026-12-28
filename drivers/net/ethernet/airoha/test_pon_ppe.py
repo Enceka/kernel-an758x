@@ -45,7 +45,14 @@ typedef uint32_t u32;
 #define NFPROTO_IPV6 10
 struct rcu_head { void *next; };
 struct vlan_hdr { u16 h_vlan_TCI, h_vlan_encapsulated_proto; };
-struct sk_buff { const u8 *data; size_t len; u16 tci; };
+struct sk_buff {
+    const u8 *data;
+    size_t len;
+    u16 tci;
+    struct net_device *dev;
+    struct airoha_skb_ext *ext;
+    size_t headlen;
+};
 struct airoha_mac {
     bool pcs, pon_data_path;
     u32 id, pon_qdma_tag;
@@ -112,6 +119,57 @@ static bool dsa_is_user_port(struct dsa_switch *ds, int port)
 }
 """
 
+rx_host = r"""
+typedef uint64_t u64;
+typedef int8_t s8;
+struct net_device { int ifindex; int *net; };
+static int init_net;
+#define dev_net(dev) ((dev)->net)
+#define net_eq(a,b) ((a) == (b))
+#define IS_ENABLED(config) 0
+#define EXPORT_SYMBOL_GPL(sym)
+#define likely(x) (x)
+#define skb_headlen(skb) ((skb)->headlen)
+#define eth_hdr(skb) ((const struct ethhdr *)(skb)->data)
+#define skb_ext_exist(skb,id) ((skb)->ext != NULL)
+#define skb_ext_find(skb,id) ((skb)->ext)
+#define skb_ext_add(skb,id) ((skb)->ext = &storage)
+#define skb_ext_del(skb,id) ((skb)->ext = NULL)
+static const void *skb_header_pointer(const struct sk_buff *skb, int off, int len, void *buf)
+{
+    if (off + len <= skb_headlen(skb))
+        return skb->data + off;
+    return skb_copy_bits(skb, off, buf, len) ? NULL : buf;
+}
+
+struct hlist_node { int unused; };
+struct l2_ref { struct l2_ref *next; void *flow; };
+struct airoha_l2_host { u64 addr, location, seen; struct l2_ref *bindings; };
+struct airoha_ppe {
+    bool enabled, wifi_enabled, l2_enabled;
+    u32 generation;
+    bool owners[PPE_ENTRIES];
+    struct airoha_l2_host hosts[1];
+};
+#define hash_64(addr,bits) 0
+#define WRITE_ONCE(x,v) ((x) = (v))
+#define spin_lock_bh(lock) ((void)0)
+#define spin_unlock_bh(lock) ((void)0)
+#define hlist_empty(head) (!*(head))
+#define hlist_for_each_entry_safe(ref,tmp,head,node) for ((void)tmp, ref = *(head); ref; ref = ref->next)
+#define HZ 100
+#define jiffies 200
+#define time_after(a,b) ((a) > (b))
+static unsigned evictions;
+static void remove_flow(struct airoha_ppe *ppe, void *flow) { evictions++; }
+static u64 ether_addr_to_u64(const u8 *addr)
+{
+    u64 value = 0;
+    memcpy(&value, addr, ETH_ALEN);
+    return value;
+}
+"""
+
 production = [
     section("../../dsa/mt7530.h", "#define MT7530_NUM_PORTS", "enum {"),
     section("../../dsa/mt7530.h", "#define MT7530_ATA1", "#define MT7530_VTCR"),
@@ -125,7 +183,11 @@ production = [
     section("airoha_eth.h", "#define AIROHA_PON_QDMA_GEM_MASK", "/* NAPI completes"),
     section("airoha_eth.h", "static inline u32 airoha_pon_select_flow", "\n#ifdef"),
     section("airoha_ppe.h", "#define PPE_COUNT", "struct airoha_foe_stats {"),
-    section("airoha_ppe_nf.c", "static u16 ingress_proto", "static void learn_rx"),
+    rx_host,
+    section("../../../../include/linux/skbuff.h", "struct airoha_skb_ext {", "#endif"),
+    "static struct airoha_skb_ext storage;",
+    section("airoha_ppe_nf.c", "#define WLAN_RX", "struct l2_ref {"),
+    section("airoha_ppe_nf.c", "static struct airoha_l2_host *host_slot", "static bool eligible"),
     section("airoha_ppe_nf.c", "struct wire_header {", "/* The software hash"),
 ]
 
@@ -436,8 +498,57 @@ static void check_l2b(void)
     puts("PASS L2B GDM4 IPv6 and GDM3 WED WCID 211 BSS 9");
 }
 
+static void check_wlan_rx(void)
+{
+    static struct airoha_ppe ppe = {.enabled = true, .wifi_enabled = true, .l2_enabled = true};
+    struct net_device napi = {0, &init_net}, wifi = {17, &init_net}, foreign = {9, NULL};
+    struct ethhdr eth = {.h_source = {2, 1, 2, 3, 4, 5}, .h_proto = htons(ETH_P_IP)};
+    struct sk_buff skb = {.data = (u8 *)&eth, .len = ETH_HLEN, .headlen = ETH_HLEN, .dev = &napi};
+    struct airoha_l2_host *host = &ppe.hosts[0];
+    struct l2_ref binding = {0};
+    u64 where = location(wifi.ifindex, 23);
+
+    active_ppe = &ppe;
+    host->addr = ether_addr_to_u64(eth.h_source);
+    host->location = where;
+    host->bindings = &binding;
+    airoha_ppe_rx_wlan_sta(&skb, 7, 1, 23);
+    assert(skb.ext && !skb.ext->in_ifindex && skb.ext->slot == PPE_ENTRIES);
+    assert(!host->seen && host->location == where && !evictions);
+    skb.dev = &wifi;
+    airoha_ppe_rx_netdev(&skb);
+    assert(!skb.ext && host->seen == jiffies && host->location == where && !evictions);
+    puts("PASS dummy NAPI defers source observation and preserves L2 bindings");
+
+    skb.dev = &napi;
+    for (int linear = 0; linear <= 1; linear++) {
+        skb.headlen = linear ? ETH_HLEN : 4;
+        host->seen = 0;
+        airoha_ppe_rx_wlan_sta(&skb, 7, linear ? PPE_UNBIND : PPE_UNBIND_RATE, 23);
+        assert(skb.ext && skb.ext->slot == 7 && !skb.ext->in_ifindex);
+        assert(!airoha_ppe_rx_wlan_dev(&skb, &napi));
+        assert(!airoha_ppe_rx_wlan_dev(&skb, &foreign));
+        assert(!host->seen && !evictions);
+        assert(airoha_ppe_rx_wlan_dev(&skb, &wifi));
+        assert(skb.ext->in_ifindex == wifi.ifindex && host->seen == jiffies);
+        host->seen = 0;
+        assert(!airoha_ppe_rx_wlan_dev(&skb, &wifi) && !host->seen);
+        skb.ext = NULL;
+    }
+    airoha_ppe_rx_wlan_sta(&skb, 7, 1, 23);
+    assert(!airoha_ppe_rx_wlan_dev(&skb, &wifi));
+    assert(!skb.ext && host->seen == jiffies && host->location == where && !evictions);
+    host->seen = 0;
+    airoha_ppe_rx(&ppe, &skb, FIELD_PREP(AIROHA_RXD4_PPE_CPU_REASON, PPE_UNBIND), -1);
+    assert(!airoha_ppe_rx_wlan_dev(&skb, &wifi));
+    assert(skb.ext && !skb.ext->in_ifindex && !host->seen && !evictions);
+    active_ppe = NULL;
+    puts("PASS WLAN hairpin linear and split headers, observation-only and duplicate guards");
+}
+
 int main(void)
 {
+    check_wlan_rx();
     check_switch();
     check_ingress();
     assert(unbind_reason(PPE_UNBIND) && unbind_reason(PPE_UNBIND_RATE));

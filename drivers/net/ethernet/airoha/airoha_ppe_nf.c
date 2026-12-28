@@ -136,7 +136,10 @@ static void learn_rx(struct airoha_ppe *ppe, struct sk_buff *skb, u32 msg,
 
 	if (!READ_ONCE(ppe->enabled))
 		return;
-	if (in && net_eq(dev_net(in), &init_net) && READ_ONCE(ppe->l2_enabled)) {
+	/* napi_alloc_skb() may supply an unregistered dummy device. */
+	if (in && (!in->ifindex || !net_eq(dev_net(in), &init_net)))
+		in = NULL;
+	if (in && READ_ONCE(ppe->l2_enabled)) {
 		/* Wired RX has passed eth_type_trans. NPU RX is still 802.3. */
 		const struct ethhdr *eth = flags & WLAN_RX ?
 			(const struct ethhdr *)skb->data : eth_hdr(skb);
@@ -176,7 +179,7 @@ static void learn_rx(struct airoha_ppe *ppe, struct sk_buff *skb, u32 msg,
 	if (!ext)
 		return;
 	ext->generation = READ_ONCE(ppe->generation);
-	ext->in_ifindex = in && net_eq(dev_net(in), &init_net) ? in->ifindex : 0;
+	ext->in_ifindex = in ? in->ifindex : 0;
 	ext->in_dsa_port = port;
 	ext->in_proto = ingress_proto(skb, flags & WLAN_RX, port, &ext->in_vlan);
 	ext->src_wcid = wcid;
@@ -207,34 +210,49 @@ void airoha_ppe_rx_wlan(struct sk_buff *skb, u16 slot, u8 reason)
 }
 EXPORT_SYMBOL_GPL(airoha_ppe_rx_wlan);
 
-void airoha_ppe_rx_netdev(struct sk_buff *skb)
+static bool observe_wlan_dev(struct sk_buff *skb, struct net_device *dev,
+			     const u8 *source)
 {
 	struct airoha_ppe *ppe;
 	struct airoha_skb_ext *ext;
 
 	if (likely(!skb_ext_exist(skb, SKB_EXT_AIROHA)))
-		return;
+		return false;
 	ext = skb_ext_find(skb, SKB_EXT_AIROHA);
 	if (!ext || !(ext->stage & WLAN_RX) || ext->in_ifindex)
-		return;
+		return false;
 	ppe = READ_ONCE(active_ppe);
-	if (!ppe || !skb->dev || !net_eq(dev_net(skb->dev), &init_net)) {
+	if (!ppe || !dev || !dev->ifindex || !net_eq(dev_net(dev), &init_net)) {
 		if (ext->slot >= PPE_ENTRIES)
 			skb_ext_del(skb, SKB_EXT_AIROHA);
-		return;
+		return false;
 	}
-	if (READ_ONCE(ppe->l2_enabled) &&
-	    is_valid_ether_addr(eth_hdr(skb)->h_source))
-		observe_source(ppe, eth_hdr(skb)->h_source,
-			       location(skb->dev->ifindex, ext->src_wcid));
+	if (READ_ONCE(ppe->l2_enabled) && is_valid_ether_addr(source))
+		observe_source(ppe, source, location(dev->ifindex, ext->src_wcid));
 	if (ext->slot >= PPE_ENTRIES || !READ_ONCE(ppe->wifi_enabled)) {
 		skb_ext_del(skb, SKB_EXT_AIROHA);
-		return;
+		return false;
 	}
 	ext = skb_ext_add(skb, SKB_EXT_AIROHA);
-	if (ext)
-		ext->in_ifindex = skb->dev->ifindex;
+	if (!ext)
+		return false;
+	ext->in_ifindex = dev->ifindex;
+	return true;
 }
+
+void airoha_ppe_rx_netdev(struct sk_buff *skb)
+{
+	observe_wlan_dev(skb, skb->dev, eth_hdr(skb)->h_source);
+}
+
+bool airoha_ppe_rx_wlan_dev(struct sk_buff *skb, struct net_device *dev)
+{
+	struct ethhdr eth;
+	const struct ethhdr *hdr = skb_header_pointer(skb, 0, sizeof(eth), &eth);
+
+	return hdr && observe_wlan_dev(skb, dev, hdr->h_source);
+}
+EXPORT_SYMBOL_GPL(airoha_ppe_rx_wlan_dev);
 
 static bool eligible(struct nf_conn *ct)
 {
