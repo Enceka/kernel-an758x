@@ -1054,6 +1054,14 @@ config NETFILTER_XT_TARGET_MASQUERADE
 
 	  To compile it as a module, choose M here.  If unsure, say N.
 
+config NETFILTER_XT_TARGET_EINAT
+	bool "RouterOS endpoint-independent UDP NAT"
+	depends on ROUTEROS_74_COMPAT && IP_NF_NAT=y
+	depends on NETFILTER_XT_TARGET_MASQUERADE=y
+	help
+	  Support the RouterOS EINAT target in IPv4 nat rules. Paired source
+	  and destination rules let any peer reach a live UDP mapping.
+
 config NETFILTER_XT_TARGET_TEE
 	tristate '"TEE" - packet cloning to alternate destination'
 	depends on NETFILTER_ADVANCED

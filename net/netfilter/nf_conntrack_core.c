@@ -1723,6 +1723,10 @@ void nf_conntrack_free(struct nf_conn *ct)
 	 */
 	WARN_ON(refcount_read(&ct->ct_general.use) != 0);
 
+#ifdef CONFIG_NETFILTER_XT_TARGET_EINAT
+	if (ct->ein)
+		nf_ein_release(ct);
+#endif
 	rcu_read_lock();
 	if (ct->status & IPS_SRC_NAT_DONE) {
 		const struct nf_nat_hook *nat_hook;

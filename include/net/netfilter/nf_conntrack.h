@@ -106,6 +106,10 @@ struct nf_conn {
 	/* all members below initialized via memset */
 	struct { } __nfct_init_offset;
 
+#ifdef CONFIG_NETFILTER_XT_TARGET_EINAT
+	struct ein_flow *ein;
+#endif
+
 	/* If we were expected by an expectation, this will be it */
 	struct nf_conn *master;
 
@@ -254,6 +258,10 @@ void nf_ct_iterate_destroy(int (*iter)(struct nf_conn *i, void *data),
 struct nf_conntrack_zone;
 
 void nf_conntrack_free(struct nf_conn *ct);
+#ifdef CONFIG_NETFILTER_XT_TARGET_EINAT
+void nf_ein_release(struct nf_conn *ct);
+#endif
+
 struct nf_conn *nf_conntrack_alloc(struct net *net,
 				   const struct nf_conntrack_zone *zone,
 				   const struct nf_conntrack_tuple *orig,
