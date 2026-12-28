@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /* RouterOS 7.25 control sockets for the RAMBoot network namespace. */
 #include <linux/compat.h>
+#include <linux/etherdevice.h>
+#include <linux/if_arp.h>
 #include <linux/miscdevice.h>
+#include <linux/of_net.h>
 #include <linux/netlink.h>
 #include <net/addrconf.h>
 #include <net/net_namespace.h>
@@ -133,6 +136,32 @@ static const struct attribute_group ros_group = {
 	.attrs = ros_attrs,
 };
 
+/* UBI-backed cells may appear after the FE and DSA user ports. Only
+ * replace a temporary address, before the driver's first successful open.
+ */
+static int ros_retry_port_mac(struct notifier_block *nb, unsigned long event, void *ptr)
+{
+	struct net_device *dev = netdev_notifier_info_to_dev(ptr);
+	struct device_node *np = dev->dev.of_node;
+	struct sockaddr_storage addr = { .ss_family = ARPHRD_ETHER };
+
+	if (event != NETDEV_PRE_UP || dev->type != ARPHRD_ETHER ||
+	    dev->addr_assign_type != NET_ADDR_RANDOM || !np)
+		return NOTIFY_DONE;
+	if (!of_device_is_compatible(np, "airoha,eth-mac") &&
+	    !of_property_read_bool(np, "ros-name"))
+		return NOTIFY_DONE;
+	if (of_property_match_string(np, "nvmem-cell-names", "mac-address") >= 0 &&
+	    !of_get_mac_address(np, addr.__data) && !netif_set_mac_address(dev, &addr, NULL))
+		dev->addr_assign_type = NET_ADDR_PERM;
+
+	return NOTIFY_DONE;
+}
+
+static struct notifier_block ros_mac_notifier = {
+	.notifier_call = ros_retry_port_mac,
+};
+
 static int __init ros_net_init(void)
 {
 	static const int protocols[] = {
@@ -150,8 +179,12 @@ static int __init ros_net_init(void)
 	if (err)
 		goto release;
 	err = sysfs_create_group(kernel_kobj, &ros_group);
-	if (!err)
-		return 0;
+	if (!err) {
+		err = register_netdevice_notifier(&ros_mac_notifier);
+		if (!err)
+			return 0;
+		sysfs_remove_group(kernel_kobj, &ros_group);
+	}
 	misc_deregister(&ros_util);
 release:
 	while (i--)

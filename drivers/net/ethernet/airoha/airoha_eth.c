@@ -110,6 +110,11 @@ static int airoha_set_macaddr(struct airoha_gdm_dev *dev, const u8 *addr)
 			if (netdev->reg_state != NETREG_REGISTERED)
 				continue;
 
+			/* Temporary UBI addresses must not constrain the LAN prefix. */
+			if (IS_ENABLED(CONFIG_ROUTEROS_74_COMPAT) && airoha_is_7581(eth) &&
+			    netdev->addr_assign_type == NET_ADDR_RANDOM)
+				continue;
+
 			ether_addr_copy(ref_addr, netdev->dev_addr);
 			val = (netdev->dev_addr[3] << 16) |
 			      (netdev->dev_addr[4] << 8) | netdev->dev_addr[5];
@@ -4418,7 +4423,16 @@ static int airoha_alloc_gdm_device(struct airoha_eth *eth,
 		return err;
 
 	err = of_get_ethdev_address(np, netdev);
-	if (err) {
+	if (err && IS_ENABLED(CONFIG_ROUTEROS_74_COMPAT) && airoha_is_7581(eth)) {
+		if (of_property_match_string(np, "nvmem-cell-names", "mac-address") >= 0) {
+			/* RouterOS attaches UBI after the switch conduit registers. */
+			eth_hw_addr_random(netdev);
+		} else {
+			u8 fallback[ETH_ALEN] = { 0x02, 0x75, 0x81, 0x55, 0x85, port->id };
+
+			eth_hw_addr_set(netdev, fallback);
+		}
+	} else if (err) {
 		if (err == -EPROBE_DEFER)
 			return err;
 

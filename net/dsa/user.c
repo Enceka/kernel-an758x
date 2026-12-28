@@ -2801,10 +2801,21 @@ int dsa_user_create(struct dsa_port *port)
 #if IS_ENABLED(CONFIG_DCB)
 	user_dev->dcbnl_ops = &dsa_user_dcbnl_ops;
 #endif
-	if (!is_zero_ether_addr(port->mac))
+	if (!is_zero_ether_addr(port->mac)) {
 		eth_hw_addr_set(user_dev, port->mac);
-	else
+	} else if (dsa_user_has_ros_name(port)) {
+		if (of_property_match_string(port->dn, "nvmem-cell-names", "mac-address") >= 0) {
+			eth_hw_addr_random(user_dev);
+		} else {
+			u8 addr[ETH_ALEN] __aligned(2);
+
+			ether_addr_copy(addr, conduit->dev_addr);
+			addr[5] = 0x10 + port->index;
+			eth_hw_addr_set(user_dev, addr);
+		}
+	} else {
 		eth_hw_addr_inherit(user_dev, conduit);
+	}
 	user_dev->priv_flags |= IFF_NO_QUEUE;
 	if (dsa_switch_supports_uc_filtering(ds))
 		user_dev->priv_flags |= IFF_UNICAST_FLT;
