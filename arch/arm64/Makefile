@@ -14,6 +14,12 @@ LDFLAGS_vmlinux	:=--no-undefined -X
 CPPFLAGS_vmlinux.lds = -DTEXT_OFFSET=$(TEXT_OFFSET)
 GZFLAGS		:=-9
 
+# Match the AN7581 RouterOS page size so ld can split init text from
+# adjacent writable sections without changing the kernel image layout.
+ifeq ($(CONFIG_ARCH_AIROHA)$(CONFIG_ROUTEROS_725_ABI)$(CONFIG_ARM64_4K_PAGES),yyy)
+LDFLAGS_vmlinux	+= -z separate-code -z max-page-size=4096
+endif
+
 ifeq ($(CONFIG_RELOCATABLE), y)
 # Pass --no-apply-dynamic-relocs to restore pre-binutils-2.27 behaviour
 # for relative relocs, since this leads to better Image compression
