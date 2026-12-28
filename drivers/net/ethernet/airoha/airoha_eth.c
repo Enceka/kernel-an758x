@@ -4,7 +4,9 @@
  * Author: Lorenzo Bianconi <lorenzo@kernel.org>
  */
 #include <linux/of.h>
+#include <linux/of_mdio.h>
 #include <linux/of_net.h>
+#include <linux/pcs-airoha.h>
 #include <linux/of_reserved_mem.h>
 #include <linux/platform_device.h>
 #include <linux/tcp.h>
@@ -1851,7 +1853,7 @@ static int airoha_hw_init(struct platform_device *pdev,
 	int err, i;
 
 	/* disable xsi */
-	err = reset_control_bulk_assert(eth->soc->num_xsi_rsts, eth->xsi_rsts);
+	err = reset_control_bulk_assert(eth->num_xsi_rsts, eth->xsi_rsts);
 	if (err)
 		return err;
 
@@ -2171,6 +2173,36 @@ static void airoha_dev_set_xmit_frame_size(struct net_device *netdev)
 					 VLAN_ETH_HLEN + netdev->mtu));
 }
 
+static void airoha_gdm4_adjust_link(struct net_device *netdev)
+{
+	struct airoha_gdm_dev *dev = netdev_priv(netdev);
+
+	if (netdev->phydev->link)
+		airoha_pcs_link_up(dev->pcs);
+	else
+		airoha_pcs_link_down(dev->pcs);
+}
+
+static int airoha_gdm4_connect(struct net_device *netdev)
+{
+	struct airoha_gdm_dev *dev = netdev_priv(netdev);
+	int err;
+
+	/* A rate-adapting copper PHY keeps its host interface at 2500BASE-X. */
+	err = airoha_pcs_config(dev->pcs, SPEED_2500);
+	if (err)
+		return err;
+
+	airoha_fe_rmw(dev->eth, REG_FE_GDM4_TMBI_FRAG, GDM4_SGMII0_TX_FRAG_SIZE_MASK,
+		      FIELD_PREP(GDM4_SGMII0_TX_FRAG_SIZE_MASK, 2));
+	airoha_fe_rmw(dev->eth, REG_FE_GDM4_RMBI_FRAG, GDM4_SGMII0_RX_FRAG_SIZE_MASK,
+		      FIELD_PREP(GDM4_SGMII0_RX_FRAG_SIZE_MASK, 1));
+	if (!of_phy_get_and_connect(netdev, netdev->dev.of_node, airoha_gdm4_adjust_link))
+		return -ENODEV;
+
+	return 0;
+}
+
 static int airoha_dev_open(struct net_device *netdev)
 {
 	struct airoha_gdm_dev *dev = netdev_priv(netdev);
@@ -2194,10 +2226,18 @@ static int airoha_dev_open(struct net_device *netdev)
 		return -EBUSY;
 	}
 
-	netif_tx_start_all_queues(netdev);
 	err = airoha_set_vip_for_gdm_port(dev, true);
 	if (err)
 		return err;
+
+	if (IS_ENABLED(CONFIG_PCS_AIROHA_AN7581) && dev->pcs) {
+		err = airoha_gdm4_connect(netdev);
+		if (err) {
+			airoha_set_vip_for_gdm_port(dev, false);
+			return err;
+		}
+	}
+	netif_tx_start_all_queues(netdev);
 
 	if (netdev_uses_dsa(netdev))
 		airoha_fe_set(qdma->eth, REG_GDM_INGRESS_CFG(port->id),
@@ -2217,6 +2257,8 @@ static int airoha_dev_open(struct net_device *netdev)
 
 	if (netdev->features & NETIF_F_LRO)
 		airoha_dev_lro_enable(dev);
+	if (IS_ENABLED(CONFIG_PCS_AIROHA_AN7581) && dev->pcs)
+		phy_start(netdev->phydev);
 
 	return 0;
 }
@@ -2226,6 +2268,10 @@ static int airoha_dev_stop(struct net_device *netdev)
 	struct airoha_gdm_dev *dev = netdev_priv(netdev);
 	struct airoha_gdm_port *port = dev->port;
 
+	if (IS_ENABLED(CONFIG_PCS_AIROHA_AN7581) && dev->pcs) {
+		phy_stop(netdev->phydev);
+		phy_disconnect(netdev->phydev);
+	}
 	netif_tx_disable(netdev);
 	airoha_set_vip_for_gdm_port(dev, false);
 
@@ -3805,8 +3851,20 @@ static int airoha_alloc_gdm_device(struct airoha_eth *eth,
 		return -EINVAL;
 	}
 
-	netdev->dev.of_node = of_node_get(np);
 	dev = netdev_priv(netdev);
+	if (IS_ENABLED(CONFIG_PCS_AIROHA_AN7581) && airoha_is_7581(eth) &&
+	    port->id == AIROHA_GDM4_IDX && !nbq && of_property_present(np, "pcs-handle")) {
+		phy_interface_t mode;
+
+		err = of_get_phy_mode(np, &mode);
+		if (err || mode != PHY_INTERFACE_MODE_2500BASEX)
+			return -EINVAL;
+		dev->pcs = airoha_pcs_get(np);
+		if (IS_ERR(dev->pcs))
+			return PTR_ERR(dev->pcs);
+		netif_carrier_off(netdev);
+	}
+	netdev->dev.of_node = of_node_get(np);
 	u64_stats_init(&dev->stats.syncp);
 	for (i = 0; i < AIROHA_NUM_NETDEV_TX_RINGS; i++)
 		spin_lock_init(&dev->txq_lock[i]);
@@ -3927,6 +3985,23 @@ static int airoha_register_gdm_devices(struct airoha_eth *eth)
 	return 0;
 }
 
+static bool airoha_has_eth_pcs(struct airoha_eth *eth)
+{
+	if (!IS_ENABLED(CONFIG_PCS_AIROHA_AN7581) || !airoha_is_7581(eth))
+		return false;
+
+	for_each_available_child_of_node_scoped(eth->dev->of_node, mac) {
+		struct device_node *pcs __free(device_node) =
+			of_parse_phandle(mac, "pcs-handle", 0);
+
+		if (of_device_is_compatible(pcs, "airoha,an7581-pcs-eth") &&
+		    of_device_is_available(pcs))
+			return true;
+	}
+
+	return false;
+}
+
 static int airoha_probe(struct platform_device *pdev)
 {
 	struct reset_control_bulk_data *xsi_rsts;
@@ -3972,11 +4047,16 @@ static int airoha_probe(struct platform_device *pdev)
 		return -ENOMEM;
 
 	eth->xsi_rsts = xsi_rsts;
-	for (i = 0; i < eth->soc->num_xsi_rsts; i++)
-		eth->xsi_rsts[i].id = eth->soc->xsi_rsts_names[i];
+	for (i = 0; i < eth->soc->num_xsi_rsts; i++) {
+		const char *name = eth->soc->xsi_rsts_names[i];
 
-	err = devm_reset_control_bulk_get_exclusive(eth->dev,
-						    eth->soc->num_xsi_rsts,
+		/* The Ethernet PCS toggles its own exclusive MAC reset. */
+		if (!strcmp(name, "xsi-mac") && airoha_has_eth_pcs(eth))
+			continue;
+		xsi_rsts[eth->num_xsi_rsts++].id = name;
+	}
+
+	err = devm_reset_control_bulk_get_exclusive(eth->dev, eth->num_xsi_rsts,
 						    eth->xsi_rsts);
 	if (err) {
 		dev_err(eth->dev, "failed to get bulk xsi reset lines\n");

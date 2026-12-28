@@ -593,6 +593,7 @@ enum airoha_dev_flags {
 };
 
 struct airoha_gdm_dev {
+	struct airoha_pcs_priv *pcs;
 	struct airoha_qdma __rcu *qdma;
 	struct airoha_gdm_port *port;
 	struct airoha_eth *eth;
@@ -674,6 +675,7 @@ struct airoha_eth {
 
 	struct reset_control_bulk_data rsts[AIROHA_MAX_NUM_RSTS];
 	struct reset_control_bulk_data *xsi_rsts;
+	unsigned int num_xsi_rsts;
 
 	struct net_device *napi_dev;
 

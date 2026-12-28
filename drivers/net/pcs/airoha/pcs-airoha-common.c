@@ -97,6 +97,7 @@ void airoha_pcs_link_down(struct airoha_pcs_priv *priv)
 			AIROHA_PCS_XFI_TXMPI_STOP |
 			AIROHA_PCS_XFI_TXMBI_STOP);
 }
+EXPORT_SYMBOL_GPL(airoha_pcs_link_down);
 
 void airoha_pcs_link_up(struct airoha_pcs_priv *priv)
 {
@@ -131,6 +132,7 @@ void airoha_pcs_link_up(struct airoha_pcs_priv *priv)
 			  AIROHA_PCS_XFI_TXMPI_STOP |
 			  AIROHA_PCS_XFI_TXMBI_STOP);
 }
+EXPORT_SYMBOL_GPL(airoha_pcs_link_up);
 
 int airoha_pcs_config(struct airoha_pcs_priv *priv, int speed)
 {
@@ -258,6 +260,7 @@ int airoha_pcs_config(struct airoha_pcs_priv *priv, int speed)
 
 	return 0;
 }
+EXPORT_SYMBOL_GPL(airoha_pcs_config);
 
 static int airoha_pcs_init_named_regmap(struct platform_device *pdev,
 					const char *name, struct regmap **regmap)

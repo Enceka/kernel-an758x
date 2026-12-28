@@ -8,6 +8,10 @@
 	compatible = "fiberhome,hg5585f-cu", "airoha,en7581";
 };
 
+&eth_pcs {
+	status = "disabled";
+};
+
 &gdm4 {
 	status = "disabled";
 };
