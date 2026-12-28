@@ -10,6 +10,15 @@
 #include <linux/compiler.h>		/* __user			*/
 #include <uapi/linux/socket.h>
 
+#ifdef CONFIG_ROUTEROS_74_COMPAT
+/* Private RouterOS socket ioctls shared by compat and dev_ioctl. */
+#define SIOCSPROXYARP	0x8939
+#define SIOCSARPACCEPT	0x893a
+#define SIOCSIFL2MTU	0x894d
+#define SIOCSDEVID	0x899e
+#define SIOCGDEVID	0x899f
+#endif
+
 struct file;
 struct pid;
 struct cred;

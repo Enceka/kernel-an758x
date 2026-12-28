@@ -88,13 +88,6 @@
 #define SIOCGIFPFLAGS	0x8935
 #define SIOCDIFADDR	0x8936		/* delete PA address		*/
 #define	SIOCSIFHWBROADCAST	0x8937	/* set hardware broadcast addr	*/
-#ifdef CONFIG_ROUTEROS_74_COMPAT
-#define SIOCSPROXYARP	0x8939
-#define SIOCSARPACCEPT	0x893a
-#define SIOCSIFL2MTU	0x894d
-#define SIOCSDEVID	0x899e
-#define SIOCGDEVID	0x899f
-#endif
 #define SIOCGIFCOUNT	0x8938		/* get number of devices */
 
 #define SIOCGIFBR	0x8940		/* Bridging support		*/
