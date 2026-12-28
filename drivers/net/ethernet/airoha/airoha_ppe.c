@@ -592,25 +592,35 @@ void airoha_ppe_port(struct airoha_mac *mac)
 	bool wan = mac->pon_data_path ||
 		   (mac->pcs && !(ndev && (ndev->flags & IFF_PROMISC)));
 	u32 port = wan ? FE_PSE_PORT_CDM2 : FE_PSE_PORT_CDM1;
+	u32 other = port;
 
-	if (ppe && ppe->ready && ppe->enabled)
+	if (ppe && ppe->ready && ppe->enabled) {
 		port = wan ? FE_PSE_PORT_PPE2 : FE_PSE_PORT_PPE1;
-	airoha_fe_rmw(eth, REG_GDM_FWD_CFG(mac->id), GDM_UCFQ_MASK,
-		      FIELD_PREP(GDM_UCFQ_MASK, port));
+		if (!wan && READ_ONCE(ppe->l2_enabled))
+			other = FE_PSE_PORT_PPE1;
+	}
+	airoha_fe_rmw(eth, REG_GDM_FWD_CFG(mac->id), GDM_UCFQ_MASK | GDM_OCFQ_MASK,
+		      FIELD_PREP(GDM_UCFQ_MASK, port) | FIELD_PREP(GDM_OCFQ_MASK, other));
 }
 
-void airoha_ppe_enable(struct airoha_ppe *ppe, bool enable)
+void airoha_ppe_update_ports(struct airoha_ppe *ppe)
 {
 	struct airoha_eth *eth = ppe->eth;
 	int i;
 
 	ASSERT_RTNL();
-	spin_lock_bh(&ppe->lock);
-	WRITE_ONCE(ppe->enabled, enable && ppe->ready);
-	spin_unlock_bh(&ppe->lock);
 	for (i = 0; i < ARRAY_SIZE(eth->ports); i++)
 		if (eth->ports[i] && netif_running(eth->ports[i]))
 			airoha_ppe_port(netdev_priv(eth->ports[i]));
+}
+
+void airoha_ppe_enable(struct airoha_ppe *ppe, bool enable)
+{
+	ASSERT_RTNL();
+	spin_lock_bh(&ppe->lock);
+	WRITE_ONCE(ppe->enabled, enable && ppe->ready);
+	spin_unlock_bh(&ppe->lock);
+	airoha_ppe_update_ports(ppe);
 	if (!enable)
 		airoha_ppe_flush(ppe);
 }

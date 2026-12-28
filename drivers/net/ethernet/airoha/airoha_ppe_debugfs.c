@@ -288,6 +288,7 @@ static int l2_enabled_set(void *data, u64 val)
 		return -EINVAL;
 	rtnl_lock();
 	WRITE_ONCE(ppe->l2_enabled, !!val);
+	airoha_ppe_update_ports(ppe);
 	if (!val)
 		airoha_ppe_flush_l2(ppe);
 	rtnl_unlock();

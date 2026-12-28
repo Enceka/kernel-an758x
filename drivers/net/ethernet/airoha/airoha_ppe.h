@@ -303,6 +303,7 @@ struct airoha_ppe {
 
 int airoha_ppe_attach(struct airoha_npu *npu);
 void airoha_ppe_detach(struct airoha_npu *npu);
+void airoha_ppe_update_ports(struct airoha_ppe *ppe);
 void airoha_ppe_enable(struct airoha_ppe *ppe, bool enable);
 void airoha_ppe_flush_l2(struct airoha_ppe *ppe);
 void airoha_ppe_flush_peers(struct airoha_ppe *ppe);
