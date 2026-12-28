@@ -523,6 +523,8 @@ source "drivers/net/mdio/Kconfig"
 
 source "drivers/net/pcs/Kconfig"
 
+source "drivers/net/pon/Kconfig"
+
 source "drivers/net/plip/Kconfig"
 
 source "drivers/net/ppp/Kconfig"

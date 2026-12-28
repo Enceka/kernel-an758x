@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: GPL-2.0-only
+
+menu "Airoha passive optical networks"
+	depends on OF
+
+config AIROHA_PON_FRONTENDS
+	tristate "Airoha optical frontend providers"
+
+config AIROHA_PAGED_BOSA
+	tristate "GN28L95 and UX3363 optical frontends"
+	depends on I2C && GPIOLIB && NVMEM && AIROHA_PON_FRONTENDS
+	select CRC32
+
+config AIROHA_EN7572
+	tristate "Airoha EN7572 optical frontend"
+	depends on I2C && GPIOLIB && NVMEM && AIROHA_PON_FRONTENDS
+	select FW_LOADER
+
+endmenu
