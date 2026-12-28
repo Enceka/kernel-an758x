@@ -10,7 +10,9 @@
 #include <linux/kernel.h>
 #include <linux/mtd/spinand.h>
 #include <linux/of.h>
+#include <linux/slab.h>
 
+#define SPINAND_MFR_ESMT_C8			0xc8
 #define SPINAND_MFR_ESMT_2C			0x2c
 
 #define ESMT_F50L2G41XA_STATUS_ECC_MASK		GENMASK(6, 4)
@@ -125,4 +127,127 @@ const struct spinand_manufacturer esmt_spinand_manufacturer = {
 	.id = SPINAND_MFR_ESMT_2C,
 	.name = "ESMT",
 	.ops = &esmt_spinand_manuf_ops,
+};
+
+#define ESMT_OOB_SECTION_COUNT			4
+#define ESMT_OOB_SECTION_SIZE(nand) \
+	(nanddev_per_page_oobsize(nand) / ESMT_OOB_SECTION_COUNT)
+#define ESMT_OOB_FREE_SIZE(nand) \
+	(ESMT_OOB_SECTION_SIZE(nand) / 2)
+#define ESMT_OOB_ECC_SIZE(nand) \
+	(ESMT_OOB_SECTION_SIZE(nand) - ESMT_OOB_FREE_SIZE(nand))
+#define ESMT_OOB_BBM_SIZE			2
+
+static int f50l1g41lb_ooblayout_ecc(struct mtd_info *mtd, int section,
+				    struct mtd_oob_region *region)
+{
+	struct nand_device *nand = mtd_to_nanddev(mtd);
+
+	if (section >= ESMT_OOB_SECTION_COUNT)
+		return -ERANGE;
+
+	region->offset = section * ESMT_OOB_SECTION_SIZE(nand) +
+			 ESMT_OOB_FREE_SIZE(nand);
+	region->length = ESMT_OOB_ECC_SIZE(nand);
+
+	return 0;
+}
+
+static int f50l1g41lb_ooblayout_free(struct mtd_info *mtd, int section,
+				     struct mtd_oob_region *region)
+{
+	struct nand_device *nand = mtd_to_nanddev(mtd);
+
+	if (section >= ESMT_OOB_SECTION_COUNT)
+		return -ERANGE;
+
+	/*
+	 * Reserve space for bad blocks markers (section0) and
+	 * reserved bytes (sections 1-3)
+	 */
+	region->offset = section * ESMT_OOB_SECTION_SIZE(nand) + 2;
+
+	/* Use only 2 non-protected ECC bytes per each OOB section */
+	region->length = 2;
+
+	return 0;
+}
+
+static const struct mtd_ooblayout_ops f50l1g41lb_ooblayout = {
+	.ecc = f50l1g41lb_ooblayout_ecc,
+	.free = f50l1g41lb_ooblayout_free,
+};
+
+static const struct spinand_info esmt_c8_spinand_table[] = {
+	SPINAND_INFO("F50L1G41LB",
+		     0x01,
+		     NAND_MEMORG(1, 2048, 64, 64, 1024, 20, 1, 1, 1),
+		     NAND_ECCREQ(1, 512),
+		     SPINAND_INFO_OP_VARIANTS(&read_cache_variants,
+					      &write_cache_variants,
+					      &update_cache_variants),
+		     0,
+		     SPINAND_ECCINFO(&f50l1g41lb_ooblayout, NULL)),
+	SPINAND_INFO("F50D1G41LB",
+		     0x11,
+		     NAND_MEMORG(1, 2048, 64, 64, 1024, 20, 1, 1, 1),
+		     NAND_ECCREQ(1, 512),
+		     SPINAND_INFO_OP_VARIANTS(&read_cache_variants,
+					      &write_cache_variants,
+					      &update_cache_variants),
+		     0,
+		     SPINAND_ECCINFO(&f50l1g41lb_ooblayout, NULL)),
+	SPINAND_INFO("F50D2G41KA",
+		     0x51,
+		     NAND_MEMORG(1, 2048, 128, 64, 2048, 40, 1, 1, 1),
+		     NAND_ECCREQ(8, 512),
+		     SPINAND_INFO_OP_VARIANTS(&read_cache_variants,
+					      &write_cache_variants,
+					      &update_cache_variants),
+		     0,
+		     SPINAND_ECCINFO(&f50l1g41lb_ooblayout, NULL)),
+};
+
+/* The 5.6 raw ID buffer only holds four bytes including the address
+ * phase. Verify the full continuation code before claiming a shared
+ * GigaDevice manufacturer ID.
+ */
+static int esmt_c8_detect(struct spinand_device *spinand)
+{
+	const u8 *raw = spinand->id.data;
+	struct spi_mem_op op = SPI_MEM_OP(SPI_MEM_OP_CMD(0x9f, 1),
+					   SPI_MEM_OP_ADDR(1, 0, 1),
+					   SPI_MEM_OP_NO_DUMMY,
+					   SPI_MEM_OP_DATA_IN(5, NULL, 1));
+	u8 *id;
+	int ret;
+
+	if (raw[1] != SPINAND_MFR_ESMT_C8 || raw[3] != 0x7f ||
+	    (raw[2] != 0x01 && raw[2] != 0x11 && raw[2] != 0x51))
+		return 0;
+
+	id = kmalloc(op.data.nbytes, GFP_KERNEL);
+	if (!id)
+		return -ENOMEM;
+	op.data.buf.in = id;
+	ret = spi_mem_exec_op(spinand->spimem, &op);
+	if (!ret && id[0] == raw[1] && id[1] == raw[2] &&
+	    id[2] == 0x7f && id[3] == 0x7f && (id[1] == 0x11 || id[4] == 0x7f)) {
+		ret = spinand_match_and_init(spinand, esmt_c8_spinand_table,
+					     ARRAY_SIZE(esmt_c8_spinand_table), id[1]);
+		if (!ret)
+			ret = 1;
+	}
+	kfree(id);
+	return ret;
+}
+
+static const struct spinand_manufacturer_ops esmt_c8_ops = {
+	.detect = esmt_c8_detect,
+};
+
+const struct spinand_manufacturer esmt_c8_spinand_manufacturer = {
+	.id = SPINAND_MFR_ESMT_C8,
+	.name = "ESMT",
+	.ops = &esmt_c8_ops,
 };
