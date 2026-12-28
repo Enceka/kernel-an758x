@@ -50,6 +50,59 @@ do {						\
 
 #define PNEIGH_HASHMASK		0xF
 
+#ifdef CONFIG_ROUTEROS_74_COMPAT
+static atomic_long_t arp_bytes = ATOMIC_LONG_INIT(0);
+static unsigned int arp_bytes_limit = SZ_8M;
+
+static ssize_t arp_bytes_read(struct file *file, char __user *buf, size_t len,
+			      loff_t *pos)
+{
+	char line[40];
+	int n;
+
+	n = scnprintf(line, sizeof(line), "%u %ld\n", READ_ONCE(arp_bytes_limit),
+		      atomic_long_read(&arp_bytes));
+	return simple_read_from_buffer(buf, len, pos, line, n);
+}
+
+static ssize_t arp_bytes_write(struct file *file, const char __user *buf,
+			       size_t len, loff_t *pos)
+{
+	unsigned int limit;
+	int err;
+
+	err = kstrtouint_from_user(buf, len, 0, &limit);
+	if (err)
+		return err;
+	if (!limit)
+		return -EINVAL;
+	WRITE_ONCE(arp_bytes_limit, limit);
+	return len;
+}
+
+static const struct proc_ops arp_bytes_ops = {
+	.proc_read = arp_bytes_read,
+	.proc_write = arp_bytes_write,
+};
+#endif
+
+static bool neigh_queue_at_limit(void)
+{
+#ifdef CONFIG_ROUTEROS_74_COMPAT
+	return atomic_long_read(&arp_bytes) >= READ_ONCE(arp_bytes_limit);
+#else
+	return false;
+#endif
+}
+
+static void neigh_queue_reset_bytes(struct neighbour *neigh)
+{
+#ifdef CONFIG_ROUTEROS_74_COMPAT
+	atomic_long_sub(neigh->arp_queue_len_bytes, &arp_bytes);
+#endif
+	neigh->arp_queue_len_bytes = 0;
+}
+
 static void neigh_timer_handler(struct timer_list *t);
 static void neigh_notify(struct neighbour *n, int type, int flags, u32 pid);
 static void __neigh_notify(struct neighbour *n, int type, int flags, u32 pid);
@@ -407,7 +460,7 @@ static void neigh_flush_one(struct neighbour *n)
 		 * it to safe state.
 		 */
 		__skb_queue_purge(&n->arp_queue);
-		n->arp_queue_len_bytes = 0;
+		neigh_queue_reset_bytes(n);
 		WRITE_ONCE(n->output, neigh_blackhole);
 
 		if (n->nud_state & NUD_VALID)
@@ -935,7 +988,7 @@ void neigh_destroy(struct neighbour *neigh)
 	write_lock_bh(&neigh->lock);
 	__skb_queue_purge(&neigh->arp_queue);
 	write_unlock_bh(&neigh->lock);
-	neigh->arp_queue_len_bytes = 0;
+	neigh_queue_reset_bytes(neigh);
 
 	if (dev->netdev_ops->ndo_neigh_destroy)
 		dev->netdev_ops->ndo_neigh_destroy(dev, neigh);
@@ -1084,7 +1137,7 @@ static void neigh_invalidate(struct neighbour *neigh)
 		write_lock(&neigh->lock);
 	}
 	__skb_queue_purge(&neigh->arp_queue);
-	neigh->arp_queue_len_bytes = 0;
+	neigh_queue_reset_bytes(neigh);
 }
 
 static void neigh_probe(struct neighbour *neigh)
@@ -1258,19 +1311,26 @@ int __neigh_event_send(struct neighbour *neigh, struct sk_buff *skb,
 	if (neigh->nud_state == NUD_INCOMPLETE) {
 		if (skb) {
 			while (neigh->arp_queue_len_bytes + skb->truesize >
-			       NEIGH_VAR(neigh->parms, QUEUE_LEN_BYTES)) {
+			       NEIGH_VAR(neigh->parms, QUEUE_LEN_BYTES) ||
+			       neigh_queue_at_limit()) {
 				struct sk_buff *buff;
 
 				buff = __skb_dequeue(&neigh->arp_queue);
 				if (!buff)
 					break;
 				neigh->arp_queue_len_bytes -= buff->truesize;
+#ifdef CONFIG_ROUTEROS_74_COMPAT
+				atomic_long_sub(buff->truesize, &arp_bytes);
+#endif
 				kfree_skb_reason(buff, SKB_DROP_REASON_NEIGH_QUEUEFULL);
 				NEIGH_CACHE_STAT_INC(neigh->tbl, unres_discards);
 			}
 			skb_dst_force(skb);
 			__skb_queue_tail(&neigh->arp_queue, skb);
 			neigh->arp_queue_len_bytes += skb->truesize;
+#ifdef CONFIG_ROUTEROS_74_COMPAT
+			atomic_long_add(skb->truesize, &arp_bytes);
+#endif
 		}
 		rc = 1;
 	}
@@ -1350,7 +1410,7 @@ static void neigh_update_process_arp_queue(struct neighbour *neigh)
 		write_lock_bh(&neigh->lock);
 	}
 	__skb_queue_purge(&neigh->arp_queue);
-	neigh->arp_queue_len_bytes = 0;
+	neigh_queue_reset_bytes(neigh);
 }
 
 /* Generic update routine.
@@ -3984,6 +4044,10 @@ static const struct rtnl_msg_handler neigh_rtnl_msg_handlers[] __initconst = {
 
 static int __init neigh_init(void)
 {
+#ifdef CONFIG_ROUTEROS_74_COMPAT
+	if (!proc_create("arp_bytes", 0600, NULL, &arp_bytes_ops))
+		return -ENOMEM;
+#endif
 	rtnl_register_many(neigh_rtnl_msg_handlers);
 	return 0;
 }
