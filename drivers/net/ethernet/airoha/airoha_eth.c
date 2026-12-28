@@ -2029,7 +2029,7 @@ void airoha_eth_sync_fe_macs(struct airoha_eth *eth)
 	 */
 	airoha_fe_rmw(eth, REG_FE_WAN_PORT, WAN0_MASK,
 		      FIELD_PREP(WAN0_MASK,
-				 gdm4_bridged ? 0 : HSGMII_LAN_7581_ETH_SRCPORT));
+				 gdm4 && !gdm4_bridged ? HSGMII_LAN_7581_ETH_SRCPORT : 0));
 
 	/* The first address selects the only OUI each comparator can match.
 	 * RouterOS signals a bridged GDM4 via promiscuity, without an upper.
