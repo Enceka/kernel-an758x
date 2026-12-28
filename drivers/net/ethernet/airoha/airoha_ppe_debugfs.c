@@ -71,6 +71,7 @@ static int airoha_ppe_debugfs_foe_show(struct seq_file *m, void *private,
 		const char *state_str, *type_str = "UNKNOWN";
 		void *src_addr = NULL, *dest_addr = NULL;
 		u16 *src_port = NULL, *dest_port = NULL;
+		struct airoha_foe_mac_info_common native_l2 = {};
 		struct airoha_foe_mac_info_common *l2;
 		unsigned char h_source[ETH_ALEN] = {};
 		struct airoha_foe_stats64 stats = {};
@@ -155,7 +156,18 @@ static int airoha_ppe_debugfs_foe_show(struct seq_file *m, void *private,
 			break;
 		}
 
-		if (type >= PPE_PKT_TYPE_IPV6_ROUTE_3T) {
+		if (type == PPE_PKT_TYPE_BRIDGE) {
+			data = hwe->l2b.data;
+			ib2 = hwe->l2b.ib2;
+			native_l2.dest_mac_hi = hwe->l2b.dest_mac_hi;
+			native_l2.dest_mac_lo = hwe->l2b.dest_mac_lo;
+			native_l2.src_mac_hi = hwe->l2b.src_mac_hi;
+			native_l2.vlan1 = hwe->l2b.vlan1;
+			native_l2.vlan2 = hwe->l2b.vlan2;
+			native_l2.etype = hwe->l2b.etype;
+			l2 = &native_l2;
+			*((__be16 *)&h_source[4]) = cpu_to_be16(hwe->l2b.src_mac_lo);
+		} else if (type >= PPE_PKT_TYPE_IPV6_ROUTE_3T) {
 			data = hwe->ipv6.data;
 			ib2 = hwe->ipv6.ib2;
 			l2 = &hwe->ipv6.l2;

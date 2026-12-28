@@ -131,6 +131,26 @@ struct airoha_foe_bridge {
 	struct airoha_foe_mac_info l2;
 };
 
+/* AN7581 native L2B hardware entry. Keep bridge as the software template. */
+struct airoha_foe_l2b {
+	u32 dest_mac_hi;
+	u16 ingress_vlan;
+	u16 dest_mac_lo;
+	u32 key;
+	u32 src_mac_hi;
+	u16 reserved0;
+	u16 src_mac_lo;
+	u32 reserved1[4];
+	u32 data;
+	u32 ib2;
+	u16 vlan1;
+	u16 etype;
+	u32 reserved2;
+	u16 vlan2;
+	u16 reserved3;
+	u32 reserved4;
+};
+
 struct airoha_foe_ipv4_tuple {
 	u32 src_ip;
 	u32 dest_ip;
@@ -207,6 +227,7 @@ struct airoha_foe_entry {
 			u32 ib1;
 			union {
 				struct airoha_foe_bridge bridge;
+				struct airoha_foe_l2b l2b;
 				struct airoha_foe_ipv4 ipv4;
 				struct airoha_foe_ipv4_dslite dslite;
 				struct airoha_foe_ipv6 ipv6;
@@ -216,6 +237,12 @@ struct airoha_foe_entry {
 		u8 data[PPE_ENTRY_SIZE];
 	};
 };
+
+static_assert(offsetof(struct airoha_foe_entry, l2b.src_mac_hi) == 16);
+static_assert(offsetof(struct airoha_foe_entry, l2b.data) == 40);
+static_assert(offsetof(struct airoha_foe_entry, l2b.ib2) == 44);
+static_assert(offsetof(struct airoha_foe_entry, l2b.vlan1) == 48);
+static_assert(sizeof(struct airoha_foe_entry) == PPE_ENTRY_SIZE);
 
 struct airoha_foe_stats {
 	u32 bytes;

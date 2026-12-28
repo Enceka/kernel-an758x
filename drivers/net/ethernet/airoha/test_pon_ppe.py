@@ -16,6 +16,7 @@ def section(filename, start, stop):
 host = r"""
 #include <arpa/inet.h>
 #include <assert.h>
+#include <stddef.h>
 #include <linux/if_ether.h>
 #include <linux/ppp_defs.h>
 #include <stdbool.h>
