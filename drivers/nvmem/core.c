@@ -8,6 +8,7 @@
 
 #include <linux/cleanup.h>
 #include <linux/device.h>
+#include <linux/etherdevice.h>
 #include <linux/export.h>
 #include <linux/fs.h>
 #include <linux/idr.h>
@@ -813,6 +814,16 @@ static int nvmem_validate_keepouts(struct nvmem_device *nvmem)
 	return 0;
 }
 
+static int nvmem_mac_base_read(void *priv, const char *id, int index,
+			       unsigned int offset, void *buf, size_t bytes)
+{
+	if (bytes != ETH_ALEN || !is_valid_ether_addr(buf))
+		return -EINVAL;
+
+	eth_addr_add(buf, index);
+	return 0;
+}
+
 int nvmem_add_cells_from_dt(struct nvmem_device *nvmem, struct device_node *np)
 {
 	struct device *dev = &nvmem->dev;
@@ -853,6 +864,9 @@ int nvmem_add_cells_from_dt(struct nvmem_device *nvmem, struct device_node *np)
 		if (!info.name)
 			return -ENOMEM;
 		info.np = of_node_get(child);
+
+		if (info.bytes == ETH_ALEN && of_device_is_compatible(child, "mac-base"))
+			info.read_post_process = nvmem_mac_base_read;
 
 		if (nvmem->fixup_dt_cell_info)
 			nvmem->fixup_dt_cell_info(nvmem, &info);
