@@ -948,12 +948,25 @@ static netdev_tx_t dsa_user_xmit(struct sk_buff *skb, struct net_device *dev)
 
 /* ethtool operations *******************************************************/
 
+static bool dsa_user_has_ros_name(const struct dsa_port *dp)
+{
+	return IS_ENABLED(CONFIG_ROUTEROS_74_COMPAT) &&
+	       of_property_read_bool(dp->dn, "ros-name");
+}
+
 static void dsa_user_get_drvinfo(struct net_device *dev,
 				 struct ethtool_drvinfo *drvinfo)
 {
+	const struct dsa_port *dp = dsa_user_to_port(dev);
+
 	strscpy(drvinfo->driver, "dsa", sizeof(drvinfo->driver));
 	strscpy(drvinfo->fw_version, "N/A", sizeof(drvinfo->fw_version));
-	strscpy(drvinfo->bus_info, "platform", sizeof(drvinfo->bus_info));
+	/* RouterOS merges ports reporting the same bus identity. */
+	if (dsa_user_has_ros_name(dp))
+		snprintf(drvinfo->bus_info, sizeof(drvinfo->bus_info), "dsa-%x:%x:%x",
+			 dp->ds->dst->index, dp->ds->index, dp->index);
+	else
+		strscpy(drvinfo->bus_info, "platform", sizeof(drvinfo->bus_info));
 }
 
 static int dsa_user_get_regs_len(struct net_device *dev)
@@ -2768,7 +2781,8 @@ int dsa_user_create(struct dsa_port *port)
 	if (!ds->num_tx_queues)
 		ds->num_tx_queues = 1;
 
-	if (port->name) {
+	/* RouterOS discovers ethN first and then reads ros-name from DT. */
+	if (port->name && !dsa_user_has_ros_name(port)) {
 		name = port->name;
 		assign_type = NET_NAME_PREDICTABLE;
 	} else {
