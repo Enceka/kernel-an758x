@@ -16,4 +16,16 @@ config AIROHA_EN7572
 	depends on I2C && GPIOLIB && NVMEM && AIROHA_PON_FRONTENDS
 	select FW_LOADER
 
+config AIROHA_XPON
+	tristate "Airoha AN7581 xPON MAC"
+	depends on NET_AIROHA && AIROHA_PON_FRONTENDS && PCS_AIROHA_AN7581
+	select CRYPTO
+	select CRYPTO_AES
+	select CRYPTO_CMAC
+	help
+	  Drive the AN7581 xPON MAC and digital PHY with the PON PCS and
+	  optical frontend selected in the device tree. The driver uses
+	  GDM2 for the shared data path and creates separate raw control
+	  interfaces for OMCI and Ethernet OAM traffic.
+
 endmenu
