@@ -8,6 +8,7 @@
  */
 #include <linux/kernel.h>
 #include <linux/netfilter.h>
+#include <linux/netfilter_bridge_offload.h>
 #include <net/protocol.h>
 #include <linux/init.h>
 #include <linux/skbuff.h>
@@ -40,6 +41,42 @@ EXPORT_SYMBOL(nf_hooks_needed);
 #endif
 
 static DEFINE_MUTEX(nf_hook_mutex);
+
+#if IS_ENABLED(CONFIG_BRIDGE)
+static RAW_NOTIFIER_HEAD(bridge_offload_chain);
+static unsigned int bridge_hooks;
+
+void nf_bridge_offload_register(struct notifier_block *nb)
+{
+	mutex_lock(&nf_hook_mutex);
+	raw_notifier_chain_register(&bridge_offload_chain, nb);
+	nb->notifier_call(nb, !!bridge_hooks, NULL);
+	mutex_unlock(&nf_hook_mutex);
+}
+
+void nf_bridge_offload_unregister(struct notifier_block *nb)
+{
+	mutex_lock(&nf_hook_mutex);
+	raw_notifier_chain_unregister(&bridge_offload_chain, nb);
+	mutex_unlock(&nf_hook_mutex);
+}
+
+/* Withdraw hardware forwarding before the first hook becomes visible. */
+static void bridge_hooks_change(struct net *net, int pf, bool add)
+{
+	if (pf != NFPROTO_BRIDGE || !net_eq(net, &init_net))
+		return;
+	if (add) {
+		if (bridge_hooks++)
+			return;
+	} else if (--bridge_hooks) {
+		return;
+	}
+	raw_notifier_call_chain(&bridge_offload_chain, add, NULL);
+}
+#else
+static void bridge_hooks_change(struct net *net, int pf, bool add) {}
+#endif
 
 /* max hooks per family/hooknum */
 #define MAX_HOOK_COUNT		1024
@@ -339,8 +376,10 @@ static int __nf_register_net_hook(struct net *net, int pf,
 	/* Built-in defrag registers hooks before packet_hook is loaded. */
 	if (fp_nf_changed)
 		fp_nf_changed(1, reg->pf);
-	if (!IS_ERR(new_hooks))
+	if (!IS_ERR(new_hooks)) {
+		bridge_hooks_change(net, pf, true);
 		rcu_assign_pointer(*pp, new_hooks);
+	}
 
 	mutex_unlock(&nf_hook_mutex);
 	if (IS_ERR(new_hooks))
@@ -407,6 +446,7 @@ static void __nf_unregister_net_hook(struct net *net, int pf,
 		fp_nf_changed(-1, reg->pf);
 
 	if (nf_remove_net_hook(p, reg)) {
+		bridge_hooks_change(net, pf, false);
 #ifdef CONFIG_NETFILTER_INGRESS
 		if (pf == NFPROTO_NETDEV && reg->hooknum == NF_NETDEV_INGRESS)
 			net_dec_ingress_queue();
