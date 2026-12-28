@@ -42,6 +42,7 @@ struct l2_flow {
 	struct airoha_flow common;
 	struct l2_ref src, dst;
 	int in, out, bridge;
+	u8 pkt_type;
 	bool retiring;
 };
 
@@ -120,6 +121,11 @@ static u16 ingress_proto(const struct sk_buff *skb, bool wlan, int port, u16 *vl
 	return *vlan & VLAN_VID_MASK ? ntohs(vh.h_vlan_encapsulated_proto) : 0;
 }
 
+static bool unbind_reason(u32 reason)
+{
+	return reason == PPE_UNBIND_RATE || reason == PPE_UNBIND;
+}
+
 static void learn_rx(struct airoha_ppe *ppe, struct sk_buff *skb, u32 msg,
 		     u8 flags, int port, u16 wcid)
 {
@@ -140,7 +146,11 @@ static void learn_rx(struct airoha_ppe *ppe, struct sk_buff *skb, u32 msg,
 			observe_source(ppe, eth->h_source, location(in->ifindex, wcid));
 	}
 	if ((flags && !READ_ONCE(ppe->wifi_enabled)) || slot >= PPE_ENTRIES ||
-	    (reason != PPE_UNBIND_RATE && reason != PPE_UNBIND)) {
+	    /* A bound TCP close may arrive with a different CPU reason.
+	     * Recheck ownership under the lock before retiring it.
+	     */
+	    (!unbind_reason(reason) &&
+	     (!READ_ONCE(ppe->l2_enabled) || !READ_ONCE(ppe->owners[slot])))) {
 		/* RouterOS C2 assigns skb->dev later in wlandev_recv; tag WCID
 		 * so __netif_receive_skb_core still observes source/roaming.
 		 */
@@ -473,7 +483,7 @@ static unsigned int learn(void *priv, struct sk_buff *skb,
 		}
 	}
 	ext = skb_ext_find(skb, SKB_EXT_AIROHA);
-	if (!ext || ext->slot >= PPE_ENTRIES ||
+	if (!ext || !unbind_reason(ext->reason) || ext->slot >= PPE_ENTRIES ||
 	    ext->generation != READ_ONCE(ppe->generation) ||
 	    proto != nf_ct_protonum(ct) || !eligible(ct))
 		return NF_ACCEPT;
@@ -504,6 +514,7 @@ static const struct nf_hook_ops hooks[] = {
 struct wire_header {
 	struct ethhdr eth;
 	u16 vlan[2], sid;
+	unsigned int network_offset;
 	int layers;
 };
 
@@ -547,6 +558,7 @@ static bool wire_tuple(struct sk_buff *skb, struct wire_header *wire,
 	if (type != ETH_P_IP && type != ETH_P_IPV6)
 		return false;
 	family = type == ETH_P_IP ? NFPROTO_IPV4 : NFPROTO_IPV6;
+	wire->network_offset = off;
 	return nf_ct_get_tuplepr(skb, off, family, &init_net, tuple);
 }
 
@@ -729,6 +741,77 @@ static bool match_key(struct airoha_foe_entry *hw, struct airoha_foe_entry *key)
 	       !memcmp(hw->d, key->d, len * sizeof(u32));
 }
 
+static bool build_l2_ip(struct airoha_foe_entry *entry, struct airoha_foe_entry *hw,
+			struct airoha_mac *mac, const struct wire_header *wire,
+			int tag, const struct airoha_wlan_path *path,
+			const struct nf_conntrack_tuple *tuple)
+{
+	if ((tuple->dst.protonum != IPPROTO_TCP && tuple->dst.protonum != IPPROTO_UDP) ||
+	    wire->sid || wire->layers > 1 || (mac && mac->pon_data_path) ||
+	    ether_addr_equal(wire->eth.h_source, wire->eth.h_dest) ||
+	    (wire->layers && !(wire->vlan[0] & VLAN_VID_MASK)))
+		return false;
+
+	/* Identical input and output tuples disable translation. match_key
+	 * checks the hardware type, UDP bit, addresses and ports.
+	 */
+	if (!build_entry(entry, mac, wire, tag, path, tuple, tuple) ||
+	    !match_key(hw, entry))
+		return false;
+
+	entry->ib1 &= ~AIROHA_FOE_IB1_BIND_TTL;
+	if (tuple->src.l3num == NFPROTO_IPV6)
+		/* SMAC ID 0xf preserves the incoming source MAC on AN7581. */
+		entry->ipv6.l2.src_mac_hi = FIELD_PREP(AIROHA_FOE_MAC_SMAC_ID, 0xf);
+	return true;
+}
+
+static bool build_l2(struct airoha_foe_entry *entry, struct airoha_foe_entry *hw,
+		     struct airoha_mac *mac, const struct wire_header *wire,
+		     int tag, const struct airoha_wlan_path *path,
+		     const struct nf_conntrack_tuple *tuple, u32 min_pkts)
+{
+	switch (FIELD_GET(AIROHA_FOE_IB1_BIND_PACKET_TYPE, hw->ib1)) {
+	case PPE_PKT_TYPE_BRIDGE:
+		*entry = *hw;
+		return build_l2b(entry, mac, wire, tag, path,
+				 tuple->src.l3num == NFPROTO_IPV6, min_pkts);
+	case PPE_PKT_TYPE_IPV4_HNAPT:
+	case PPE_PKT_TYPE_IPV6_ROUTE_5T:
+		if (FIELD_GET(AIROHA_FOE_IB1_BIND_STATE, hw->ib1) != AIROHA_FOE_STATE_UNBIND ||
+		    FIELD_GET(AIROHA_FOE_IB1_UNBIND_PACKETS, hw->ib1) < min_pkts)
+			return false;
+		return build_l2_ip(entry, hw, mac, wire, tag, path, tuple);
+	default:
+		return false;
+	}
+}
+
+static bool l2_tcp_valid(struct sk_buff *skb, unsigned int off, bool v6, bool *closing)
+{
+	struct tcphdr tcp;
+
+	if (v6) {
+		struct ipv6hdr ip6;
+
+		if (skb_copy_bits(skb, off, &ip6, sizeof(ip6)) ||
+		    ip6.nexthdr != IPPROTO_TCP)
+			return false;
+		off += sizeof(ip6);
+	} else {
+		struct iphdr ip;
+
+		if (skb_copy_bits(skb, off, &ip, sizeof(ip)) ||
+		    ip.ihl < 5 || ip_is_fragment(&ip))
+			return false;
+		off += ip.ihl * 4;
+	}
+	if (skb_copy_bits(skb, off, &tcp, sizeof(tcp)) || tcp.doff < 5)
+		return false;
+	*closing = tcp.fin || tcp.rst;
+	return *closing || (tcp.ack && !tcp.syn);
+}
+
 /* The software hash identifies a tuple. Only the RX descriptor accounts
  * for the actual engine, alternate hash, IFC group and bucket collision.
  */
@@ -865,7 +948,8 @@ static bool host_matches(struct airoha_l2_host *host, u64 addr, int index, u16 w
 static void bind_l2(struct airoha_ppe *ppe, struct airoha_mac *mac,
 		    struct sk_buff *skb, const struct airoha_skb_ext *ext,
 		    const struct wire_header *wire, int tag,
-		    const struct airoha_wlan_path *path, bool v6)
+		    const struct airoha_wlan_path *path,
+		    const struct nf_conntrack_tuple *tuple)
 {
 	u64 smac = ether_addr_to_u64(wire->eth.h_source);
 	u64 dmac = ether_addr_to_u64(wire->eth.h_dest);
@@ -873,7 +957,9 @@ static void bind_l2(struct airoha_ppe *ppe, struct airoha_mac *mac,
 	struct airoha_l2_host *dst = host_slot(ppe, dmac);
 	bool peer = path && (ext->stage & WLAN_RX);
 	bool wifi = path || (ext->stage & WLAN_RX);
-	struct airoha_foe_entry entry, *hw;
+	bool v6 = tuple->src.l3num == NFPROTO_IPV6;
+	bool closing = false;
+	struct airoha_foe_entry entry = {}, *hw;
 	struct net_device *in, *out, *br;
 	struct airoha_flow *flow;
 	struct l2_flow *l2;
@@ -884,6 +970,12 @@ static void bind_l2(struct airoha_ppe *ppe, struct airoha_mac *mac,
 	    (mac && mac->id != AIROHA_GDM1_IDX && mac->id != AIROHA_GDM4_IDX) ||
 	    (ext->in_dsa_port >= 0 && tag) ||
 	    (skb_vlan_tag_present(skb) && skb->vlan_proto != htons(ETH_P_8021Q)))
+		return;
+
+	if (tuple->dst.protonum == IPPROTO_TCP &&
+	    !l2_tcp_valid(skb, wire->network_offset, v6, &closing))
+		return;
+	if (!closing && !unbind_reason(ext->reason))
 		return;
 
 	rcu_read_lock();
@@ -907,17 +999,24 @@ static void bind_l2(struct airoha_ppe *ppe, struct airoha_mac *mac,
 	if (!ppe->enabled || !READ_ONCE(ppe->l2_enabled) || ppe->bridge_hooks ||
 	    (wifi && !READ_ONCE(ppe->wifi_enabled)) ||
 	    (peer && !READ_ONCE(ppe->wifi_peer_enabled)) ||
-	    ext->generation != ppe->generation || ppe->owners[slot] ||
+	    ext->generation != ppe->generation ||
 	    xa_load(&filtered_bridges, br->ifindex) ||
 	    !host_matches(src, smac, in->ifindex, ext->src_wcid) ||
 	    !host_matches(dst, dmac, out->ifindex, path ? path->wcid : 0))
 		goto unlock;
 
+	flow = ppe->owners[slot];
+	if (flow && (!closing || flow->ct))
+		goto unlock;
 	hw = airoha_ppe_read(ppe, slot);
 	if (!hw)
 		goto unlock;
-	entry = *hw;
-	if (!build_l2b(&entry, mac, wire, tag, path, v6, READ_ONCE(ppe->min_pkts)))
+	if (closing) {
+		if (flow && build_l2_ip(&entry, hw, mac, wire, tag, path, tuple))
+			remove_flow(ppe, flow);
+		goto unlock;
+	}
+	if (!build_l2(&entry, hw, mac, wire, tag, path, tuple, READ_ONCE(ppe->min_pkts)))
 		goto unlock;
 	l2 = kzalloc(sizeof(*l2), GFP_ATOMIC);
 	if (!l2)
@@ -928,6 +1027,7 @@ static void bind_l2(struct airoha_ppe *ppe, struct airoha_mac *mac,
 		goto unlock;
 	}
 	flow = &l2->common;
+	l2->pkt_type = FIELD_GET(AIROHA_FOE_IB1_BIND_PACKET_TYPE, entry.ib1);
 	l2->in = in->ifindex;
 	l2->out = out->ifindex;
 	l2->bridge = br->ifindex;
@@ -981,7 +1081,7 @@ static void learn_xmit(struct airoha_ppe *ppe, struct airoha_mac *mac,
 	     !peer_allowed(ext->src_wcid, path->wcid, &wire.eth)))
 		return;
 	if ((ext->stage & ~WLAN_RX) == WIRED_RX) {
-		bind_l2(ppe, mac, skb, ext, &wire, tag, path, out.src.l3num == NFPROTO_IPV6);
+		bind_l2(ppe, mac, skb, ext, &wire, tag, path, &out);
 		return;
 	}
 	if (!nf_ct_invert_tuple(&reverse, &out))
@@ -1049,7 +1149,7 @@ static void age_l2_bucket(struct airoha_ppe *ppe, int bucket)
 
 		if (!l2->retiring && hw &&
 		    FIELD_GET(AIROHA_FOE_IB1_BIND_STATE, hw->ib1) == AIROHA_FOE_STATE_BIND &&
-		    FIELD_GET(AIROHA_FOE_IB1_BIND_PACKET_TYPE, hw->ib1) == PPE_PKT_TYPE_BRIDGE) {
+		    FIELD_GET(AIROHA_FOE_IB1_BIND_PACKET_TYPE, hw->ib1) == l2->pkt_type) {
 			ts = FIELD_GET(AIROHA_FOE_IB1_BIND_TIMESTAMP, hw->ib1);
 			if (flow->timestamp != ts) {
 				flow->timestamp = ts;

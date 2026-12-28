@@ -18,6 +18,10 @@ host = r"""
 #include <assert.h>
 #include <stddef.h>
 #include <linux/if_ether.h>
+#include <linux/ip.h>
+#include <linux/ipv6.h>
+#include <linux/tcp.h>
+#define ip_is_fragment(ip) ((ip)->frag_off & htons(0x3fff))
 #include <linux/ppp_defs.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -122,7 +126,7 @@ production = [
     section("airoha_eth.h", "static inline u32 airoha_pon_select_flow", "\n#ifdef"),
     section("airoha_ppe.h", "#define PPE_COUNT", "struct airoha_foe_stats {"),
     section("airoha_ppe_nf.c", "static u16 ingress_proto", "static void learn_rx"),
-    section("airoha_ppe_nf.c", "struct wire_header {", "static bool match_key"),
+    section("airoha_ppe_nf.c", "struct wire_header {", "/* The software hash"),
 ]
 
 cases = r"""
@@ -234,6 +238,126 @@ static void check_ingress(void)
     puts("PASS WLAN, GDM4 and DSA ingress offsets, priority-only and short tags");
 }
 
+static void check_l2_tcp(bool v6)
+{
+    u8 data[96] = {};
+    struct sk_buff skb = {.data = data, .len = sizeof(data)};
+    struct tcphdr tcp = {.doff = 5, .ack = 1};
+    unsigned off = ETH_HLEN + sizeof(struct vlan_hdr);
+    unsigned start = off + (v6 ? 40 : 20);
+    bool closing = false;
+
+    data[off] = v6 ? 0x60 : 0x45;
+    data[off + (v6 ? 6 : 9)] = IPPROTO_TCP;
+    memcpy(data + start, &tcp, sizeof(tcp));
+    assert(l2_tcp_valid(&skb, off, v6, &closing) && !closing);
+    for (int flags = 0; flags < 16; flags++) {
+        tcp.syn = flags & 1;
+        tcp.ack = (flags >> 1) & 1;
+        tcp.fin = (flags >> 2) & 1;
+        tcp.rst = (flags >> 3) & 1;
+        memcpy(data + start, &tcp, sizeof(tcp));
+        closing = false;
+        bool valid = l2_tcp_valid(&skb, off, v6, &closing);
+        assert(closing == !!(flags & 12));
+        assert((valid && !closing) == (flags == 2));
+    }
+    skb.len = start + sizeof(tcp) - 1;
+    assert(!l2_tcp_valid(&skb, off, v6, &closing));
+}
+
+static void check_l2_ip(bool v6, bool udp)
+{
+    u32 type = v6 ? PPE_PKT_TYPE_IPV6_ROUTE_5T : PPE_PKT_TYPE_IPV4_HNAPT;
+    struct airoha_foe_entry hw = {
+        .ib1 = AIROHA_FOE_IB1_UNBIND_PREBIND |
+               FIELD_PREP(AIROHA_FOE_IB1_BIND_STATE, AIROHA_FOE_STATE_UNBIND) |
+               FIELD_PREP(AIROHA_FOE_IB1_BIND_PACKET_TYPE, type) |
+               FIELD_PREP(AIROHA_FOE_IB1_BIND_UDP, udp) |
+               FIELD_PREP(AIROHA_FOE_IB1_UNBIND_PACKETS, 8),
+    };
+    struct wire_header wire = {
+        .eth = {.h_dest = {2,17,34,51,68,85}, .h_source = {2,102,119,136,153,170}},
+        .layers = 1, .vlan = {100},
+    };
+    struct nf_conntrack_tuple tuple = {
+        .src = {.l3num = v6 ? NFPROTO_IPV6 : NFPROTO_IPV4, .u.all = htons(5201)},
+        .dst = {.protonum = udp ? IPPROTO_UDP : IPPROTO_TCP, .u.all = htons(60995)},
+    };
+    struct airoha_wlan_path wed = {.wdma_idx = 1, .band = 1, .wcid = 211, .bss_idx = 9};
+    struct airoha_mac mac = {.id = 4, .pcs = true};
+    struct airoha_foe_entry entry = {};
+
+    if (v6) {
+        for (int i = 0; i < 4; i++) {
+            hw.ipv6.src_ip[i] = 0xfe800000 + i;
+            hw.ipv6.dest_ip[i] = 0xfe800010 + i;
+            tuple.src.u3.ip6[i] = htonl(hw.ipv6.src_ip[i]);
+            tuple.dst.u3.ip6[i] = htonl(hw.ipv6.dest_ip[i]);
+        }
+        hw.ipv6.src_port = 5201;
+        hw.ipv6.dest_port = 60995;
+    } else {
+        hw.ipv4.orig_tuple = (struct airoha_foe_ipv4_tuple){
+            .src_ip = 0xc0a809fd, .dest_ip = 0xc0a809fe,
+            .src_port = 5201, .dest_port = 60995,
+        };
+        tuple.src.u3.ip = htonl(hw.ipv4.orig_tuple.src_ip);
+        tuple.dst.u3.ip = htonl(hw.ipv4.orig_tuple.dest_ip);
+    }
+    assert(!build_l2(&entry, &hw, &mac, &wire, 0, NULL, &tuple, 9));
+    hw.ib1 ^= AIROHA_FOE_IB1_BIND_UDP;
+    assert(!build_l2(&entry, &hw, &mac, &wire, 0, NULL, &tuple, 8));
+    hw.ib1 ^= AIROHA_FOE_IB1_BIND_UDP;
+    for (int i = 0; i < (v6 ? 9 : 3); i++) {
+        hw.d[i] ^= 0x10001;
+        assert(!build_l2(&entry, &hw, &mac, &wire, 0, NULL, &tuple, 8));
+        hw.d[i] ^= 0x10001;
+    }
+    wire.sid = 1;
+    assert(!build_l2(&entry, &hw, &mac, &wire, 0, NULL, &tuple, 8));
+    wire.sid = 0;
+    wire.layers = 2;
+    assert(!build_l2(&entry, &hw, &mac, &wire, 0, NULL, &tuple, 8));
+    wire.layers = 1;
+    mac.pon_data_path = true;
+    assert(!build_l2(&entry, &hw, &mac, &wire, 0, NULL, &tuple, 8));
+    mac.pon_data_path = false;
+
+    for (int i = 0; i < 3; i++) {
+        mac.pcs = i == 0;
+        mac.id = mac.pcs ? 4 : 1;
+        assert(build_l2(&entry, &hw, i == 2 ? NULL : &mac, &wire,
+                        i == 1 ? BIT(2) : 0, i == 2 ? &wed : NULL, &tuple, 8));
+        assert(FIELD_GET(AIROHA_FOE_IB1_BIND_STATE, entry.ib1) == AIROHA_FOE_STATE_BIND);
+        assert(FIELD_GET(AIROHA_FOE_IB1_BIND_PACKET_TYPE, entry.ib1) == type);
+        assert(FIELD_GET(AIROHA_FOE_IB1_BIND_UDP, entry.ib1) == udp);
+        assert(!(entry.ib1 & AIROHA_FOE_IB1_BIND_TTL));
+        assert(match_key(&hw, &entry));
+        struct airoha_foe_mac_info_common *l2 = v6 ? &entry.ipv6.l2 : &entry.ipv4.l2.common;
+        u32 ib2 = v6 ? entry.ipv6.ib2 : entry.ipv4.ib2;
+        u32 data = v6 ? entry.ipv6.data : entry.ipv4.data;
+        assert(l2->dest_mac_hi == 0x02112233 && l2->dest_mac_lo == 0x4455);
+        assert(l2->vlan1 == 100 && !l2->vlan2);
+        if (v6) {
+            assert(l2->src_mac_hi == FIELD_PREP(AIROHA_FOE_MAC_SMAC_ID, 0xf));
+        } else {
+            assert(l2->src_mac_hi == 0x02667788 && entry.ipv4.l2.src_mac_lo == 0x99aa);
+            assert(!memcmp(&entry.ipv4.new_tuple, &hw.ipv4.orig_tuple,
+                           sizeof(hw.ipv4.orig_tuple)));
+        }
+        const u16 ports[] = {9, 1, 3}, channels[] = {0, 2, 9}, nbq[] = {0, 2, 3};
+        const u16 types[] = {v6 ? ETH_P_IPV6 : ETH_P_IP, BIT(2), (211 << 6) | 9};
+        assert(FIELD_GET(AIROHA_FOE_IB2_PSE_PORT, ib2) == ports[i]);
+        assert(FIELD_GET(AIROHA_FOE_IB2_NBQ, ib2) == nbq[i]);
+        assert(FIELD_GET(AIROHA_FOE_CHANNEL, data) == channels[i]);
+        assert(l2->etype == types[i]);
+        assert(!build_l2(&hw, &entry, &mac, &wire, 0, NULL, &tuple, 8));
+    }
+    printf("PASS IPv%d %s bridge key, TTL, MAC, VLAN, GDM4/GDM1/WED\n",
+           v6 ? 6 : 4, udp ? "UDP" : "TCP");
+}
+
 static void check_l2b(void)
 {
     const struct airoha_foe_entry learned = {
@@ -316,7 +440,14 @@ int main(void)
 {
     check_switch();
     check_ingress();
+    assert(unbind_reason(PPE_UNBIND) && unbind_reason(PPE_UNBIND_RATE));
+    assert(!unbind_reason(0));
     check_l2b();
+    for (int family = 0; family < 2; family++) {
+        check_l2_tcp(family);
+        check_l2_ip(family, false);
+        check_l2_ip(family, true);
+    }
     u8 frame[] = {2,1,2,3,4,5, 2,6,7,8,9,10, 0x81,0, 0xa0,100,
                   0x88,0x64, 0x11,0, 0x12,0x34, 0,2, 0,0x21};
     struct sk_buff skb = {frame, sizeof(frame), 0};
