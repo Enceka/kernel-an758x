@@ -56,6 +56,8 @@ enum {
 
 /* Cell based interface */
 struct nvmem_cell *nvmem_cell_get(struct device *dev, const char *id);
+struct nvmem_cell *nvmem_cell_get_with_arg(struct device *dev, const char *id,
+					    u32 *arg);
 struct nvmem_cell *devm_nvmem_cell_get(struct device *dev, const char *id);
 void nvmem_cell_put(struct nvmem_cell *cell);
 void devm_nvmem_cell_put(struct device *dev, struct nvmem_cell *cell);
@@ -96,6 +98,12 @@ struct nvmem_device *nvmem_device_find(void *data,
 
 static inline struct nvmem_cell *nvmem_cell_get(struct device *dev,
 						const char *id)
+{
+	return ERR_PTR(-EOPNOTSUPP);
+}
+
+static inline struct nvmem_cell *
+nvmem_cell_get_with_arg(struct device *dev, const char *id, u32 *arg)
 {
 	return ERR_PTR(-EOPNOTSUPP);
 }

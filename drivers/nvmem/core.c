@@ -760,6 +760,61 @@ nvmem_find_cell_by_node(struct nvmem_device *nvmem, struct device_node *np)
 	return cell;
 }
 
+/* A cell can be shared. Keep its optional argument local to the consumer. */
+static struct nvmem_cell *of_nvmem_cell_get_arg(struct device_node *np,
+						const char *id, u32 *arg)
+{
+	struct of_phandle_iterator it;
+	struct nvmem_device *nvmem;
+	struct nvmem_cell *cell;
+	struct device_node *parent;
+	int index = 0, ret;
+
+	if (id) {
+		index = of_property_match_string(np, "nvmem-cell-names", id);
+		if (index < 0)
+			return ERR_PTR(-ENOENT);
+	}
+
+	/* Legacy providers omit #nvmem-cell-cells and take zero arguments. */
+	ret = of_phandle_iterator_init(&it, np, "nvmem-cells",
+				       "#nvmem-cell-cells", 0);
+	if (ret)
+		return ERR_PTR(ret);
+	do {
+		ret = of_phandle_iterator_next(&it);
+		if (ret)
+			return ERR_PTR(ret);
+	} while (index--);
+	if (!it.node)
+		return ERR_PTR(-ENOENT);
+
+	cell = ERR_PTR(-EINVAL);
+	if (it.cur_count > 1)
+		goto put_node;
+	if (arg && it.cur_count)
+		of_phandle_iterator_args(&it, arg, 1);
+
+	parent = of_get_parent(it.node);
+	if (!parent)
+		goto put_node;
+	nvmem = __nvmem_device_get(parent, device_match_of_node);
+	of_node_put(parent);
+	if (IS_ERR(nvmem)) {
+		cell = ERR_CAST(nvmem);
+		goto put_node;
+	}
+
+	cell = nvmem_find_cell_by_node(nvmem, it.node);
+	if (!cell) {
+		__nvmem_device_put(nvmem);
+		cell = ERR_PTR(-ENOENT);
+	}
+put_node:
+	of_node_put(it.node);
+	return cell;
+}
+
 /**
  * of_nvmem_cell_get() - Get a nvmem cell from given device node and cell id
  *
@@ -774,38 +829,41 @@ nvmem_find_cell_by_node(struct nvmem_device *nvmem, struct device_node *np)
  */
 struct nvmem_cell *of_nvmem_cell_get(struct device_node *np, const char *id)
 {
-	struct device_node *cell_np, *nvmem_np;
-	struct nvmem_device *nvmem;
-	struct nvmem_cell *cell;
-	int index = 0;
-
-	/* if cell name exists, find index to the name */
-	if (id)
-		index = of_property_match_string(np, "nvmem-cell-names", id);
-
-	cell_np = of_parse_phandle(np, "nvmem-cells", index);
-	if (!cell_np)
-		return ERR_PTR(-ENOENT);
-
-	nvmem_np = of_get_next_parent(cell_np);
-	if (!nvmem_np)
-		return ERR_PTR(-EINVAL);
-
-	nvmem = __nvmem_device_get(nvmem_np, device_match_of_node);
-	of_node_put(nvmem_np);
-	if (IS_ERR(nvmem))
-		return ERR_CAST(nvmem);
-
-	cell = nvmem_find_cell_by_node(nvmem, cell_np);
-	if (!cell) {
-		__nvmem_device_put(nvmem);
-		return ERR_PTR(-ENOENT);
-	}
-
-	return cell;
+	return of_nvmem_cell_get_arg(np, id, NULL);
 }
 EXPORT_SYMBOL_GPL(of_nvmem_cell_get);
 #endif
+
+/**
+ * nvmem_cell_get_with_arg() - get a cell and its consumer-specific argument
+ * @dev: consumer device
+ * @id: cell name
+ * @arg: optional output, zero for a plain phandle or lookup table entry
+ *
+ * Return: a cell to release with nvmem_cell_put(), or an error pointer.
+ */
+struct nvmem_cell *nvmem_cell_get_with_arg(struct device *dev, const char *id,
+					    u32 *arg)
+{
+	if (arg)
+		*arg = 0;
+#if IS_ENABLED(CONFIG_OF)
+	if (dev->of_node) {
+		struct nvmem_cell *cell;
+
+		cell = of_nvmem_cell_get_arg(dev->of_node, id, arg);
+		if (!IS_ERR(cell) || PTR_ERR(cell) == -EPROBE_DEFER)
+			return cell;
+		if (arg)
+			*arg = 0;
+	}
+#endif
+	if (!id)
+		return ERR_PTR(-EINVAL);
+
+	return nvmem_cell_get_from_lookup(dev, id);
+}
+EXPORT_SYMBOL_GPL(nvmem_cell_get_with_arg);
 
 /**
  * nvmem_cell_get() - Get nvmem cell of device form a given cell name
@@ -821,19 +879,7 @@ EXPORT_SYMBOL_GPL(of_nvmem_cell_get);
  */
 struct nvmem_cell *nvmem_cell_get(struct device *dev, const char *id)
 {
-	struct nvmem_cell *cell;
-
-	if (dev->of_node) { /* try dt first */
-		cell = of_nvmem_cell_get(dev->of_node, id);
-		if (!IS_ERR(cell) || PTR_ERR(cell) == -EPROBE_DEFER)
-			return cell;
-	}
-
-	/* NULL cell id only allowed for device tree; invalid otherwise */
-	if (!id)
-		return ERR_PTR(-EINVAL);
-
-	return nvmem_cell_get_from_lookup(dev, id);
+	return nvmem_cell_get_with_arg(dev, id, NULL);
 }
 EXPORT_SYMBOL_GPL(nvmem_cell_get);
 

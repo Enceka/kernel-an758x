@@ -1,0 +1,43 @@
+AN7581 factory UBI Ethernet addresses (5.6 backport)
+===================================================
+
+Define cells directly under the factory volume, with offsets relative to
+the start of its data. Use a six-byte network-order address or twelve
+ASCII hex digits without separators or terminator. The consumer name is
+"mac-address". Set #nvmem-cell-cells to 1 on a shared base and supply
+one unsigned increment on EVERY reference, including zero for the base.
+The increment applies to the 48-bit address in network order. A plain
+cell omits #nvmem-cell-cells and takes no argument.
+
+Example factory children (one address and size cell each):
+
+	base_mac: mac-address@141024 {
+		compatible = "mac-base";
+		reg = <0x141024 12>;
+		#nvmem-cell-cells = <1>;
+	};
+
+	port_mac: mac-address@10 {
+		reg = <0x10 6>;
+	};
+
+Example consumers:
+
+	&gdm4 {
+		nvmem-cells = <&base_mac 0>;
+		nvmem-cell-names = "mac-address";
+	};
+
+	&gsw_port2 {
+		nvmem-cells = <&base_mac 1>;
+		nvmem-cell-names = "mac-address";
+	};
+
+	&gdm2 {
+		nvmem-cells = <&port_mac>;
+		nvmem-cell-names = "mac-address";
+	};
+
+nvmem_get_mac_address() performs decoding and addition. Consumers of
+nvmem_cell_read() see the original factory bytes. The argument belongs
+to the consumer and is never stored on the shared cell.

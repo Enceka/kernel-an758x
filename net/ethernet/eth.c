@@ -563,27 +563,37 @@ EXPORT_SYMBOL(eth_platform_get_mac_address);
 int nvmem_get_mac_address(struct device *dev, void *addrbuf)
 {
 	struct nvmem_cell *cell;
-	const void *mac;
+	u8 mac[ETH_ALEN] __aligned(2);
+	void *data;
 	size_t len;
+	u32 offset;
+	int ret = -EINVAL;
 
-	cell = nvmem_cell_get(dev, "mac-address");
+	cell = nvmem_cell_get_with_arg(dev, "mac-address", &offset);
 	if (IS_ERR(cell))
 		return PTR_ERR(cell);
 
-	mac = nvmem_cell_read(cell, &len);
+	data = nvmem_cell_read(cell, &len);
 	nvmem_cell_put(cell);
+	if (IS_ERR(data))
+		return PTR_ERR(data);
 
-	if (IS_ERR(mac))
-		return PTR_ERR(mac);
+	if (len == ETH_ALEN)
+		memcpy(mac, data, ETH_ALEN);
+	else if (len != 2 * ETH_ALEN || hex2bin(mac, data, ETH_ALEN))
+		goto out;
 
-	if (len != ETH_ALEN || !is_valid_ether_addr(mac)) {
-		kfree(mac);
-		return -EINVAL;
+	if (!is_valid_ether_addr(mac))
+		goto out;
+	if (offset) {
+		u64_to_ether_addr(ether_addr_to_u64(mac) + offset, mac);
+		if (!is_valid_ether_addr(mac))
+			goto out;
 	}
-
-	ether_addr_copy(addrbuf, mac);
-	kfree(mac);
-
-	return 0;
+	memcpy(addrbuf, mac, ETH_ALEN);
+	ret = 0;
+out:
+	kfree(data);
+	return ret;
 }
 EXPORT_SYMBOL(nvmem_get_mac_address);
