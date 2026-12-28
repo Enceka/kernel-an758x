@@ -5295,7 +5295,11 @@ static int _nl80211_new_interface(struct sk_buff *skb, struct genl_info *info)
 			return -EADDRNOTAVAIL;
 	}
 
-	if (info->attrs[NL80211_ATTR_4ADDR]) {
+	/* RouterOS puts a WDS mask on the AP. mac80211 handles four-address
+	 * peers on individual AP_VLAN interfaces.
+	 */
+	if (info->attrs[NL80211_ATTR_4ADDR] &&
+	    !(IS_ENABLED(CONFIG_ROUTEROS_74_COMPAT) && type == NL80211_IFTYPE_AP)) {
 		params.use_4addr = !!nla_get_u8(info->attrs[NL80211_ATTR_4ADDR]);
 		err = nl80211_valid_4addr(rdev, NULL, params.use_4addr, type);
 		if (err)
