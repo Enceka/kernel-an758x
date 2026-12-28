@@ -2395,7 +2395,8 @@ static int airoha_dev_open(struct net_device *netdev)
 	}
 	netif_tx_start_all_queues(netdev);
 
-	if (netdev_uses_dsa(netdev))
+	/* AN7581 also needs source-port tagging for the GDM4 Ethernet PCS. */
+	if (netdev_uses_dsa(netdev) || dev->pcs)
 		airoha_fe_set(qdma->eth, REG_GDM_INGRESS_CFG(port->id),
 			      GDM_STAG_EN_MASK);
 	else
