@@ -210,7 +210,11 @@ static int xhci_mtk_clks_get(struct xhci_hcd_mtk *mtk)
 {
 	struct device *dev = mtk->dev;
 
-	mtk->sys_clk = devm_clk_get(dev, "sys_ck");
+	/* AN7581 supplies an ungated system clock to the USB block. */
+	if (of_device_is_compatible(dev->of_node, "airoha,an7581-xhci"))
+		mtk->sys_clk = devm_clk_get_optional(dev, "sys_ck");
+	else
+		mtk->sys_clk = devm_clk_get(dev, "sys_ck");
 	if (IS_ERR(mtk->sys_clk)) {
 		dev_err(dev, "fail to get sys_ck\n");
 		return PTR_ERR(mtk->sys_clk);

@@ -61,12 +61,13 @@ config USB_XHCI_HISTB
 	  found in HiSilicon STB SoCs.
 
 config USB_XHCI_MTK
-	tristate "xHCI support for MediaTek SoCs"
+	tristate "xHCI support for MediaTek and Airoha SoCs"
 	select MFD_SYSCON
-	depends on (MIPS && SOC_MT7621) || ARCH_MEDIATEK || MIPS_MIKROTIK  || COMPILE_TEST
+	depends on (MIPS && SOC_MT7621) || ARCH_MEDIATEK || ARCH_AIROHA || \
+		   MIPS_MIKROTIK || COMPILE_TEST
 	---help---
 	  Say 'Y' to enable the support for the xHCI host controller
-	  found in MediaTek SoCs.
+	  found in MediaTek SoCs and the Airoha AN7581.
 	  If unsure, say N.
 
 config USB_XHCI_MVEBU
