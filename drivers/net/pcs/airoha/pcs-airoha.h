@@ -1661,12 +1661,35 @@ struct airoha_pcs_priv {
 	struct reset_control *phy_rst;
 	int speed;
 	bool manual_rx_calib;
+	phy_interface_t interface;
+	u8 pon_mode;
+	bool pon_impedance_valid;
+	u8 pon_tx_term_sel;
+	u8 pon_rx_term_sel;
+
+	/* pcs-an7581.c updates the PON PMA stage and calibration state. */
+	u32 pon_stage;
+	s32 pon_last_error;
+	u32 pon_calibration_runs;
+	u32 pon_eo_fom;
+	u8 pon_eo_gain;
+	u8 pon_eo_peaking;
 };
 
 struct airoha_pcs_match_data {
 	enum xfi_port_type port_type;
 };
 
+int an7581_pcs_pon_first_plug(struct airoha_pcs_priv *priv, int index,
+			      phy_interface_t interface);
+int an7581_pcs_pon_plug_in(struct airoha_pcs_priv *priv, int index,
+			   phy_interface_t interface);
+int an7581_pcs_pon_plug_out(struct airoha_pcs_priv *priv, int index);
+int an7581_pcs_pon_start_rx(struct airoha_pcs_priv *priv, int index,
+			    phy_interface_t interface);
+int an7581_pcs_pon_retrain_rx(struct airoha_pcs_priv *priv, int index,
+			      phy_interface_t interface);
+int an7581_pcs_pon_stop_rx(struct airoha_pcs_priv *priv, int index);
 int an7581_pcs_alloc_regmap_fields(struct airoha_pcs_priv *priv);
 int an7581_pcs_bringup(struct airoha_pcs_priv *priv, int index,
 		       phy_interface_t interface);

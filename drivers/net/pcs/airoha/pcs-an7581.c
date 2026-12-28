@@ -6,6 +6,7 @@
 #include <linux/delay.h>
 #include <linux/phy/phy.h>
 #include <linux/phylink.h>
+#include <linux/pcs-airoha.h>
 #include <linux/regmap.h>
 
 #include "pcs-airoha.h"
@@ -1498,6 +1499,1476 @@ static void an7581_pcs_cdr_reset(struct airoha_pcs_priv *priv, int index,
 			  AIROHA_PCS_PMA_FORCE_SEL_DA_CDR_LPF_LCK2DATA);
 }
 
+/* FIRST_PLUG_IN PON PMA calibration and RX-ready sequence. */
+static void an7581_pcs_pll_bringup(struct airoha_pcs_priv *priv,
+				    int index, phy_interface_t interface);
+
+/* XG-PON 9.95328G PLL/PMA register template. */
+/* Entries use read-modify-write to preserve adjacent register fields. */
+struct an7581_pon_reg_field {
+	bool ana;
+	u16 reg;
+	u8 msb;
+	u8 lsb;
+	u32 val;
+};
+
+#define AN7581_PON_ANA(_reg, _msb, _lsb, _val) \
+	{ true, (_reg), (_msb), (_lsb), (_val) }
+#define AN7581_PON_PMA(_reg, _msb, _lsb, _val) \
+	{ false, (_reg), (_msb), (_lsb), (_val) }
+
+static int
+an7581_pcs_pon_apply_fields(struct airoha_pcs_priv *priv, int index,
+			    const struct an7581_pon_reg_field *fields,
+			    size_t count)
+{
+	size_t i;
+
+	for (i = 0; i < count; i++) {
+		const struct an7581_pon_reg_field *field = &fields[i];
+		struct regmap *map = field->ana ? priv->pcs_ana :
+						     priv->pcs_pma[index];
+		u32 mask = GENMASK(field->msb, field->lsb);
+		int ret;
+
+		ret = regmap_update_bits(map, field->reg, mask,
+					 (field->val << field->lsb) & mask);
+		if (ret)
+			return ret;
+	}
+
+	return 0;
+}
+
+/* Common pon_CfgPhyType() sequence before XPON_TXPLL() and XPON_TX(). */
+static const struct an7581_pon_reg_field an7581_xgpon_cfg_pre[] = {
+	AN7581_PON_PMA(0x828, 24, 24, 1),
+	AN7581_PON_PMA(0x828, 16, 16, 0),
+	AN7581_PON_PMA(0x79c, 16, 16, 1),
+	AN7581_PON_PMA(0x800, 31, 0, 0x25800000),
+	AN7581_PON_PMA(0x854, 24, 24, 1),
+	AN7581_PON_PMA(0x854, 16, 16, 0),
+	AN7581_PON_PMA(0x034, 1, 0, 1),
+	AN7581_PON_PMA(0x02c, 11, 8, 5),
+	AN7581_PON_ANA(0x0c8, 17, 16, 0),
+	AN7581_PON_ANA(0x0d8, 24, 24, 1),
+	AN7581_PON_PMA(0x004, 31, 24, 1),
+	AN7581_PON_PMA(0x004, 23, 16, 0x10),
+	AN7581_PON_PMA(0x004, 15, 8, 0x0a),
+	AN7581_PON_PMA(0x004, 0, 0, 1),
+	AN7581_PON_PMA(0x444, 31, 16, 0x113),
+	AN7581_PON_PMA(0x444, 15, 0, 0x0fa),
+	AN7581_PON_PMA(0x448, 31, 16, 0x09b),
+	AN7581_PON_PMA(0x448, 15, 0, 0x210),
+	AN7581_PON_PMA(0x440, 31, 16, 4),
+	AN7581_PON_PMA(0x440, 15, 0, 0x26),
+	AN7581_PON_PMA(0x468, 23, 16, 2),
+	AN7581_PON_PMA(0x028, 10, 8, 3),
+	AN7581_PON_PMA(0x024, 24, 24, 0),
+};
+
+/* XPON_TXPLL(9) uses 9.95328G PCW and GPON/EPON TDC shadow values. */
+static const struct an7581_pon_reg_field an7581_xgpon_txpll[] = {
+	AN7581_PON_PMA(0x794, 24, 24, 1),
+	AN7581_PON_PMA(0x034, 8, 8, 1),
+	AN7581_PON_PMA(0x798, 30, 0, 0x07f66e86),
+	AN7581_PON_PMA(0x048, 30, 0, 0x0fecdd0c),
+	AN7581_PON_PMA(0x04c, 30, 0, 0x0fecdd0c),
+};
+
+/* XPON_TX(WAN_SEL=9) sets TX clock and FIR; MAC/BEN controls bursts. */
+static const struct an7581_pon_reg_field an7581_xgpon_tx[] = {
+	AN7581_PON_ANA(0x0c4, 24, 24, 1),
+	AN7581_PON_ANA(0x0c4, 0, 0, 1),
+	AN7581_PON_ANA(0x000, 0, 0, 1),
+	AN7581_PON_ANA(0x000, 18, 16, 4),
+	AN7581_PON_ANA(0x000, 13, 8, 1),
+	AN7581_PON_PMA(0x874, 24, 24, 1),
+	AN7581_PON_PMA(0x874, 16, 16, 1),
+	AN7581_PON_PMA(0x77c, 24, 24, 1),
+	AN7581_PON_PMA(0x77c, 19, 16, 3),
+	AN7581_PON_PMA(0x784, 8, 8, 1),
+	AN7581_PON_PMA(0x784, 1, 0, 0),
+	AN7581_PON_PMA(0x580, 1, 0, 0),
+	AN7581_PON_PMA(0x468, 6, 0, 8),
+};
+
+/* RX sequencer counters and eye defaults used by pon_CfgPhyType(). */
+static const struct an7581_pon_reg_field an7581_xgpon_cfg_mid[] = {
+	AN7581_PON_PMA(0x08c, 23, 8, 1),
+	AN7581_PON_PMA(0x104, 15, 0, 2),
+	AN7581_PON_PMA(0x08c, 2, 0, 1),
+	AN7581_PON_PMA(0x090, 15, 0, 2),
+	AN7581_PON_PMA(0x090, 31, 16, 0x3e8),
+	AN7581_PON_PMA(0x09c, 15, 0, 2),
+	AN7581_PON_PMA(0x09c, 31, 16, 0x3e8),
+	AN7581_PON_PMA(0x094, 15, 0, 2),
+	AN7581_PON_PMA(0x094, 31, 16, 0x3e8),
+	AN7581_PON_PMA(0x098, 15, 0, 2),
+	AN7581_PON_PMA(0x098, 31, 16, 0x3e8),
+	AN7581_PON_PMA(0x120, 12, 8, 1),
+	AN7581_PON_PMA(0x120, 1, 0, 3),
+	AN7581_PON_PMA(0x068, 26, 16, 0x240),
+	AN7581_PON_PMA(0x068, 10, 0, 0x1c0),
+	AN7581_PON_PMA(0x088, 8, 8, 0),
+	AN7581_PON_PMA(0x088, 0, 0, 1),
+};
+
+/* XPON_RX(9) selects the XG-PON RX rate, OSR, PHYCK, and reserve fields. */
+static const struct an7581_pon_reg_field an7581_xgpon_rx[] = {
+	AN7581_PON_ANA(0x0d4, 15, 0, 0x1030),
+	AN7581_PON_ANA(0x0d4, 31, 16, 0xcccb),
+	AN7581_PON_ANA(0x144, 24, 24, 1),
+	AN7581_PON_ANA(0x148, 0, 0, 1),
+	AN7581_PON_ANA(0x148, 8, 8, 1),
+	AN7581_PON_ANA(0x148, 16, 16, 1),
+	AN7581_PON_ANA(0x148, 24, 24, 1),
+	AN7581_PON_ANA(0x13c, 19, 8, 0x200),
+	AN7581_PON_ANA(0x120, 17, 8, 0x3ff),
+	AN7581_PON_ANA(0x0dc, 8, 0, 0),
+	AN7581_PON_ANA(0x0dc, 0, 0, 0),
+	AN7581_PON_PMA(0x80c, 24, 24, 1),
+	AN7581_PON_PMA(0x80c, 16, 16, 0),
+	AN7581_PON_PMA(0x814, 24, 24, 1),
+	AN7581_PON_PMA(0x814, 16, 16, 1),
+	AN7581_PON_ANA(0x10c, 28, 24, 0),
+	AN7581_PON_ANA(0x0d8, 9, 8, 1),
+	AN7581_PON_ANA(0x10c, 2, 2, 1),
+	AN7581_PON_PMA(0x360, 31, 0, 0x100),
+	AN7581_PON_ANA(0x0cc, 24, 24, 0),
+	AN7581_PON_ANA(0x0cc, 16, 16, 0),
+	AN7581_PON_ANA(0x0d8, 7, 0, 0),
+	AN7581_PON_ANA(0x0d8, 16, 16, 0),
+	AN7581_PON_ANA(0x0e8, 1, 0, 0),
+	AN7581_PON_ANA(0x0cc, 8, 8, 0),
+	AN7581_PON_ANA(0x0cc, 0, 0, 1),
+	AN7581_PON_PMA(0x76c, 24, 24, 1),
+	AN7581_PON_PMA(0x76c, 17, 16, 0),
+	AN7581_PON_PMA(0x374, 1, 0, 2),
+};
+
+/* XPON_ANA(1) preserves PLL K-band and reset latch ordering. */
+static const struct an7581_pon_reg_field an7581_xgpon_ana[] = {
+	AN7581_PON_ANA(0x048, 15, 8, 0x20),
+	AN7581_PON_ANA(0x048, 7, 0, 0xff),
+	AN7581_PON_ANA(0x01c, 2, 0, 4),
+	AN7581_PON_ANA(0x01c, 8, 8, 1),
+	AN7581_PON_ANA(0x01c, 16, 16, 0),
+	AN7581_PON_ANA(0x01c, 25, 24, 0),
+	AN7581_PON_ANA(0x020, 0, 0, 0),
+	AN7581_PON_ANA(0x020, 9, 8, 0),
+	AN7581_PON_ANA(0x020, 17, 16, 3),
+	AN7581_PON_ANA(0x020, 24, 24, 0),
+	AN7581_PON_ANA(0x024, 0, 0, 0),
+	AN7581_PON_ANA(0x038, 15, 0, 0),
+	AN7581_PON_ANA(0x038, 31, 16, 0),
+	AN7581_PON_ANA(0x034, 0, 0, 0),
+	AN7581_PON_ANA(0x034, 23, 8, 0),
+	AN7581_PON_ANA(0x030, 17, 17, 0),
+	AN7581_PON_ANA(0x030, 10, 8, 0),
+	AN7581_PON_ANA(0x030, 16, 16, 0),
+	AN7581_PON_ANA(0x004, 21, 16, 0x18),
+	AN7581_PON_ANA(0x004, 29, 24, 0),
+	AN7581_PON_ANA(0x004, 8, 8, 0),
+	AN7581_PON_ANA(0x008, 28, 24, 0),
+	AN7581_PON_ANA(0x008, 20, 16, 0x10),
+	AN7581_PON_ANA(0x008, 12, 8, 0x1f),
+	AN7581_PON_ANA(0x008, 4, 0, 0x0a),
+	AN7581_PON_ANA(0x00c, 4, 0, 0),
+	AN7581_PON_ANA(0x02c, 9, 8, 1),
+	AN7581_PON_ANA(0x02c, 26, 24, 4),
+	AN7581_PON_ANA(0x02c, 16, 16, 1),
+	AN7581_PON_ANA(0x030, 5, 3, 3),
+	AN7581_PON_ANA(0x030, 10, 8, 0),
+	AN7581_PON_ANA(0x030, 2, 0, 5),
+	AN7581_PON_ANA(0x014, 1, 0, 0),
+	AN7581_PON_ANA(0x014, 24, 24, 0),
+	AN7581_PON_ANA(0x02c, 1, 0, 0),
+	AN7581_PON_ANA(0x010, 1, 0, 0),
+	AN7581_PON_ANA(0x010, 9, 8, 3),
+	AN7581_PON_ANA(0x010, 17, 16, 0),
+	AN7581_PON_ANA(0x00c, 26, 24, 2),
+	AN7581_PON_ANA(0x00c, 23, 16, 0xe4),
+	AN7581_PON_ANA(0x00c, 8, 8, 0),
+	AN7581_PON_ANA(0x04c, 8, 8, 0),
+	AN7581_PON_PMA(0x884, 8, 8, 1),
+	AN7581_PON_PMA(0x884, 0, 0, 0),
+	AN7581_PON_ANA(0x048, 20, 16, 0x10),
+	AN7581_PON_ANA(0x024, 18, 16, 1),
+	AN7581_PON_ANA(0x024, 28, 24, 5),
+	AN7581_PON_ANA(0x024, 8, 8, 1),
+	AN7581_PON_ANA(0x028, 26, 24, 0),
+	AN7581_PON_ANA(0x028, 16, 16, 1),
+	AN7581_PON_ANA(0x028, 10, 8, 0),
+	AN7581_PON_ANA(0x028, 0, 0, 1),
+	AN7581_PON_ANA(0x0a0, 24, 24, 1),
+	AN7581_PON_ANA(0x0a4, 16, 16, 0),
+	AN7581_PON_ANA(0x0a4, 24, 24, 1),
+	AN7581_PON_ANA(0x0a8, 0, 0, 0),
+	AN7581_PON_ANA(0x084, 25, 24, 1),
+	AN7581_PON_ANA(0x084, 17, 16, 1),
+	AN7581_PON_ANA(0x088, 25, 24, 0),
+	AN7581_PON_ANA(0x088, 16, 16, 0),
+	AN7581_PON_ANA(0x088, 10, 8, 0),
+	AN7581_PON_ANA(0x088, 0, 0, 1),
+	AN7581_PON_ANA(0x064, 24, 24, 1),
+	AN7581_PON_ANA(0x064, 18, 16, 4),
+	AN7581_PON_ANA(0x064, 0, 0, 1),
+	AN7581_PON_ANA(0x064, 9, 8, 0),
+	AN7581_PON_ANA(0x068, 25, 24, 0),
+	AN7581_PON_ANA(0x068, 16, 16, 1),
+	AN7581_PON_ANA(0x068, 9, 8, 0),
+	AN7581_PON_ANA(0x068, 0, 0, 1),
+	AN7581_PON_ANA(0x06c, 16, 16, 1),
+	AN7581_PON_ANA(0x06c, 8, 8, 0),
+	AN7581_PON_ANA(0x06c, 1, 0, 3),
+	AN7581_PON_ANA(0x080, 31, 16, 0),
+	AN7581_PON_ANA(0x080, 15, 0, 0),
+	AN7581_PON_ANA(0x07c, 16, 16, 0),
+	AN7581_PON_ANA(0x07c, 8, 8, 0),
+	AN7581_PON_ANA(0x07c, 0, 0, 0),
+	AN7581_PON_ANA(0x084, 15, 0, 0),
+	AN7581_PON_ANA(0x050, 28, 24, 0x1f),
+	AN7581_PON_ANA(0x050, 20, 16, 5),
+	AN7581_PON_ANA(0x050, 13, 8, 8),
+	AN7581_PON_ANA(0x050, 5, 0, 0x1f),
+	AN7581_PON_ANA(0x054, 20, 16, 0x0c),
+	AN7581_PON_ANA(0x054, 12, 8, 0x0b),
+	AN7581_PON_ANA(0x054, 4, 0, 2),
+	AN7581_PON_ANA(0x04c, 25, 25, 1),
+	AN7581_PON_ANA(0x074, 25, 24, 3),
+	AN7581_PON_ANA(0x078, 0, 0, 1),
+	AN7581_PON_ANA(0x078, 10, 8, 7),
+	AN7581_PON_ANA(0x078, 26, 24, 4),
+	AN7581_PON_ANA(0x078, 29, 27, 0),
+	AN7581_PON_ANA(0x078, 18, 16, 4),
+	AN7581_PON_ANA(0x058, 25, 24, 3),
+	AN7581_PON_ANA(0x058, 17, 16, 0),
+	AN7581_PON_ANA(0x05c, 1, 0, 1),
+	AN7581_PON_ANA(0x058, 10, 8, 4),
+	AN7581_PON_ANA(0x058, 7, 0, 0xe4),
+	AN7581_PON_ANA(0x054, 24, 24, 0),
+	AN7581_PON_ANA(0x094, 24, 24, 0),
+	AN7581_PON_PMA(0x858, 8, 8, 1),
+	AN7581_PON_PMA(0x858, 0, 0, 0),
+	AN7581_PON_ANA(0x05c, 17, 16, 0),
+	AN7581_PON_ANA(0x05c, 8, 8, 1),
+	AN7581_PON_ANA(0x074, 17, 16, 0),
+	AN7581_PON_ANA(0x094, 4, 0, 0x0f),
+	AN7581_PON_ANA(0x070, 2, 0, 3),
+	AN7581_PON_ANA(0x070, 12, 8, 0x0b),
+	AN7581_PON_ANA(0x074, 10, 8, 0),
+	AN7581_PON_ANA(0x074, 0, 0, 1),
+	AN7581_PON_ANA(0x06c, 24, 24, 1),
+	AN7581_PON_ANA(0x0b4, 1, 0, 2),
+	AN7581_PON_ANA(0x0c0, 0, 0, 0),
+	AN7581_PON_ANA(0x0c0, 18, 16, 2),
+	AN7581_PON_ANA(0x0c0, 26, 24, 2),
+	AN7581_PON_PMA(0x778, 24, 24, 1),
+	AN7581_PON_PMA(0x778, 8, 8, 1),
+	AN7581_PON_PMA(0x780, 8, 8, 1),
+	AN7581_PON_PMA(0x780, 24, 24, 1),
+	AN7581_PON_PMA(0x778, 20, 16, 0),
+	AN7581_PON_PMA(0x778, 5, 0, 0),
+	AN7581_PON_PMA(0x780, 4, 0, 0),
+	AN7581_PON_PMA(0x780, 18, 16, 0),
+	AN7581_PON_ANA(0x118, 24, 24, 1),
+	AN7581_PON_ANA(0x118, 16, 16, 1),
+	AN7581_PON_ANA(0x118, 8, 8, 1),
+	AN7581_PON_ANA(0x11c, 10, 8, 4),
+	AN7581_PON_ANA(0x118, 0, 0, 0),
+	AN7581_PON_ANA(0x11c, 0, 0, 1),
+	AN7581_PON_ANA(0x0e8, 26, 8, 0x20000),
+	AN7581_PON_ANA(0x100, 16, 16, 0),
+	AN7581_PON_ANA(0x0d8, 24, 24, 1),
+};
+
+/* Calibration defaults applied after XPON_RX() and XPON_ANA(). */
+static const struct an7581_pon_reg_field an7581_xgpon_cfg_post[] = {
+	AN7581_PON_PMA(0x074, 16, 16, 1),
+	AN7581_PON_PMA(0x078, 15, 8, 4),
+	AN7581_PON_PMA(0x078, 7, 0, 4),
+	AN7581_PON_PMA(0x07c, 23, 16, 4),
+	AN7581_PON_PMA(0x07c, 10, 0, 4),
+	AN7581_PON_PMA(0x080, 31, 24, 0xff),
+	AN7581_PON_PMA(0x080, 9, 0, 0x0d0),
+	AN7581_PON_PMA(0x118, 7, 0, 1),
+	AN7581_PON_PMA(0x118, 18, 8, 0),
+	AN7581_PON_PMA(0x118, 31, 24, 0),
+	AN7581_PON_PMA(0x11c, 0, 0, 1),
+	AN7581_PON_PMA(0x160, 25, 24, 1),
+	AN7581_PON_PMA(0x160, 15, 8, 0x2e),
+	AN7581_PON_PMA(0x160, 0, 0, 1),
+	AN7581_PON_PMA(0x160, 17, 16, 1),
+	AN7581_PON_PMA(0x164, 0, 0, 0),
+	AN7581_PON_PMA(0x164, 11, 8, 0),
+	AN7581_PON_PMA(0x164, 17, 16, 0),
+	AN7581_PON_PMA(0x100, 15, 0, 5),
+	AN7581_PON_PMA(0x100, 31, 16, 0x0a),
+	AN7581_PON_PMA(0x144, 7, 0, 0),
+	AN7581_PON_PMA(0x144, 8, 8, 0),
+	AN7581_PON_PMA(0x06c, 6, 0, 0x40),
+	AN7581_PON_PMA(0x06c, 14, 8, 0x3f),
+	AN7581_PON_PMA(0x06c, 16, 16, 1),
+	AN7581_PON_PMA(0x070, 19, 0, 0x18),
+	AN7581_PON_PMA(0x48c, 15, 8, 2),
+	AN7581_PON_PMA(0x48c, 1, 1, 1),
+	AN7581_PON_PMA(0x48c, 0, 0, 0),
+	AN7581_PON_PMA(0x170, 18, 8, 0x0a5),
+	AN7581_PON_PMA(0x170, 2, 0, 3),
+	AN7581_PON_PMA(0x170, 25, 24, 0),
+	AN7581_PON_PMA(0x174, 26, 24, 4),
+	AN7581_PON_PMA(0x174, 18, 16, 1),
+	AN7581_PON_PMA(0x184, 10, 0, 0x1ff),
+	AN7581_PON_PMA(0x184, 26, 16, 0x400),
+	AN7581_PON_PMA(0x178, 10, 8, 4),
+	AN7581_PON_PMA(0x178, 2, 0, 3),
+	AN7581_PON_PMA(0x320, 24, 24, 0),
+	AN7581_PON_PMA(0x200, 0, 0, 1),
+	AN7581_PON_PMA(0x200, 8, 8, 0),
+	AN7581_PON_PMA(0x148, 0, 0, 1),
+	AN7581_PON_PMA(0x148, 11, 8, 0x0a),
+	AN7581_PON_PMA(0x148, 22, 16, 0x70),
+	AN7581_PON_PMA(0x148, 29, 23, 0x10),
+};
+
+/* FIRST_PLUG_IN XPON_RX_preset() sequence before PrCal. */
+static const struct an7581_pon_reg_field an7581_xgpon_rx_preset[] = {
+	AN7581_PON_ANA(0x114, 9, 8, 2),
+	AN7581_PON_ANA(0x114, 20, 16, 2),
+	AN7581_PON_ANA(0x110, 25, 24, 3),
+	AN7581_PON_ANA(0x10c, 19, 19, 0),
+	AN7581_PON_ANA(0x10c, 18, 16, 7),
+	AN7581_PON_PMA(0x114, 8, 8, 0),
+	AN7581_PON_PMA(0x10c, 8, 8, 0),
+	AN7581_PON_PMA(0x818, 0, 0, 0),
+	AN7581_PON_PMA(0x818, 8, 8, 0),
+	AN7581_PON_PMA(0x768, 24, 24, 1),
+	AN7581_PON_PMA(0x768, 19, 16, 4),
+	AN7581_PON_PMA(0x88c, 8, 8, 1),
+	AN7581_PON_PMA(0x88c, 1, 0, 1),
+	AN7581_PON_PMA(0x330, 8, 8, 1),
+	AN7581_PON_PMA(0x33c, 8, 8, 0),
+	AN7581_PON_PMA(0x330, 16, 16, 0),
+	AN7581_PON_PMA(0x33c, 16, 16, 0),
+	AN7581_PON_PMA(0x338, 0, 0, 0),
+	AN7581_PON_PMA(0x32c, 0, 0, 0),
+	AN7581_PON_PMA(0x10c, 16, 16, 1),
+	AN7581_PON_PMA(0x114, 16, 16, 1),
+};
+
+/* XPON_RX_on(9) power, reset, and CDR settings before XPON_PrCal_WK(). */
+static const struct an7581_pon_reg_field an7581_xgpon_rx_on[] = {
+	AN7581_PON_PMA(0x824, 24, 24, 1),
+	AN7581_PON_PMA(0x824, 16, 16, 1),
+	AN7581_PON_PMA(0x824, 8, 8, 1),
+	AN7581_PON_PMA(0x824, 0, 0, 1),
+	AN7581_PON_PMA(0x81c, 24, 24, 0),
+	AN7581_PON_PMA(0x81c, 16, 16, 0),
+	AN7581_PON_PMA(0x81c, 8, 8, 1),
+	AN7581_PON_PMA(0x81c, 0, 0, 1),
+	AN7581_PON_PMA(0x894, 8, 8, 1),
+	AN7581_PON_PMA(0x894, 0, 0, 1),
+	AN7581_PON_PMA(0x84c, 24, 24, 1),
+	AN7581_PON_PMA(0x84c, 16, 16, 1),
+	AN7581_PON_PMA(0x84c, 8, 8, 0),
+	AN7581_PON_PMA(0x84c, 0, 0, 0),
+	AN7581_PON_PMA(0x818, 24, 24, 1),
+	AN7581_PON_PMA(0x818, 16, 16, 1),
+	AN7581_PON_PMA(0x34c, 24, 24, 1),
+	AN7581_PON_PMA(0x34c, 16, 16, 1),
+	AN7581_PON_PMA(0x34c, 8, 8, 1),
+	AN7581_PON_PMA(0x34c, 0, 0, 1),
+	AN7581_PON_PMA(0x350, 0, 0, 1),
+	AN7581_PON_PMA(0x38c, 1, 0, 1),
+	AN7581_PON_ANA(0x0fc, 25, 24, 0),
+	AN7581_PON_ANA(0x0fc, 20, 16, 8),
+	AN7581_PON_ANA(0x0fc, 10, 8, 5),
+	AN7581_PON_ANA(0x0fc, 2, 0, 5),
+	AN7581_PON_PMA(0x108, 8, 8, 0),
+	AN7581_PON_PMA(0x108, 16, 16, 0),
+	AN7581_PON_PMA(0x108, 24, 24, 0),
+	AN7581_PON_PMA(0x10c, 0, 0, 0),
+	AN7581_PON_PMA(0x108, 0, 0, 0),
+	AN7581_PON_PMA(0x10c, 16, 16, 0),
+	AN7581_PON_PMA(0x808, 8, 8, 1),
+	AN7581_PON_PMA(0x808, 0, 0, 0),
+	AN7581_PON_ANA(0x100, 1, 0, 0),
+	AN7581_PON_ANA(0x108, 25, 24, 0),
+	AN7581_PON_PMA(0x460, 1, 1, 1),
+	AN7581_PON_PMA(0x460, 5, 5, 1),
+	AN7581_PON_PMA(0x818, 16, 16, 0),
+	AN7581_PON_PMA(0x818, 16, 16, 1),
+};
+
+enum an7581_pon_stage {
+	AN7581_PON_STAGE_IDLE,
+	AN7581_PON_STAGE_STATIC,
+	AN7581_PON_STAGE_PRCAL,
+	AN7581_PON_STAGE_OSCAL,
+	AN7581_PON_STAGE_PICAL,
+	AN7581_PON_STAGE_PDOS,
+	AN7581_PON_STAGE_FEOS,
+	AN7581_PON_STAGE_SDCAL,
+	AN7581_PON_STAGE_EO_SCAN,
+	AN7581_PON_STAGE_TDC,
+	AN7581_PON_STAGE_RX_READY,
+	AN7581_PON_STAGE_PLUG_OUT,
+	AN7581_PON_STAGE_FAILED,
+};
+
+static void an7581_pcs_pon_set_stage(struct airoha_pcs_priv *priv,
+				      enum an7581_pon_stage stage)
+{
+	WRITE_ONCE(priv->pon_stage, stage);
+}
+
+#define AN7581_PON_RX_IMPEDANCE_DEFAULT	0x2
+#define AN7581_PON_TX_IMPEDANCE_DEFAULT	0x1
+
+static void an7581_pcs_pon_apply_impedance_defaults(
+	struct airoha_pcs_priv *priv, int index)
+{
+	struct regmap *pma = priv->pcs_pma[index];
+
+	/* EN7581_EFUSE=0 defaults from xpon_pma_param_opt(). */
+	regmap_update_bits(priv->pcs_ana, AIROHA_PCS_ANA_PXP_RX_SIGDET_NOVTH,
+			   AIROHA_PCS_ANA_RX_FE_50OHMS_SEL,
+			   FIELD_PREP(AIROHA_PCS_ANA_RX_FE_50OHMS_SEL,
+				      AN7581_PON_RX_IMPEDANCE_DEFAULT));
+
+	regmap_update_bits(pma, AIROHA_PCS_PMA_TX_CALIB_0,
+			   AIROHA_PCS_PMA_TXCALIB_FORCE_TERMP_SEL |
+			   AIROHA_PCS_PMA_TXCALIB_FORCE_TERMP_SEL_EN,
+			   FIELD_PREP(AIROHA_PCS_PMA_TXCALIB_FORCE_TERMP_SEL,
+				      AN7581_PON_TX_IMPEDANCE_DEFAULT) |
+			   AIROHA_PCS_PMA_TXCALIB_FORCE_TERMP_SEL_EN);
+
+	regmap_update_bits(pma, AIROHA_PCS_PMA_TX_CALIB_1,
+			   AIROHA_PCS_PMA_TXCALIB_FORCE_TERMN_SEL |
+			   AIROHA_PCS_PMA_TXCALIB_FORCE_TERMN_SEL_EN,
+			   FIELD_PREP(AIROHA_PCS_PMA_TXCALIB_FORCE_TERMN_SEL,
+				      AN7581_PON_TX_IMPEDANCE_DEFAULT) |
+			   AIROHA_PCS_PMA_TXCALIB_FORCE_TERMN_SEL_EN);
+}
+
+static int an7581_pcs_pon_xgpon_static(struct airoha_pcs_priv *priv,
+				       int index)
+{
+	struct regmap *pma = priv->pcs_pma[index];
+	struct regmap *ana = priv->pcs_ana;
+	int ret;
+
+#define APPLY_XGPON_TABLE(_table) do { \
+	ret = an7581_pcs_pon_apply_fields(priv, index, (_table), \
+					  ARRAY_SIZE(_table)); \
+	if (ret) \
+		return ret; \
+} while (0)
+
+	/* Apply the table in pon_CfgPhyType(9) register order. */
+	APPLY_XGPON_TABLE(an7581_xgpon_cfg_pre);
+	APPLY_XGPON_TABLE(an7581_xgpon_txpll);
+	APPLY_XGPON_TABLE(an7581_xgpon_tx);
+	APPLY_XGPON_TABLE(an7581_xgpon_cfg_mid);
+	APPLY_XGPON_TABLE(an7581_xgpon_rx);
+	APPLY_XGPON_TABLE(an7581_xgpon_ana);
+	APPLY_XGPON_TABLE(an7581_xgpon_cfg_post);
+
+	if (priv->pon_mode == AIROHA_PCS_PON_MODE_XGSPON) {
+		/* XPON_TX(Sync_XGSPON) uses a 16-bit bus and 9.95328G upstream clock. */
+		regmap_update_bits(pma, 0x77c, GENMASK(19, 16), 5 << 16);
+		regmap_update_bits(pma, 0x784, GENMASK(1, 0), 2);
+		regmap_update_bits(pma, 0x580, GENMASK(1, 0), 2);
+		regmap_update_bits(pma, 0x468,
+				   GENMASK(14, 8) | GENMASK(6, 0),
+				   (0x0d << 8) | 0x30);
+
+		/* TXPLL K-band divisor used by XPON_ANA(9). */
+		regmap_update_bits(ana, 0x058, GENMASK(10, 8), 5 << 8);
+	} else if (priv->pon_mode == AIROHA_PCS_PON_MODE_EPON_10G_1G ||
+	    priv->pon_mode == AIROHA_PCS_PON_MODE_EPON_10G_10G) {
+		/* XPON_TXPLL(10) uses 10.3125G PCW and EPON TDC shadow values. */
+		regmap_update_bits(pma, 0x798, GENMASK(30, 0), 0x08400000);
+		regmap_update_bits(pma, 0x048, GENMASK(30, 0), 0x10800000);
+		regmap_update_bits(pma, 0x04c, GENMASK(30, 0), 0x10800000);
+		if (priv->pon_mode == AIROHA_PCS_PON_MODE_EPON_10G_1G) {
+			regmap_update_bits(pma, 0x77c, GENMASK(19, 16), 1 << 16);
+			regmap_update_bits(pma, 0x784, GENMASK(1, 0), 1);
+			regmap_update_bits(pma, 0x580, GENMASK(1, 0), 1);
+			regmap_update_bits(pma, 0x468,
+					   GENMASK(14, 8) | GENMASK(6, 0),
+					   (2 << 8) | 6);
+		} else {
+			regmap_update_bits(pma, 0x77c, GENMASK(19, 16), 5 << 16);
+			regmap_update_bits(pma, 0x784, GENMASK(1, 0), 2);
+			regmap_update_bits(pma, 0x580, GENMASK(1, 0), 2);
+			regmap_update_bits(pma, 0x468,
+					   GENMASK(14, 8) | GENMASK(6, 0),
+					   (0x0d << 8) | 0x30);
+
+			/*
+			 * Sync_XEPON uses XPON_ANA(10); Async_XEPON retains
+			 * TXPLL_VCO_CFIX=3 from the common XPON_ANA(1) sequence.
+			 */
+			regmap_update_bits(ana, 0x074, GENMASK(25, 24), 1 << 24);
+			regmap_update_bits(pma, 0x778, GENMASK(5, 0), 0x0e);
+			regmap_update_bits(pma, 0x780, GENMASK(4, 0), 0x04);
+		}
+	}
+
+#undef APPLY_XGPON_TABLE
+
+	/* JCPLL_on(): enable PLL and output, then wait for the analogue clock. */
+	regmap_update_bits(pma, 0x828, BIT(24) | BIT(16) | BIT(8) | BIT(0),
+			   BIT(24) | BIT(16) | BIT(8) | BIT(0));
+	udelay(500);
+
+	/* TXPLL_on() configures SW_LCPLL_EN and the K-band TDC reference. */
+	regmap_update_bits(pma, 0x854, BIT(24) | BIT(16),
+			   BIT(24) | BIT(16));
+	regmap_set_bits(pma, 0x000, BIT(24));
+	udelay(6);
+	regmap_set_bits(ana, 0x04c, BIT(0));
+	regmap_update_bits(pma, 0x854, BIT(8) | BIT(0), BIT(8) | BIT(0));
+	regmap_set_bits(ana, 0x094, BIT(16));
+	regmap_clear_bits(ana, 0x094, BIT(8));
+	regmap_update_bits(ana, 0x060, BIT(8) | BIT(0), BIT(8) | BIT(0));
+	regmap_clear_bits(ana, 0x04c, BIT(0) | BIT(24) | BIT(16));
+	udelay(500);
+
+	/* Line encoding rate selects the XPON_DIG_fm_on() window. */
+	regmap_write(pma, 0x14c, 0x7fff7fff);
+	if (priv->pon_mode == AIROHA_PCS_PON_MODE_EPON_10G_1G ||
+	    priv->pon_mode == AIROHA_PCS_PON_MODE_EPON_10G_10G) {
+		regmap_write(pma, 0x150, (0x9f43 << 16) | 0x9e7a);
+		regmap_write(pma, 0x154, (0x9f43 << 16) | 0x9e7a);
+	} else {
+		regmap_write(pma, 0x150, (0xa4ff << 16) | 0xa436);
+		regmap_write(pma, 0x154, (0xa4ff << 16) | 0xa436);
+	}
+
+	/* XPON_TX_on() releases the TX state machine; the frontend controls bursts. */
+	regmap_set_bits(pma, 0x260, BIT(0));
+	regmap_update_bits(pma, 0x410, BIT(8) | BIT(0), BIT(8) | BIT(0));
+	regmap_set_bits(pma, 0x260, BIT(8) | BIT(0));
+	regmap_set_bits(pma, 0x414, BIT(16));
+	udelay(100);
+
+	return 0;
+}
+
+static int an7581_pcs_pon_xgpon_prcal_once(struct airoha_pcs_priv *priv,
+					   int index, u16 *selected_idac,
+					   u16 *final_fl)
+{
+	struct regmap *pma = priv->pcs_pma[index];
+	struct regmap *ana = priv->pcs_ana;
+	const u16 target =
+		priv->pon_mode == AIROHA_PCS_PON_MODE_EPON_10G_1G ||
+		priv->pon_mode == AIROHA_PCS_PON_MODE_EPON_10G_10G ?
+		0x9edf : 0xa49a;
+	u32 val;
+	u16 idac = 0;
+	int bit;
+	u8 major;
+
+	/* XPON_PrCal_WK(9) searches the major range, then converges over bits 7..0. */
+	regmap_set_bits(ana, 0x0f4, BIT(24));
+	regmap_update_bits(pma, 0x820,
+			   BIT(24) | BIT(16) | BIT(8) | BIT(0),
+			   BIT(24) | BIT(16) | BIT(8) | BIT(0));
+	regmap_set_bits(pma, 0x794, BIT(16));
+	regmap_set_bits(pma, 0x824, BIT(24));
+	regmap_clear_bits(pma, 0x824, BIT(16));
+	regmap_set_bits(pma, 0x824, BIT(16));
+
+	for (major = 1; major <= 7; major++) {
+		regmap_update_bits(pma, 0x794, GENMASK(10, 0), major << 8);
+		regmap_update_bits(pma, 0x158, GENMASK(2, 0), 3);
+		usleep_range(5000, 6000);
+		regmap_read(pma, 0x530, &val);
+		if (FIELD_GET(GENMASK(31, 16), val) > target)
+			idac = major << 8;
+	}
+
+	for (bit = 7; bit >= 0; bit--) {
+		u16 candidate = idac | BIT(bit);
+
+		regmap_update_bits(pma, 0x794, GENMASK(10, 0), candidate);
+		regmap_update_bits(pma, 0x158, GENMASK(2, 0), 3);
+		usleep_range(5000, 6000);
+		regmap_read(pma, 0x530, &val);
+		if (FIELD_GET(GENMASK(31, 16), val) >= target)
+			idac = candidate;
+		else
+			idac &= ~BIT(bit);
+	}
+
+	regmap_update_bits(pma, 0x794, GENMASK(10, 0), idac);
+	regmap_update_bits(pma, 0x158, GENMASK(2, 0), 3);
+	regmap_read(pma, 0x530, &val);
+	*selected_idac = idac;
+	*final_fl = FIELD_GET(GENMASK(31, 16), val);
+
+	/* Load the selected value through the FLL path and release calibration force. */
+	regmap_clear_bits(ana, 0x0f4, BIT(24));
+	regmap_update_bits(pma, 0x820,
+			   BIT(24) | BIT(16) | BIT(8) | BIT(0),
+			   BIT(24) | BIT(16));
+	regmap_clear_bits(pma, 0x794, BIT(16));
+	regmap_set_bits(pma, 0x19c, BIT(0));
+	regmap_update_bits(pma, 0x174, GENMASK(10, 0), idac);
+	regmap_clear_bits(pma, 0x824, BIT(16));
+	regmap_set_bits(pma, 0x824, BIT(16) | BIT(24));
+
+	return val & BIT(0) ? 0 : -EAGAIN;
+}
+
+static int an7581_pcs_pon_xgpon_prcal(struct airoha_pcs_priv *priv, int index)
+{
+	u16 idac = 0, fl = 0;
+	int attempt;
+	int ret = -EAGAIN;
+
+	/* XPON_RX_on() retries once when the first lock attempt misses. */
+	for (attempt = 1; attempt <= 2; attempt++) {
+		ret = an7581_pcs_pon_xgpon_prcal_once(priv, index, &idac, &fl);
+		if (!ret)
+			break;
+	}
+	if (attempt > 2)
+		attempt = 2;
+
+	dev_info(priv->dev,
+		 "PON PrCal: mode=%u attempt=%d idac=0x%03x lock=%d fl=0x%04x target=0x%04x\n",
+		 priv->pon_mode, attempt, idac, !ret, fl,
+		 priv->pon_mode == AIROHA_PCS_PON_MODE_EPON_10G_1G ||
+		 priv->pon_mode == AIROHA_PCS_PON_MODE_EPON_10G_10G ?
+		 0x9edf : 0xa49a);
+
+	return ret;
+}
+
+static void an7581_pcs_pon_tdc_off(struct airoha_pcs_priv *priv, int index)
+{
+	struct regmap *pma = priv->pcs_pma[index];
+
+	/*
+	 * XPON_TDC_off() latches NCPO before clearing GPON/XG-PON TDC selection
+	 * and powering down the digital TDC while leaving the analog CDR active.
+	 */
+	regmap_set_bits(pma, AIROHA_PCS_PMA_LCPLL_TDC_FLT_3,
+			AIROHA_PCS_PMA_LCPLL_NCPO_LOAD);
+	regmap_clear_bits(pma, AIROHA_PCS_PMA_LCPLL_TDC_FLT_1,
+			  AIROHA_PCS_PMA_LCPLL_GPON_SEL);
+	regmap_clear_bits(pma, AIROHA_PCS_PMA_LCPLL_TDC_PW_0,
+			  AIROHA_PCS_PMA_LCPLL_TDC_DIG_PWDB);
+	udelay(1000);
+}
+
+static void an7581_pcs_pon_l2r(struct airoha_pcs_priv *priv, int index)
+{
+	struct regmap *pma = priv->pcs_pma[index];
+
+	/* L2R releases lock-to-data and the forced LPF reset. */
+	regmap_clear_bits(pma, AIROHA_PCS_PMA_PXP_CDR_LPF_LCK_2DATA,
+			  AIROHA_PCS_PMA_FORCE_SEL_DA_CDR_LPF_RSTB |
+			  AIROHA_PCS_PMA_FORCE_DA_CDR_LPF_RSTB |
+			  AIROHA_PCS_PMA_FORCE_SEL_DA_CDR_LPF_LCK2DATA |
+			  AIROHA_PCS_PMA_FORCE_DA_CDR_LPF_LCK2DATA);
+	udelay(100);
+}
+
+static void an7581_pcs_pon_l2d(struct airoha_pcs_priv *priv, int index)
+{
+	struct regmap *pma = priv->pcs_pma[index];
+
+	/* XPON_RX_L2D() waits 200 us after selecting lock-to-data. */
+	regmap_set_bits(pma, AIROHA_PCS_PMA_PXP_CDR_LPF_LCK_2DATA,
+			AIROHA_PCS_PMA_FORCE_SEL_DA_CDR_LPF_LCK2DATA |
+			AIROHA_PCS_PMA_FORCE_DA_CDR_LPF_LCK2DATA);
+	udelay(200);
+}
+
+static void an7581_pcs_pon_oscal(struct airoha_pcs_priv *priv, int index)
+{
+	struct regmap *pma = priv->pcs_pma[index];
+
+	/* Offset calibration forces FBCK lock and enables the OSCAL clock and reset. */
+	regmap_clear_bits(pma, AIROHA_PCS_PMA_RX_DISB_MODE_8,
+			  AIROHA_PCS_PMA_DISB_FBCK_LOCK);
+	regmap_set_bits(pma, AIROHA_PCS_PMA_RX_FORCE_MODE_9,
+			AIROHA_PCS_PMA_FORCE_FBCK_LOCK);
+	regmap_set_bits(pma, AIROHA_PCS_PMA_PXP_JCPLL_SDM_SCAN_RSTB,
+			AIROHA_PCS_PMA_FORCE_SEL_DA_RX_OSCAL_CKON |
+			AIROHA_PCS_PMA_FORCE_DA_RX_OSCAL_CKON);
+	regmap_set_bits(pma, AIROHA_PCS_PMA_PXP_RX_OSCAL_EN,
+			AIROHA_PCS_PMA_FORCE_SEL_DA_RX_OSCAL_RSTB |
+			AIROHA_PCS_PMA_FORCE_DA_RX_OSCAL_RSTB |
+			AIROHA_PCS_PMA_FORCE_SEL_DA_RX_OSCAL_EN |
+			AIROHA_PCS_PMA_FORCE_DA_RX_OSCAL_EN);
+	udelay(200);
+
+	/* Return control to the sequencer after an RX_OS_EN edge starts calibration. */
+	regmap_clear_bits(pma, AIROHA_PCS_PMA_RX_CTRL_SEQUENCE_DISB_CTRL_0,
+			  AIROHA_PCS_PMA_DISB_RX_OS_EN);
+	regmap_clear_bits(pma, AIROHA_PCS_PMA_RX_CTRL_SEQUENCE_DISB_CTRL_1,
+			  AIROHA_PCS_PMA_DISB_RX_OS_RDY);
+	regmap_clear_bits(pma, AIROHA_PCS_PMA_RX_CTRL_SEQUENCE_FORCE_CTRL_0,
+			  AIROHA_PCS_PMA_FORCE_RX_OS_EN);
+	regmap_clear_bits(pma, AIROHA_PCS_PMA_RX_CTRL_SEQUENCE_FORCE_CTRL_1,
+			  AIROHA_PCS_PMA_FORCE_RX_OS_RDY);
+	regmap_set_bits(pma, AIROHA_PCS_PMA_RX_CTRL_SEQUENCE_FORCE_CTRL_0,
+			AIROHA_PCS_PMA_FORCE_RX_OS_EN);
+}
+
+static void an7581_pcs_pon_pical(struct airoha_pcs_priv *priv, int index)
+{
+	struct regmap *pma = priv->pcs_pma[index];
+
+	regmap_set_bits(pma, AIROHA_PCS_PMA_RX_DISB_MODE_2,
+			AIROHA_PCS_PMA_DISB_DA_XPON_CDR_PR_PIEYE);
+	regmap_update_bits(pma, AIROHA_PCS_PMA_RX_PI_CAL,
+			   AIROHA_PCS_PMA_KPGAIN,
+			   FIELD_PREP(AIROHA_PCS_PMA_KPGAIN, 4));
+	regmap_update_bits(pma, AIROHA_PCS_PMA_PHY_EQ_CTRL_0,
+			   AIROHA_PCS_PMA_EQ_EN_DELAY,
+			   FIELD_PREP(AIROHA_PCS_PMA_EQ_EN_DELAY, 8));
+
+	/* Hold EQ, RX, and REF PI resets together, then release them in sequence. */
+	regmap_clear_bits(pma, AIROHA_PCS_PMA_RX_RESET_0,
+			  AIROHA_PCS_PMA_EQ_PI_CAL_RST_B);
+	regmap_clear_bits(pma, AIROHA_PCS_PMA_RX_FORCE_MODE_7,
+			  AIROHA_PCS_PMA_FORCE_RX_AND_PICAL_RSTB |
+			  AIROHA_PCS_PMA_FORCE_REF_AND_PICAL_RSTB);
+	regmap_clear_bits(pma, AIROHA_PCS_PMA_RX_DISB_MODE_6,
+			  AIROHA_PCS_PMA_DISB_RX_AND_PICAL_RSTB |
+			  AIROHA_PCS_PMA_DISB_REF_AND_PICAL_RSTB);
+	regmap_clear_bits(pma, AIROHA_PCS_PMA_RX_DISB_MODE_3,
+			  AIROHA_PCS_PMA_DISB_RQ_PI_CAL_RDY);
+	regmap_clear_bits(pma, AIROHA_PCS_PMA_RX_FORCE_MODE_6,
+			  AIROHA_PCS_PMA_FORCE_RX_OR_PICAL_EN);
+	regmap_clear_bits(pma, AIROHA_PCS_PMA_RX_DISB_MODE_5,
+			  AIROHA_PCS_PMA_DISB_RX_OR_PICAL_EN);
+	regmap_clear_bits(pma, AIROHA_PCS_PMA_RX_CTRL_SEQUENCE_FORCE_CTRL_0,
+			  AIROHA_PCS_PMA_FORCE_RX_PICAL_EN);
+	regmap_clear_bits(pma, AIROHA_PCS_PMA_RX_CTRL_SEQUENCE_DISB_CTRL_0,
+			  AIROHA_PCS_PMA_DISB_RX_PICAL_EN);
+	regmap_clear_bits(pma, AIROHA_PCS_PMA_RX_FORCE_MODE_3,
+			  AIROHA_PCS_PMA_FORCE_EQ_PI_CAL_RDY);
+
+	regmap_set_bits(pma, AIROHA_PCS_PMA_RX_RESET_0,
+			AIROHA_PCS_PMA_EQ_PI_CAL_RST_B);
+	regmap_set_bits(pma, AIROHA_PCS_PMA_RX_FORCE_MODE_7,
+			AIROHA_PCS_PMA_FORCE_RX_AND_PICAL_RSTB |
+			AIROHA_PCS_PMA_FORCE_REF_AND_PICAL_RSTB);
+	regmap_set_bits(pma, AIROHA_PCS_PMA_RX_FORCE_MODE_6,
+			AIROHA_PCS_PMA_FORCE_RX_OR_PICAL_EN);
+	regmap_set_bits(pma, AIROHA_PCS_PMA_RX_CTRL_SEQUENCE_FORCE_CTRL_0,
+			AIROHA_PCS_PMA_FORCE_RX_PICAL_EN);
+	udelay(200);
+	regmap_clear_bits(pma, AIROHA_PCS_PMA_RX_CTRL_SEQUENCE_FORCE_CTRL_0,
+			  AIROHA_PCS_PMA_FORCE_RX_PICAL_EN);
+	regmap_clear_bits(pma, AIROHA_PCS_PMA_RX_FORCE_MODE_6,
+			  AIROHA_PCS_PMA_FORCE_RX_OR_PICAL_EN);
+	regmap_set_bits(pma, AIROHA_PCS_PMA_RX_FORCE_MODE_3,
+			AIROHA_PCS_PMA_FORCE_EQ_PI_CAL_RDY);
+}
+
+static void an7581_pcs_pon_pdos(struct airoha_pcs_priv *priv, int index)
+{
+	struct regmap *pma = priv->pcs_pma[index];
+
+	/* Hold DAC and eye resets during PDOS calibration to stabilize sampling. */
+	regmap_set_bits(pma, AIROHA_PCS_PMA_PXP_RX_FE_PWDB,
+			AIROHA_PCS_PMA_FORCE_SEL_DA_RX_PDOSCAL_EN |
+			AIROHA_PCS_PMA_FORCE_DA_RX_PDOSCAL_EN);
+	regmap_clear_bits(pma, AIROHA_PCS_PMA_RX_CTRL_SEQUENCE_FORCE_CTRL_1,
+			  AIROHA_PCS_PMA_FORCE_RX_OS_RDY);
+	regmap_clear_bits(pma, AIROHA_PCS_PMA_RX_CTRL_SEQUENCE_DISB_CTRL_1,
+			  AIROHA_PCS_PMA_DISB_RX_OS_RDY);
+	regmap_set_bits(pma, AIROHA_PCS_PMA_RX_DISB_MODE_1,
+			AIROHA_PCS_PMA_DISB_DA_XPON_RX_DAC_D0 |
+			AIROHA_PCS_PMA_DISB_DA_XPON_RX_DAC_D1 |
+			AIROHA_PCS_PMA_DISB_DA_XPON_RX_DAC_E0);
+	regmap_set_bits(pma, AIROHA_PCS_PMA_RX_DISB_MODE_2,
+			AIROHA_PCS_PMA_DISB_DA_XPON_RX_DAC_E1 |
+			AIROHA_PCS_PMA_DISB_DA_XPON_RX_DAC_EYE);
+	regmap_clear_bits(pma, AIROHA_PCS_PMA_RX_FORCE_MODE_8,
+			  AIROHA_PCS_PMA_FORCE_BLWC_RX_RST_B |
+			  AIROHA_PCS_PMA_FORCE_EYECNT_RX_RST_B);
+	regmap_clear_bits(pma, AIROHA_PCS_PMA_RX_DISB_MODE_7,
+			  AIROHA_PCS_PMA_DISB_BLWC_RX_RST_B |
+			  AIROHA_PCS_PMA_DISB_EYECNT_RX_RST_B);
+	regmap_clear_bits(pma, AIROHA_PCS_PMA_RX_EYE_TOP_EYECNT_CTRL_1,
+			  AIROHA_PCS_PMA_FORCE_EYEDUR_INIT_B |
+			  AIROHA_PCS_PMA_DISB_EYEDUR_INIT_B |
+			  AIROHA_PCS_PMA_FORCE_EYEDUR_EN |
+			  AIROHA_PCS_PMA_DISB_EYEDUR_EN);
+	regmap_update_bits(pma, AIROHA_PCS_PMA_RX_PDOS_CTRL_0,
+			   AIROHA_PCS_PMA_SAP_SEL,
+			   AIROHA_PCS_PMA_SAP_SEL_SHIFT_8);
+
+	regmap_clear_bits(pma, AIROHA_PCS_PMA_RX_FORCE_MODE_7,
+			  AIROHA_PCS_PMA_FORCE_PDOS_RX_RST_B);
+	regmap_clear_bits(pma, AIROHA_PCS_PMA_RX_DISB_MODE_6,
+			  AIROHA_PCS_PMA_DISB_PDOS_RX_RST_B);
+	regmap_clear_bits(pma, AIROHA_PCS_PMA_RX_RESET_1,
+			  AIROHA_PCS_PMA_PDOS_RST_B);
+	regmap_clear_bits(pma, AIROHA_PCS_PMA_RX_CTRL_SEQUENCE_FORCE_CTRL_0,
+			  AIROHA_PCS_PMA_FORCE_RX_PDOS_EN |
+			  AIROHA_PCS_PMA_FORCE_RX_OS_EN);
+	regmap_clear_bits(pma, AIROHA_PCS_PMA_RX_CTRL_SEQUENCE_DISB_CTRL_0,
+			  AIROHA_PCS_PMA_DISB_RX_PDOS_EN |
+			  AIROHA_PCS_PMA_DISB_RX_OS_EN);
+	regmap_set_bits(pma, AIROHA_PCS_PMA_RX_FORCE_MODE_7,
+			AIROHA_PCS_PMA_FORCE_PDOS_RX_RST_B);
+	regmap_set_bits(pma, AIROHA_PCS_PMA_RX_RESET_1,
+			AIROHA_PCS_PMA_PDOS_RST_B);
+	regmap_set_bits(pma, AIROHA_PCS_PMA_RX_CTRL_SEQUENCE_FORCE_CTRL_0,
+			AIROHA_PCS_PMA_FORCE_RX_PDOS_EN);
+	udelay(200);
+	regmap_clear_bits(pma, AIROHA_PCS_PMA_RX_CTRL_SEQUENCE_FORCE_CTRL_0,
+			  AIROHA_PCS_PMA_FORCE_RX_PDOS_EN |
+			  AIROHA_PCS_PMA_FORCE_RX_OS_EN);
+
+	/* Return eye control to hardware and release forced PDOSCAL after calibration. */
+	regmap_set_bits(pma, AIROHA_PCS_PMA_RX_EYE_TOP_EYECNT_CTRL_1,
+			AIROHA_PCS_PMA_DISB_EYEDUR_INIT_B |
+			AIROHA_PCS_PMA_DISB_EYEDUR_EN);
+	regmap_set_bits(pma, AIROHA_PCS_PMA_RX_DISB_MODE_7,
+			AIROHA_PCS_PMA_DISB_EYECNT_RX_RST_B);
+	regmap_set_bits(pma, AIROHA_PCS_PMA_RX_DISB_MODE_1,
+			AIROHA_PCS_PMA_DISB_DA_XPON_RX_DAC_D0 |
+			AIROHA_PCS_PMA_DISB_DA_XPON_RX_DAC_D1 |
+			AIROHA_PCS_PMA_DISB_DA_XPON_RX_DAC_E0);
+	regmap_set_bits(pma, AIROHA_PCS_PMA_RX_DISB_MODE_2,
+			AIROHA_PCS_PMA_DISB_DA_XPON_RX_DAC_E1 |
+			AIROHA_PCS_PMA_DISB_DA_XPON_RX_DAC_EYE);
+	regmap_clear_bits(pma, AIROHA_PCS_PMA_PXP_RX_FE_PWDB,
+			  AIROHA_PCS_PMA_FORCE_DA_RX_PDOSCAL_EN);
+}
+
+static void an7581_pcs_pon_feos(struct airoha_pcs_priv *priv, int index)
+{
+	struct regmap *pma = priv->pcs_pma[index];
+
+	regmap_clear_bits(pma, AIROHA_PCS_PMA_RX_CTRL_SEQUENCE_FORCE_CTRL_1,
+			  AIROHA_PCS_PMA_FORCE_RX_OS_RDY);
+	regmap_clear_bits(pma, AIROHA_PCS_PMA_RX_CTRL_SEQUENCE_DISB_CTRL_1,
+			  AIROHA_PCS_PMA_DISB_RX_OS_RDY);
+	regmap_set_bits(pma, AIROHA_PCS_PMA_RX_DISB_MODE_2,
+			AIROHA_PCS_PMA_DISB_DA_XPON_RX_FE_VOS);
+	regmap_clear_bits(pma, AIROHA_PCS_PMA_RX_FORCE_MODE_8,
+			  AIROHA_PCS_PMA_FORCE_BLWC_RX_RST_B |
+			  AIROHA_PCS_PMA_FORCE_FEOS_RX_RST_B);
+	regmap_clear_bits(pma, AIROHA_PCS_PMA_RX_DISB_MODE_7,
+			  AIROHA_PCS_PMA_DISB_BLWC_RX_RST_B |
+			  AIROHA_PCS_PMA_DISB_FEOS_RX_RST_B);
+	regmap_update_bits(pma, AIROHA_PCS_PMA_SS_RX_FEOS,
+			   AIROHA_PCS_PMA_LFSEL,
+			   FIELD_PREP(AIROHA_PCS_PMA_LFSEL, 0x30));
+	regmap_clear_bits(pma, AIROHA_PCS_PMA_RX_RESET_0,
+			  AIROHA_PCS_PMA_FEOS_RST_B);
+	regmap_clear_bits(pma, AIROHA_PCS_PMA_RX_CTRL_SEQUENCE_FORCE_CTRL_0,
+			  AIROHA_PCS_PMA_FORCE_RX_FEOS_EN |
+			  AIROHA_PCS_PMA_FORCE_RX_OS_EN);
+	regmap_clear_bits(pma, AIROHA_PCS_PMA_RX_CTRL_SEQUENCE_DISB_CTRL_0,
+			  AIROHA_PCS_PMA_DISB_RX_FEOS_EN |
+			  AIROHA_PCS_PMA_DISB_RX_OS_EN);
+	regmap_set_bits(pma, AIROHA_PCS_PMA_RX_FORCE_MODE_8,
+			AIROHA_PCS_PMA_FORCE_FEOS_RX_RST_B);
+	regmap_set_bits(pma, AIROHA_PCS_PMA_RX_RESET_0,
+			AIROHA_PCS_PMA_FEOS_RST_B);
+	regmap_set_bits(pma, AIROHA_PCS_PMA_RX_CTRL_SEQUENCE_FORCE_CTRL_0,
+			AIROHA_PCS_PMA_FORCE_RX_FEOS_EN);
+	udelay(200);
+	regmap_clear_bits(pma, AIROHA_PCS_PMA_RX_CTRL_SEQUENCE_FORCE_CTRL_0,
+			  AIROHA_PCS_PMA_FORCE_RX_FEOS_EN |
+			  AIROHA_PCS_PMA_FORCE_RX_OS_EN);
+}
+
+static void an7581_pcs_pon_sdcal(struct airoha_pcs_priv *priv, int index)
+{
+	struct regmap *pma = priv->pcs_pma[index];
+
+	regmap_set_bits(pma, AIROHA_PCS_PMA_PXP_RX_SIGDET_CAL_EN,
+			AIROHA_PCS_PMA_FORCE_SEL_DA_RX_SIGDET_CAL_EN);
+	regmap_clear_bits(pma, AIROHA_PCS_PMA_PXP_RX_SIGDET_CAL_EN,
+			  AIROHA_PCS_PMA_FORCE_DA_RX_SIGDET_CAL_EN);
+	regmap_set_bits(pma, AIROHA_PCS_PMA_PXP_RX_OSCAL_EN,
+			AIROHA_PCS_PMA_FORCE_SEL_DA_RX_OSCAL_EN |
+			AIROHA_PCS_PMA_FORCE_DA_RX_OSCAL_EN);
+	regmap_clear_bits(pma, AIROHA_PCS_PMA_RX_RESET_0,
+			  AIROHA_PCS_PMA_CAL_RST_B);
+	regmap_clear_bits(pma, AIROHA_PCS_PMA_RX_FORCE_MODE_8,
+			  AIROHA_PCS_PMA_FORCE_SDCAL_REF_RST_B);
+	regmap_clear_bits(pma, AIROHA_PCS_PMA_RX_DISB_MODE_7,
+			  AIROHA_PCS_PMA_DISB_SDCAL_REF_RST_B);
+	regmap_clear_bits(pma, AIROHA_PCS_PMA_RX_CTRL_SEQUENCE_DISB_CTRL_1,
+			  AIROHA_PCS_PMA_DISB_RX_SDCAL_EN);
+	regmap_clear_bits(pma, AIROHA_PCS_PMA_RX_CTRL_SEQUENCE_FORCE_CTRL_1,
+			  AIROHA_PCS_PMA_FORCE_RX_SDCAL_EN);
+	regmap_set_bits(pma, AIROHA_PCS_PMA_RX_RESET_0,
+			AIROHA_PCS_PMA_CAL_RST_B);
+	regmap_set_bits(pma, AIROHA_PCS_PMA_RX_FORCE_MODE_8,
+			AIROHA_PCS_PMA_FORCE_SDCAL_REF_RST_B);
+	regmap_set_bits(pma, AIROHA_PCS_PMA_RX_CTRL_SEQUENCE_FORCE_CTRL_1,
+			AIROHA_PCS_PMA_FORCE_RX_SDCAL_EN);
+	udelay(200);
+	regmap_clear_bits(pma, AIROHA_PCS_PMA_RX_CTRL_SEQUENCE_FORCE_CTRL_1,
+			  AIROHA_PCS_PMA_FORCE_RX_SDCAL_EN);
+
+	/* Disable the OSCAL clock and forced reset after SDCal stabilizes eye scan. */
+	regmap_clear_bits(pma, AIROHA_PCS_PMA_PXP_RX_SIGDET_CAL_EN,
+			  AIROHA_PCS_PMA_FORCE_DA_RX_SIGDET_CAL_EN);
+	regmap_update_bits(pma, AIROHA_PCS_PMA_PXP_JCPLL_SDM_SCAN_RSTB,
+			   AIROHA_PCS_PMA_FORCE_SEL_DA_RX_OSCAL_CKON |
+			   AIROHA_PCS_PMA_FORCE_DA_RX_OSCAL_CKON,
+			   AIROHA_PCS_PMA_FORCE_SEL_DA_RX_OSCAL_CKON);
+	regmap_update_bits(pma, AIROHA_PCS_PMA_PXP_RX_OSCAL_EN,
+			   AIROHA_PCS_PMA_FORCE_SEL_DA_RX_OSCAL_RSTB |
+			   AIROHA_PCS_PMA_FORCE_DA_RX_OSCAL_RSTB |
+			   AIROHA_PCS_PMA_FORCE_SEL_DA_RX_OSCAL_EN |
+			   AIROHA_PCS_PMA_FORCE_DA_RX_OSCAL_EN,
+			   AIROHA_PCS_PMA_FORCE_SEL_DA_RX_OSCAL_RSTB |
+			   AIROHA_PCS_PMA_FORCE_SEL_DA_RX_OSCAL_EN);
+}
+
+static void an7581_pcs_pon_phy_status(struct airoha_pcs_priv *priv, int index)
+{
+	struct regmap *pma = priv->pcs_pma[index];
+
+	/* This gate reports analog calibration; PHYA_READY reports digital PHY state. */
+	regmap_set_bits(pma, AIROHA_PCS_PMA_RX_CTRL_SEQUENCE_FORCE_CTRL_1,
+			AIROHA_PCS_PMA_FORCE_RX_OS_RDY);
+	regmap_clear_bits(pma, AIROHA_PCS_PMA_RX_CTRL_SEQUENCE_DISB_CTRL_1,
+			  AIROHA_PCS_PMA_DISB_RX_OS_RDY);
+	udelay(1);
+}
+
+static void an7581_pcs_pon_full_reset(struct airoha_pcs_priv *priv, int index)
+{
+	struct regmap *pma = priv->pcs_pma[index];
+	u32 mask = GENMASK(11, 0);
+
+	/*
+	 * XPON_DIG_reset() pulses SW_RST_SET[11:0] while preserving the XFI MAC
+	 * reset bits 16 and 17 before RX FIFO handoff.
+	 */
+	regmap_set_bits(pma, AIROHA_PCS_PMA_SS_LCPLL_PWCTL_SETTING_0,
+			AIROHA_PCS_PMA_SW_LCPLL_EN);
+	udelay(100);
+	regmap_clear_bits(pma, AIROHA_PCS_PMA_SW_RST_SET, mask);
+	udelay(10);
+	regmap_set_bits(pma, AIROHA_PCS_PMA_SW_RST_SET, mask);
+}
+
+static void an7581_pcs_pon_eye_setting(struct airoha_pcs_priv *priv,
+					int index)
+{
+	struct regmap_field **ana = priv->pcs_ana_fields[index];
+	struct regmap *pma = priv->pcs_pma[index];
+
+	/* WAN_SEL 9 uses the XG-PON 9.95328G eye mask and horizontal range. */
+	regmap_field_write(ana[AN7581_PCS_CDR_LPF_RATIO], 0);
+	regmap_update_bits(pma, AIROHA_PCS_PMA_RX_EYE_TOP_EYECNT_CTRL_0,
+			   AIROHA_PCS_PMA_EYE_MASK |
+			   AIROHA_PCS_PMA_CNTFOREVER |
+			   AIROHA_PCS_PMA_CNTLEN,
+			   FIELD_PREP(AIROHA_PCS_PMA_EYE_MASK, 0xff) |
+			   FIELD_PREP(AIROHA_PCS_PMA_CNTLEN, 0xf8));
+	regmap_update_bits(pma, AIROHA_PCS_PMA_RX_EYE_TOP_EYEINDEX_CTRL_0,
+			   AIROHA_PCS_PMA_X_MIN | AIROHA_PCS_PMA_X_MAX,
+			   FIELD_PREP(AIROHA_PCS_PMA_X_MIN, 0x1c0) |
+			   FIELD_PREP(AIROHA_PCS_PMA_X_MAX, 0x240));
+	regmap_clear_bits(pma, AIROHA_PCS_PMA_RX_EYE_TOP_EYECNT_CTRL_2,
+			  AIROHA_PCS_PMA_DATA_SHIFT);
+	regmap_update_bits(pma, AIROHA_PCS_PMA_RX_EYE_TOP_EYEINDEX_CTRL_1,
+			   AIROHA_PCS_PMA_INDEX_MODE |
+			   AIROHA_PCS_PMA_Y_MAX | AIROHA_PCS_PMA_Y_MIN, 0);
+	regmap_update_bits(pma, AIROHA_PCS_PMA_RX_EYE_TOP_EYEINDEX_CTRL_2,
+			   AIROHA_PCS_PMA_EYEDUR,
+			   FIELD_PREP(AIROHA_PCS_PMA_EYEDUR, 0xfff8));
+	regmap_update_bits(pma, AIROHA_PCS_PMA_RX_EYE_TOP_EYEINDEX_CTRL_3,
+			   AIROHA_PCS_PMA_EYE_NEXTPTS |
+			   AIROHA_PCS_PMA_EYE_NEXTPTS_TOGGLE |
+			   AIROHA_PCS_PMA_EYE_NEXTPTS_SEL,
+			   AIROHA_PCS_PMA_EYE_NEXTPTS);
+	regmap_update_bits(pma, AIROHA_PCS_PMA_RX_EYE_TOP_EYEOPENING_CTRL_0,
+			   AIROHA_PCS_PMA_EYECNT_VTH |
+			   AIROHA_PCS_PMA_EYECNT_HTH,
+			   FIELD_PREP(AIROHA_PCS_PMA_EYECNT_VTH, 4) |
+			   FIELD_PREP(AIROHA_PCS_PMA_EYECNT_HTH, 4));
+	regmap_update_bits(pma, AIROHA_PCS_PMA_RX_EYE_TOP_EYEOPENING_CTRL_1,
+			   AIROHA_PCS_PMA_EO_VTH | AIROHA_PCS_PMA_EO_HTH,
+			   FIELD_PREP(AIROHA_PCS_PMA_EO_VTH, 4) |
+			   FIELD_PREP(AIROHA_PCS_PMA_EO_HTH, 4));
+	regmap_update_bits(pma, AIROHA_PCS_PMA_PHY_EQ_CTRL_1,
+			   AIROHA_PCS_PMA_B_ZERO_SEL |
+			   AIROHA_PCS_PMA_HEO_EMPHASIS |
+			   AIROHA_PCS_PMA_A_MGAIN |
+			   AIROHA_PCS_PMA_A_LGAIN, 0);
+	regmap_update_bits(pma, AIROHA_PCS_PMA_PHY_EQ_CTRL_2,
+			   AIROHA_PCS_PMA_A_SEL,
+			   FIELD_PREP(AIROHA_PCS_PMA_A_SEL, 1));
+}
+
+static void an7581_pcs_pon_eye_cal(struct airoha_pcs_priv *priv, int index)
+{
+	struct regmap *pma = priv->pcs_pma[index];
+
+	regmap_clear_bits(pma, AIROHA_PCS_PMA_PXP_TX_RATE_CTRL,
+			  AIROHA_PCS_PMA_FORCE_SEL_DA_CDR_PR_PIEYE |
+			  AIROHA_PCS_PMA_FORCE_DA_CDR_PR_PIEYE);
+	regmap_update_bits(pma, AIROHA_PCS_PMA_PXP_CDR_PR_FLL_COR,
+			   AIROHA_PCS_PMA_FORCE_SEL_DA_RX_DAC_EYE |
+			   AIROHA_PCS_PMA_FORCE_DA_RX_DAC_EYE,
+			   AIROHA_PCS_PMA_FORCE_SEL_DA_RX_DAC_EYE);
+	regmap_update_bits(pma, AIROHA_PCS_PMA_PHY_EQ_CTRL_0,
+			   AIROHA_PCS_PMA_EQ_EN_DELAY,
+			   FIELD_PREP(AIROHA_PCS_PMA_EQ_EN_DELAY, 0x80));
+	regmap_update_bits(pma, AIROHA_PCS_PMA_RX_PI_CAL,
+			   AIROHA_PCS_PMA_KPGAIN,
+			   FIELD_PREP(AIROHA_PCS_PMA_KPGAIN, 1));
+	regmap_clear_bits(pma, AIROHA_PCS_PMA_RX_RESET_0,
+			  AIROHA_PCS_PMA_EQ_PI_CAL_RST_B);
+	regmap_clear_bits(pma, AIROHA_PCS_PMA_RX_FORCE_MODE_7,
+			  AIROHA_PCS_PMA_FORCE_RX_AND_PICAL_RSTB |
+			  AIROHA_PCS_PMA_FORCE_REF_AND_PICAL_RSTB);
+	regmap_clear_bits(pma, AIROHA_PCS_PMA_RX_DISB_MODE_6,
+			  AIROHA_PCS_PMA_DISB_RX_AND_PICAL_RSTB |
+			  AIROHA_PCS_PMA_DISB_REF_AND_PICAL_RSTB);
+	regmap_clear_bits(pma, AIROHA_PCS_PMA_RX_CTRL_SEQUENCE_DISB_CTRL_0,
+			  AIROHA_PCS_PMA_DISB_RX_PICAL_EN);
+	regmap_clear_bits(pma, AIROHA_PCS_PMA_RX_CTRL_SEQUENCE_FORCE_CTRL_0,
+			  AIROHA_PCS_PMA_FORCE_RX_PICAL_EN);
+	regmap_set_bits(pma, AIROHA_PCS_PMA_RX_RESET_0,
+			AIROHA_PCS_PMA_EQ_PI_CAL_RST_B);
+	regmap_set_bits(pma, AIROHA_PCS_PMA_RX_FORCE_MODE_7,
+			AIROHA_PCS_PMA_FORCE_RX_AND_PICAL_RSTB |
+			AIROHA_PCS_PMA_FORCE_REF_AND_PICAL_RSTB);
+	regmap_set_bits(pma, AIROHA_PCS_PMA_RX_FORCE_MODE_6,
+			AIROHA_PCS_PMA_FORCE_RX_OR_PICAL_EN);
+	udelay(1000);
+	regmap_clear_bits(pma, AIROHA_PCS_PMA_RX_FORCE_MODE_6,
+			  AIROHA_PCS_PMA_FORCE_RX_OR_PICAL_EN);
+	regmap_clear_bits(pma, AIROHA_PCS_PMA_RX_DISB_MODE_3,
+			  AIROHA_PCS_PMA_DISB_RQ_PI_CAL_RDY);
+	regmap_set_bits(pma, AIROHA_PCS_PMA_RX_FORCE_MODE_3,
+			AIROHA_PCS_PMA_FORCE_EQ_PI_CAL_RDY);
+	regmap_clear_bits(pma, AIROHA_PCS_PMA_RX_DISB_MODE_5,
+			  AIROHA_PCS_PMA_DISB_EYECNT_RDY);
+	regmap_set_bits(pma, AIROHA_PCS_PMA_RX_FORCE_MODE_6,
+			AIROHA_PCS_PMA_FORCE_EYECNT_RDY);
+}
+
+static u32 an7581_pcs_pon_readout_eo(struct airoha_pcs_priv *priv, int index)
+{
+	struct regmap *pma = priv->pcs_pma[index];
+	u32 eye, ready;
+	u32 left, right;
+
+	/* Latch four FLL read-only values before toggling the RO latch. */
+	regmap_set_bits(pma, AIROHA_PCS_PMA_RX_FLL_6,
+			AIROHA_PCS_PMA_LNX_SW_FLL_4_LATCH_EN |
+			AIROHA_PCS_PMA_LNX_SW_FLL_3_LATCH_EN |
+			AIROHA_PCS_PMA_LNX_SW_FLL_2_LATCH_EN |
+			AIROHA_PCS_PMA_LNX_SW_FLL_1_LATCH_EN);
+	udelay(50);
+	regmap_clear_bits(pma, AIROHA_PCS_PMA_RX_FLL_6,
+			  AIROHA_PCS_PMA_LNX_SW_FLL_4_LATCH_EN |
+			  AIROHA_PCS_PMA_LNX_SW_FLL_3_LATCH_EN |
+			  AIROHA_PCS_PMA_LNX_SW_FLL_2_LATCH_EN |
+			  AIROHA_PCS_PMA_LNX_SW_FLL_1_LATCH_EN);
+	regmap_clear_bits(pma, AIROHA_PCS_PMA_RX_DEBUG_0,
+			  AIROHA_PCS_PMA_RO_TOGGLE);
+	udelay(100);
+	regmap_set_bits(pma, AIROHA_PCS_PMA_RX_DEBUG_0,
+			AIROHA_PCS_PMA_RO_TOGGLE);
+
+	regmap_read(pma, AIROHA_PCS_PMA_RX_TORGS_DEBUG_10, &eye);
+	left = FIELD_GET(AIROHA_PCS_PMA_EYE_EL, eye);
+	right = FIELD_GET(AIROHA_PCS_PMA_EYE_ER, eye);
+	regmap_read(pma, AIROHA_PCS_PMA_RX_TORGS_DEBUG_5, &ready);
+	if (!(ready & AIROHA_PCS_PMA_HEO_RDY)) {
+		/* Pulse the analog CDR LPF reset when HEO rejects a peaking point. */
+		regmap_clear_bits(pma, AIROHA_PCS_PMA_RX_DISB_MODE_0,
+				  AIROHA_PCS_PMA_DISB_DA_XPON_CDR_LPF_RSTB);
+		regmap_clear_bits(pma, AIROHA_PCS_PMA_RX_FORCE_MODE_0,
+				  AIROHA_PCS_PMA_FORCE_DA_XPON_CDR_LPF_RSTB);
+		udelay(500);
+		regmap_set_bits(pma, AIROHA_PCS_PMA_RX_FORCE_MODE_0,
+				AIROHA_PCS_PMA_FORCE_DA_XPON_CDR_LPF_RSTB);
+		udelay(500);
+	}
+
+	return abs((int)right - (int)left);
+}
+
+static u32 an7581_pcs_pon_eye_eo(struct airoha_pcs_priv *priv, int index)
+{
+	struct regmap *pma = priv->pcs_pma[index];
+	u32 fom;
+
+	regmap_update_bits(pma, AIROHA_PCS_PMA_RX_EYE_TOP_EYECNT_CTRL_0,
+			   AIROHA_PCS_PMA_CNTLEN,
+			   FIELD_PREP(AIROHA_PCS_PMA_CNTLEN, 10));
+	regmap_update_bits(pma, AIROHA_PCS_PMA_RX_EYE_TOP_EYEINDEX_CTRL_2,
+			   AIROHA_PCS_PMA_EYEDUR,
+			   FIELD_PREP(AIROHA_PCS_PMA_EYEDUR, 0x44c));
+	regmap_clear_bits(pma, AIROHA_PCS_PMA_RX_DISB_MODE_8,
+			  AIROHA_PCS_PMA_DISB_EYE_RESET_PLU_O |
+			  AIROHA_PCS_PMA_DISB_EYE_TOP_EN);
+	regmap_set_bits(pma, AIROHA_PCS_PMA_RX_FORCE_MODE_9,
+			AIROHA_PCS_PMA_FORCE_EYE_RESET_PLU_O);
+	regmap_clear_bits(pma, AIROHA_PCS_PMA_RX_FORCE_MODE_9,
+			  AIROHA_PCS_PMA_FORCE_EYE_RESET_PLU_O |
+			  AIROHA_PCS_PMA_FORCE_EYE_TOP_EN);
+	regmap_set_bits(pma, AIROHA_PCS_PMA_RX_FORCE_MODE_9,
+			AIROHA_PCS_PMA_FORCE_EYE_TOP_EN);
+	udelay(5500);
+
+	regmap_set_bits(pma, AIROHA_PCS_PMA_RX_DISB_MODE_2,
+			AIROHA_PCS_PMA_DISB_DA_XPON_RX_DAC_EYE |
+			AIROHA_PCS_PMA_DISB_DA_XPON_CDR_PR_PIEYE);
+	regmap_set_bits(pma, AIROHA_PCS_PMA_RX_EYE_TOP_EYECNT_CTRL_1,
+			AIROHA_PCS_PMA_DISB_EYEDUR_INIT_B |
+			AIROHA_PCS_PMA_DISB_EYEDUR_EN);
+	regmap_set_bits(pma, AIROHA_PCS_PMA_RX_DISB_MODE_7,
+			AIROHA_PCS_PMA_DISB_EYECNT_RX_RST_B);
+	fom = an7581_pcs_pon_readout_eo(priv, index);
+
+	regmap_set_bits(pma, AIROHA_PCS_PMA_RX_FORCE_MODE_9,
+			AIROHA_PCS_PMA_FORCE_EYE_RESET_PLU_O);
+	regmap_clear_bits(pma, AIROHA_PCS_PMA_RX_FORCE_MODE_9,
+			  AIROHA_PCS_PMA_FORCE_EYE_TOP_EN);
+	regmap_clear_bits(pma, AIROHA_PCS_PMA_RX_DISB_MODE_3,
+			  AIROHA_PCS_PMA_DISB_RQ_PI_CAL_RDY);
+	regmap_clear_bits(pma, AIROHA_PCS_PMA_RX_FORCE_MODE_3,
+			  AIROHA_PCS_PMA_FORCE_EQ_PI_CAL_RDY);
+	regmap_clear_bits(pma, AIROHA_PCS_PMA_RX_DISB_MODE_5,
+			  AIROHA_PCS_PMA_DISB_EYECNT_RDY);
+	regmap_clear_bits(pma, AIROHA_PCS_PMA_RX_FORCE_MODE_6,
+			  AIROHA_PCS_PMA_FORCE_EYECNT_RDY);
+
+	return fom;
+}
+
+static void an7581_pcs_pon_eo_scan(struct airoha_pcs_priv *priv, int index)
+{
+	struct regmap *pma = priv->pcs_pma[index];
+	u32 best_fom = 0;
+	u8 best_peaking = 0;
+	u8 peaking;
+
+	regmap_set_bits(pma, AIROHA_PCS_PMA_PXP_CDR_PR_PIEYE_PWDB,
+			AIROHA_PCS_PMA_FORCE_SEL_DA_CDR_PR_PIEYE_PWDB |
+			AIROHA_PCS_PMA_FORCE_DA_CDR_PR_PIEYE_PWDB);
+	an7581_pcs_pon_eye_setting(priv, index);
+	regmap_update_bits(pma, AIROHA_PCS_PMA_PHY_EQ_CTRL_0,
+			   AIROHA_PCS_PMA_EQ_EN_DELAY,
+			   FIELD_PREP(AIROHA_PCS_PMA_EQ_EN_DELAY, 0x80));
+	regmap_update_bits(pma, AIROHA_PCS_PMA_RX_PI_CAL,
+			   AIROHA_PCS_PMA_KPGAIN,
+			   FIELD_PREP(AIROHA_PCS_PMA_KPGAIN, 4));
+	regmap_update_bits(pma, AIROHA_PCS_PMA_PXP_FE_GAIN_CTRL,
+			   AIROHA_PCS_PMA_FORCE_SEL_DA_RX_FE_GAIN_CTRL |
+			   AIROHA_PCS_PMA_FORCE_DA_RX_FE_GAIN_CTRL,
+			   AIROHA_PCS_PMA_FORCE_SEL_DA_RX_FE_GAIN_CTRL |
+			   FIELD_PREP(AIROHA_PCS_PMA_FORCE_DA_RX_FE_GAIN_CTRL, 1));
+
+	/* Sweep peaking values 0..7 with gain fixed at 1. */
+	for (peaking = 0; peaking < 8; peaking++) {
+		u32 fom;
+
+		regmap_update_bits(pma, AIROHA_PCS_PMA_PXP_JCPLL_SDM_SCAN,
+				   AIROHA_PCS_PMA_FORCE_SEL_DA_RX_FE_PEAKING_CTRL |
+				   AIROHA_PCS_PMA_FORCE_DA_RX_FE_PEAKING_CTRL,
+				   AIROHA_PCS_PMA_FORCE_SEL_DA_RX_FE_PEAKING_CTRL |
+				   FIELD_PREP(AIROHA_PCS_PMA_FORCE_DA_RX_FE_PEAKING_CTRL,
+					      peaking));
+		an7581_pcs_pon_eye_cal(priv, index);
+		fom = an7581_pcs_pon_eye_eo(priv, index);
+		if (fom > best_fom) {
+			best_fom = fom;
+			best_peaking = peaking;
+		}
+	}
+
+	regmap_update_bits(pma, AIROHA_PCS_PMA_PXP_JCPLL_SDM_SCAN,
+			   AIROHA_PCS_PMA_FORCE_SEL_DA_RX_FE_PEAKING_CTRL |
+			   AIROHA_PCS_PMA_FORCE_DA_RX_FE_PEAKING_CTRL,
+			   AIROHA_PCS_PMA_FORCE_SEL_DA_RX_FE_PEAKING_CTRL |
+			   FIELD_PREP(AIROHA_PCS_PMA_FORCE_DA_RX_FE_PEAKING_CTRL,
+				      best_peaking));
+	priv->pon_eo_gain = 1;
+	priv->pon_eo_peaking = best_peaking;
+	priv->pon_eo_fom = best_fom;
+}
+
+static void an7581_pcs_pon_tdc_on(struct airoha_pcs_priv *priv, int index)
+{
+	struct regmap *pma = priv->pcs_pma[index];
+
+	regmap_update_bits(pma, AIROHA_PCS_PMA_LCPLL_TDC_FLT_6,
+			   AIROHA_PCS_PMA_LCPLL_NCPO_CHG_DELAY,
+			   AIROHA_PCS_PMA_LCPLL_NCPO_CHG_DELAY_SEL);
+	regmap_update_bits(pma, AIROHA_PCS_PMA_LCPLL_TDC_FLT_0,
+			   AIROHA_PCS_PMA_LCPLL_PON_RX_CDR_DIVTDC,
+			   AIROHA_PCS_PMA_LCPLL_PON_RX_CDR_DIVTDC_16);
+	regmap_clear_bits(pma, AIROHA_PCS_PMA_PXP_TXPLL_SDM_PCW_CHG,
+			  AIROHA_PCS_PMA_FORCE_SEL_DA_TXPLL_SDM_PCW_CHG);
+	regmap_clear_bits(pma, AIROHA_PCS_PMA_PXP_CDR_PR_IDAC,
+			  AIROHA_PCS_PMA_FORCE_SEL_DA_TXPLL_SDM_PCW);
+	regmap_set_bits(pma, AIROHA_PCS_PMA_LCPLL_TDC_PW_5,
+			AIROHA_PCS_PMA_LCPLL_AUTOK_TDC);
+	regmap_clear_bits(pma, AIROHA_PCS_PMA_LCPLL_TDC_FLT_3,
+			  AIROHA_PCS_PMA_LCPLL_NCPO_LOAD);
+	udelay(100);
+	regmap_clear_bits(pma, AIROHA_PCS_PMA_LCPLL_TDC_FLT_5,
+			  AIROHA_PCS_PMA_LCPLL_TDC_AUTOPW_NCPO);
+	udelay(100);
+	regmap_set_bits(pma, AIROHA_PCS_PMA_LCPLL_TDC_FLT_1,
+			AIROHA_PCS_PMA_LCPLL_GPON_SEL);
+	regmap_set_bits(pma, AIROHA_PCS_PMA_LCPLL_TDC_PW_0,
+			AIROHA_PCS_PMA_LCPLL_TDC_DIG_PWDB);
+	udelay(5000);
+}
+
+static void an7581_pcs_pon_rx_ready(struct airoha_pcs_priv *priv, int index)
+{
+	struct regmap *pma = priv->pcs_pma[index];
+
+	regmap_set_bits(pma, AIROHA_PCS_PMA_RX_CTRL_SEQUENCE_FORCE_CTRL_1,
+			AIROHA_PCS_PMA_FORCE_RX_RDY);
+	regmap_clear_bits(pma, AIROHA_PCS_PMA_RX_CTRL_SEQUENCE_DISB_CTRL_1,
+			  AIROHA_PCS_PMA_DISB_RX_RDY);
+	udelay(10);
+	regmap_clear_bits(pma, AIROHA_PCS_PMA_SW_RST_SET,
+			  AIROHA_PCS_PMA_SW_RX_FIFO_RST_N);
+	regmap_set_bits(pma, AIROHA_PCS_PMA_SW_RST_SET,
+			AIROHA_PCS_PMA_SW_RX_FIFO_RST_N);
+	udelay(100);
+}
+
+static void an7581_pcs_pon_txpll_on(struct airoha_pcs_priv *priv, int index)
+{
+	struct regmap *pma = priv->pcs_pma[index];
+	struct regmap *ana = priv->pcs_ana;
+
+	/*
+	 * PLUG_IN reloads TXPLL K-band after digital reset and TDC recovery.
+	 * These writes switch the shared upstream clock within the retrain path.
+	 * ANA 0x074 retains the latched value after link training.
+	 */
+	regmap_update_bits(pma, AIROHA_PCS_PMA_PXP_TXPLL_CKOUT_EN,
+			   AIROHA_PCS_PMA_FORCE_SEL_DA_TXPLL_EN |
+			   AIROHA_PCS_PMA_FORCE_DA_TXPLL_EN,
+			   AIROHA_PCS_PMA_FORCE_SEL_DA_TXPLL_EN |
+			   AIROHA_PCS_PMA_FORCE_DA_TXPLL_EN);
+	regmap_set_bits(pma, AIROHA_PCS_PMA_SS_LCPLL_PWCTL_SETTING_0,
+			AIROHA_PCS_PMA_SW_LCPLL_EN);
+	udelay(6);
+
+	/*
+	 * ANA 0x04c is TXPLL K-band load in the single-lane PON register map.
+	 * The common header uses the Ethernet name JCPLL_FREQ_MEAS_EN
+	 * for bit 0 of the same register.
+	 */
+	regmap_set_bits(ana, AIROHA_PCS_ANA_PXP_JCPLL_FREQ_MEAS_EN, BIT(0));
+	regmap_update_bits(pma, AIROHA_PCS_PMA_PXP_TXPLL_CKOUT_EN,
+			   AIROHA_PCS_PMA_FORCE_SEL_DA_TXPLL_CKOUT_EN |
+			   AIROHA_PCS_PMA_FORCE_DA_TXPLL_CKOUT_EN,
+			   AIROHA_PCS_PMA_FORCE_SEL_DA_TXPLL_CKOUT_EN |
+			   AIROHA_PCS_PMA_FORCE_DA_TXPLL_CKOUT_EN);
+	regmap_set_bits(ana, AIROHA_PCS_ANA_PXP_TXPLL_TCL_KBAND_VREF,
+			AIROHA_PCS_ANA_TXPLL_FREQ_MEAS_EN);
+	regmap_clear_bits(ana, AIROHA_PCS_ANA_PXP_TXPLL_TCL_KBAND_VREF,
+			  AIROHA_PCS_ANA_TXPLL_VREF_SEL);
+	regmap_update_bits(ana, AIROHA_PCS_ANA_PXP_TXPLL_PHY_CK1_EN,
+			   AIROHA_PCS_ANA_TXPLL_PHY_CK2_EN |
+			   AIROHA_PCS_ANA_TXPLL_PHY_CK1_EN,
+			   AIROHA_PCS_ANA_TXPLL_PHY_CK2_EN |
+			   AIROHA_PCS_ANA_TXPLL_PHY_CK1_EN);
+
+	/* Release the load and frequency-measure pulses while retaining PLL output. */
+	regmap_clear_bits(ana, AIROHA_PCS_ANA_PXP_JCPLL_FREQ_MEAS_EN,
+			  BIT(0) | BIT(24) | BIT(16));
+	udelay(500);
+}
+
+static void an7581_pcs_pon_normal_data(struct airoha_pcs_priv *priv, int index)
+{
+	struct regmap *pma = priv->pcs_pma[index];
+
+	/*
+	 * The BIST template ends on normal PMA data. After clearing TX_BIST_GEN/R2T,
+	 * MAC/BEN controls upstream bursts.
+	 */
+	regmap_write(pma, AIROHA_PCS_PMA_BISTCTL_ALIGN_PAT, 0x8ff1fd53);
+	regmap_write(pma, AIROHA_PCS_PMA_BISTCTL_PRBS_INITIAL_SEED, 0x0ff1fd53);
+	regmap_update_bits(pma, AIROHA_PCS_PMA_BISTCTL_PRBS_FAIL_THRESHOLD,
+			   AIROHA_PCS_PMA_BISTCTL_PRBS_FAIL_THRESHOLD_MASK, 1);
+	regmap_update_bits(pma, AIROHA_PCS_PMA_BISTCTL_CONTROL,
+			   AIROHA_PCS_PMA_BISTCTL_PAT_SEL,
+			   AIROHA_PCS_PMA_BISTCTL_PAT_SEL_PRBS31);
+	regmap_set_bits(pma, AIROHA_PCS_PMA_BISTCTL_POLLUTION,
+			AIROHA_PCS_PMA_BIST_TX_DATA_POLLUTION_LATCH);
+	regmap_clear_bits(pma, AIROHA_PCS_PMA_SS_BIST_1,
+			  AIROHA_PCS_PMA_ANLT_PX_LNX_LT_LOS |
+			  AIROHA_PCS_PMA_LNX_BISTCTL_BIT_ERROR_RST_SEL);
+	regmap_clear_bits(pma, AIROHA_PCS_PMA_ADD_XPON_MODE_1,
+			  AIROHA_PCS_PMA_TX_BIST_GEN_EN |
+			  AIROHA_PCS_PMA_R2T_MODE);
+}
+
+int an7581_pcs_pon_first_plug(struct airoha_pcs_priv *priv, int index,
+			      phy_interface_t interface)
+{
+	struct regmap *pma = priv->pcs_pma[index];
+	u32 freqdet;
+	int prcal_ret;
+	int ret;
+
+	if (priv->data->port_type != AIROHA_PCS_PON ||
+	    interface != PHY_INTERFACE_MODE_10GBASER)
+		return -EOPNOTSUPP;
+
+	priv->pon_last_error = 0;
+	priv->pon_calibration_runs++;
+	an7581_pcs_pon_set_stage(priv, AN7581_PON_STAGE_STATIC);
+	ret = an7581_pcs_pon_xgpon_static(priv, index);
+	if (ret)
+		goto fail;
+	an7581_pcs_pon_apply_impedance_defaults(priv, index);
+
+	/* FIRST_PLUG_IN starts with preset, TDC off, RX_on, PrCal, and L2R. */
+	ret = an7581_pcs_pon_apply_fields(priv, index,
+					  an7581_xgpon_rx_preset,
+					  ARRAY_SIZE(an7581_xgpon_rx_preset));
+	if (ret)
+		goto fail;
+	an7581_pcs_pon_tdc_off(priv, index);
+	ret = an7581_pcs_pon_apply_fields(priv, index, an7581_xgpon_rx_on,
+					  ARRAY_SIZE(an7581_xgpon_rx_on));
+	if (ret)
+		goto fail;
+	/* XPON_RX_on(Async_XEPON) selects gain 3 and RX_REV 0x18b0. */
+	if (priv->pon_mode == AIROHA_PCS_PON_MODE_EPON_10G_1G) {
+		regmap_update_bits(priv->pcs_pma[index], 0x88c, GENMASK(1, 0), 3);
+		regmap_update_bits(priv->pcs_ana, 0x0d4, GENMASK(15, 0), 0x18b0);
+	}
+	an7581_pcs_pon_set_stage(priv, AN7581_PON_STAGE_PRCAL);
+	prcal_ret = an7581_pcs_pon_xgpon_prcal(priv, index);
+	if (prcal_ret)
+		priv->pon_last_error = prcal_ret;
+	an7581_pcs_pon_l2r(priv, index);
+
+	an7581_pcs_pon_set_stage(priv, AN7581_PON_STAGE_OSCAL);
+	an7581_pcs_pon_oscal(priv, index);
+	an7581_pcs_pon_set_stage(priv, AN7581_PON_STAGE_PICAL);
+	an7581_pcs_pon_pical(priv, index);
+	an7581_pcs_pon_set_stage(priv, AN7581_PON_STAGE_PDOS);
+	an7581_pcs_pon_pdos(priv, index);
+	an7581_pcs_pon_set_stage(priv, AN7581_PON_STAGE_FEOS);
+	an7581_pcs_pon_feos(priv, index);
+	an7581_pcs_pon_set_stage(priv, AN7581_PON_STAGE_SDCAL);
+	an7581_pcs_pon_sdcal(priv, index);
+	an7581_pcs_pon_phy_status(priv, index);
+	an7581_pcs_pon_full_reset(priv, index);
+	an7581_pcs_pon_l2d(priv, index);
+	an7581_pcs_pon_set_stage(priv, AN7581_PON_STAGE_EO_SCAN);
+	an7581_pcs_pon_eo_scan(priv, index);
+	an7581_pcs_pon_set_stage(priv, AN7581_PON_STAGE_TDC);
+	an7581_pcs_pon_tdc_on(priv, index);
+	an7581_pcs_pon_set_stage(priv, AN7581_PON_STAGE_RX_READY);
+	an7581_pcs_pon_rx_ready(priv, index);
+	an7581_pcs_pon_normal_data(priv, index);
+
+	regmap_read(pma, AIROHA_PCS_PMA_RX_FREQDET, &freqdet);
+	dev_info(priv->dev,
+		 "PON PMA sequence finished: mode=%u lock=%d fl=0x%04x prcal=%d eo(gain=%u peak=%u fom=%u)\n",
+		 priv->pon_mode,
+		 !!(freqdet & AIROHA_PCS_PMA_FBCK_LOCK),
+		 (unsigned int)FIELD_GET(AIROHA_PCS_PMA_FL_OUT, freqdet),
+		 prcal_ret, priv->pon_eo_gain, priv->pon_eo_peaking,
+		 priv->pon_eo_fom);
+
+	return 0;
+
+fail:
+	priv->pon_last_error = ret;
+	an7581_pcs_pon_set_stage(priv, AN7581_PON_STAGE_FAILED);
+	return ret;
+}
+
+int an7581_pcs_pon_plug_in(struct airoha_pcs_priv *priv, int index,
+			   phy_interface_t interface)
+{
+	if (priv->data->port_type != AIROHA_PCS_PON ||
+	    interface != PHY_INTERFACE_MODE_10GBASER)
+		return -EOPNOTSUPP;
+
+	/* PLUG_IN reuses the PrCal and EO values from FIRST_PLUG_IN. */
+	an7581_pcs_pon_full_reset(priv, index);
+	an7581_pcs_pon_l2d(priv, index);
+	an7581_pcs_pon_set_stage(priv, AN7581_PON_STAGE_TDC);
+	an7581_pcs_pon_tdc_on(priv, index);
+	an7581_pcs_pon_txpll_on(priv, index);
+	an7581_pcs_pon_rx_ready(priv, index);
+	an7581_pcs_pon_phy_status(priv, index);
+	an7581_pcs_pon_normal_data(priv, index);
+	an7581_pcs_pon_set_stage(priv, AN7581_PON_STAGE_RX_READY);
+
+	return 0;
+}
+
+int an7581_pcs_pon_plug_out(struct airoha_pcs_priv *priv, int index)
+{
+	if (priv->data->port_type != AIROHA_PCS_PON)
+		return -EOPNOTSUPP;
+
+	/* PLUG_OUT runs TDC off and L2R while retaining first-plug calibration. */
+	an7581_pcs_pon_tdc_off(priv, index);
+	an7581_pcs_pon_l2r(priv, index);
+	an7581_pcs_pon_set_stage(priv, AN7581_PON_STAGE_PLUG_OUT);
+
+	return 0;
+}
+
+int an7581_pcs_pon_start_rx(struct airoha_pcs_priv *priv, int index,
+			    phy_interface_t interface)
+{
+	/* 1G and 2.5G PON modes use the existing bring-up path. */
+	if (priv->pon_mode == AIROHA_PCS_PON_MODE_GPON ||
+	    priv->pon_mode == AIROHA_PCS_PON_MODE_EPON_1G)
+		return an7581_pcs_bringup(priv, index, interface);
+
+	return an7581_pcs_pon_first_plug(priv, index, interface);
+}
+
+int an7581_pcs_pon_retrain_rx(struct airoha_pcs_priv *priv, int index,
+			      phy_interface_t interface)
+{
+	/* 10G modes retain first calibration and use the PLUG_IN retrain path. */
+	if (priv->pon_mode == AIROHA_PCS_PON_MODE_GPON ||
+	    priv->pon_mode == AIROHA_PCS_PON_MODE_EPON_1G)
+		return an7581_pcs_bringup(priv, index, interface);
+
+	return an7581_pcs_pon_plug_in(priv, index, interface);
+}
+
+int an7581_pcs_pon_stop_rx(struct airoha_pcs_priv *priv, int index)
+{
+	if (priv->pon_mode == AIROHA_PCS_PON_MODE_EPON_1G)
+		return 0;
+
+	return an7581_pcs_pon_plug_out(priv, index);
+}
+
 static int an7581_pcs_phya_bringup(struct airoha_pcs_priv *priv,
 				   int index, phy_interface_t interface)
 {
@@ -1507,6 +2978,8 @@ static int an7581_pcs_phya_bringup(struct airoha_pcs_priv *priv,
 
 	an7581_pcs_tx_bringup(priv, index, interface);
 	an7581_pcs_rx_bringup(priv, index, interface);
+	if (priv->data->port_type == AIROHA_PCS_PON)
+		an7581_pcs_pon_apply_impedance_defaults(priv, index);
 
 	usleep_range(100, 200);
 
