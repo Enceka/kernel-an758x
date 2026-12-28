@@ -604,6 +604,19 @@ static int dev_ifsioc(struct net *net, struct ifreq *ifr, void __user *data,
 		return err;
 
 #ifdef CONFIG_ROUTEROS_74_COMPAT
+	case SIOCSIFL2MTU:
+		if (!netif_device_present(dev))
+			return -ENODEV;
+		if (ifr->ifr_mtu && (ifr->ifr_mtu < dev->mtu ||
+				     ifr->ifr_mtu > U16_MAX ||
+				     ifr->ifr_mtu > dev->max_mtu))
+			return -EINVAL;
+		if (dev->ros_l2mtu != ifr->ifr_mtu) {
+			dev->ros_l2mtu = ifr->ifr_mtu;
+			if (dev->flags & IFF_UP)
+				call_netdevice_notifiers(NETDEV_CHANGEL2MTU, dev);
+		}
+		return 0;
 	case SIOCSDEVID:
 		dev->ros_devid = ifr->ifr_ifru.ifru_ivalue;
 		return 0;
@@ -812,6 +825,7 @@ int dev_ioctl(struct net *net, unsigned int cmd, struct ifreq *ifr,
 	case SIOCSPROXYARP:
 	case SIOCSARPACCEPT:
 	case SIOCSDEVID:
+	case SIOCSIFL2MTU:
 #endif
 	case SIOCSIFFLAGS:
 	case SIOCSIFMETRIC:

@@ -1947,6 +1947,7 @@ enum netdev_reg_state {
  *	@lower_level:		Maximum depth level of lower devices.
  *	@threaded:		napi threaded state.
  *	@neigh_priv_len:	Used in neigh_alloc()
+ *	@ros_l2mtu: RouterOS L2 payload limit, zero if unspecified
  *	@ros_devid: RouterOS interface ID
  *	@ros_list_bitmap: RouterOS interface list membership
  * 	@dev_id:		Used to differentiate devices that share
@@ -2343,6 +2344,7 @@ struct net_device {
 
 	unsigned short		neigh_priv_len;
 #ifdef CONFIG_ROUTEROS_74_COMPAT
+	u16			ros_l2mtu;
 	u32			ros_devid;
 	u32			ros_list_bitmap[8];
 #endif
@@ -3292,6 +3294,9 @@ enum netdev_cmd {
 	NETDEV_OFFLOAD_XSTATS_REPORT_USED,
 	NETDEV_OFFLOAD_XSTATS_REPORT_DELTA,
 	NETDEV_XDP_FEAT_CHANGE,
+#ifdef CONFIG_ROUTEROS_74_COMPAT
+	NETDEV_CHANGEL2MTU,
+#endif
 };
 const char *netdev_cmd_to_name(enum netdev_cmd cmd);
 

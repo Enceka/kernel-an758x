@@ -3614,6 +3614,7 @@ static int compat_sock_ioctl_trans(struct file *file, struct socket *sock,
 	case SIOCSPROXYARP:
 	case SIOCSARPACCEPT:
 	case SIOCSDEVID:
+	case SIOCSIFL2MTU:
 #endif
 	case SIOCSIFTXQLEN:
 	case SIOCGIFNAME:

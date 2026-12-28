@@ -1939,6 +1939,9 @@ const char *netdev_cmd_to_name(enum netdev_cmd cmd)
 	N(PRE_CHANGEADDR) N(OFFLOAD_XSTATS_ENABLE) N(OFFLOAD_XSTATS_DISABLE)
 	N(OFFLOAD_XSTATS_REPORT_USED) N(OFFLOAD_XSTATS_REPORT_DELTA)
 	N(XDP_FEAT_CHANGE)
+#ifdef CONFIG_ROUTEROS_74_COMPAT
+	N(CHANGEL2MTU)
+#endif
 	}
 #undef N
 	return "UNKNOWN_NETDEV_EVENT";
@@ -10141,6 +10144,10 @@ int dev_validate_mtu(struct net_device *dev, int new_mtu,
 		return -EINVAL;
 	}
 
+#ifdef CONFIG_ROUTEROS_74_COMPAT
+	if (dev->ros_l2mtu && new_mtu > dev->ros_l2mtu)
+		return -EINVAL;
+#endif
 	if (dev->max_mtu > 0 && new_mtu > dev->max_mtu) {
 		NL_SET_ERR_MSG(extack, "mtu greater than device maximum");
 		return -EINVAL;

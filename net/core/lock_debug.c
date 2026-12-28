@@ -30,6 +30,9 @@ int netdev_debug_event(struct notifier_block *nb, unsigned long event,
 		fallthrough;
 	case NETDEV_REBOOT:
 	case NETDEV_UNREGISTER:
+#ifdef CONFIG_ROUTEROS_74_COMPAT
+	case NETDEV_CHANGEL2MTU:
+#endif
 	case NETDEV_CHANGEMTU:
 	case NETDEV_CHANGEADDR:
 	case NETDEV_PRE_CHANGEADDR:
