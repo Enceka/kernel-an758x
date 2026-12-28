@@ -2118,6 +2118,104 @@ nest_cancel:
 	return ret;
 }
 
+#ifdef CONFIG_ROUTEROS_74_COMPAT
+#define RTEXT_FILTER_COMPACT BIT(31)
+
+struct rtnl_link_compact_stats {
+	__u32 rx_packets;
+	__u32 tx_packets;
+	__u64 rx_bytes;
+	__u64 tx_bytes;
+	__u32 rx_drops;
+	__u32 tx_drops;
+	__u32 rx_errors;
+	__u32 tx_errors;
+	__u32 fp_rx_packets;
+	__u32 fp_tx_packets;
+	__u64 fp_rx_bytes;
+	__u64 fp_tx_bytes;
+	__u64 fp_counter;
+	__u32 tx_queue_drops;
+} __packed;
+
+struct rtnl_link_compact {
+	unsigned char	ifi_family;
+	unsigned char	__ifi_pad;
+	unsigned short	ifi_type;
+	int		index;
+	unsigned	flags;
+	unsigned	change;
+
+	unsigned short addr_len;
+	unsigned short addr_type;
+	unsigned char addr[8];
+
+	unsigned short name_len;
+	unsigned short name_type;
+	char name[16];
+
+	unsigned short rest_len;
+	unsigned short rest_type;
+	unsigned mtu;
+	unsigned short l2mtu;
+	unsigned short mplsmtu;
+	unsigned priv_flags;
+	struct rtnl_link_compact_stats stats;
+} __packed;
+
+static_assert(sizeof(struct rtnl_link_compact) == 140);
+
+static int ros_fill_link(struct sk_buff *skb, struct net_device *dev, int type,
+			 u32 pid, u32 seq, u32 change, unsigned int flags)
+{
+	struct rtnl_link_stats64 stats;
+	struct rtnl_link_compact *link;
+	struct nlmsghdr *nlh;
+	struct Qdisc *qdisc;
+
+	nlh = nlmsg_put(skb, pid, seq, type, sizeof(*link), flags);
+	if (!nlh)
+		return -EMSGSIZE;
+
+	link = nlmsg_data(nlh);
+	memset(link, 0, sizeof(*link));
+	link->ifi_type = dev->type;
+	link->index = dev->ifindex;
+	link->flags = netif_get_flags(dev);
+	link->change = change;
+	link->addr_len = nla_attr_size(ETH_ALEN);
+	link->addr_type = IFLA_ADDRESS;
+	memcpy(link->addr, dev->dev_addr, ETH_ALEN);
+	link->name_len = nla_attr_size(IFNAMSIZ);
+	link->name_type = IFLA_IFNAME;
+	netdev_copy_name(dev, link->name);
+	link->rest_len = sizeof(*link) - offsetof(struct rtnl_link_compact, rest_len);
+	link->rest_type = 0xff;
+	link->mtu = dev->mtu;
+	link->l2mtu = min_t(unsigned int, dev->max_mtu, U16_MAX);
+	/* Bits 30/31 mean live rename and switch port on RouterOS. */
+	link->priv_flags = dev->priv_flags & GENMASK(29, 0);
+	dev_get_stats(dev, &stats);
+	link->stats.rx_packets = stats.rx_packets;
+	link->stats.tx_packets = stats.tx_packets;
+	link->stats.rx_bytes = stats.rx_bytes;
+	link->stats.tx_bytes = stats.tx_bytes;
+	link->stats.rx_drops = stats.rx_dropped;
+	link->stats.tx_drops = stats.tx_dropped;
+	link->stats.rx_errors = stats.rx_errors;
+	link->stats.tx_errors = stats.tx_errors;
+	rcu_read_lock();
+	qdisc = rcu_dereference(dev->qdisc);
+	if (qdisc)
+		link->stats.tx_queue_drops = READ_ONCE(qdisc->qstats.drops);
+	rcu_read_unlock();
+	nlmsg_end(skb, nlh);
+	return 0;
+}
+#else
+#define RTEXT_FILTER_COMPACT 0
+#endif
+
 static int rtnl_fill_ifinfo(struct sk_buff *skb,
 			    struct net_device *dev, struct net *src_net,
 			    int type, u32 pid, u32 seq, u32 change,
@@ -2130,6 +2228,11 @@ static int rtnl_fill_ifinfo(struct sk_buff *skb,
 	struct nlmsghdr *nlh;
 	struct Qdisc *qdisc;
 
+#ifdef CONFIG_ROUTEROS_74_COMPAT
+	if ((ext_filter_mask & RTEXT_FILTER_COMPACT) &&
+	    !(ext_filter_mask & RTEXT_FILTER_NAME_ONLY))
+		return ros_fill_link(skb, dev, type, pid, seq, change, flags);
+#endif
 	nlh = nlmsg_put(skb, pid, seq, type, sizeof(*ifm), flags);
 	if (nlh == NULL)
 		return -EMSGSIZE;
@@ -4641,7 +4744,7 @@ struct sk_buff *rtmsg_ifinfo_build_skb(int type, struct net_device *dev,
 		portid = 0;
 
 	err = rtnl_fill_ifinfo(skb, dev, dev_net(dev),
-			       type, portid, seq, change, 0, 0, event,
+			       type, portid, seq, change, 0, RTEXT_FILTER_COMPACT, event,
 			       new_nsid, new_ifindex, -1, flags);
 	if (err < 0) {
 		/* -EMSGSIZE implies BUG in if_nlmsg_size() */
