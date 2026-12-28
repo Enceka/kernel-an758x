@@ -206,6 +206,9 @@ struct inet6_dev {
 	struct in6_addr		token;
 
 	struct neigh_parms	*nd_parms;
+#ifdef CONFIG_ROUTEROS_74_COMPAT
+	bool			ros_disable_ipv6;
+#endif
 	struct ipv6_devconf	cnf;
 	struct ipv6_devstat	stats;
 

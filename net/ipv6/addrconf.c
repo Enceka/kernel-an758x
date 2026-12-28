@@ -6441,6 +6441,23 @@ static void dev_disable_change(struct inet6_dev *idev)
 		addrconf_notify(NULL, NETDEV_UP, &info);
 }
 
+#ifdef CONFIG_ROUTEROS_74_COMPAT
+int ros_disable_ipv6(struct net_device *dev, bool disable)
+{
+	struct inet6_dev *idev = __in6_dev_get_rtnl_net(dev);
+
+	if (!idev)
+		return -EINVAL;
+	idev->ros_disable_ipv6 = disable;
+	disable |= !!dev_net(dev)->ipv6.devconf_all->disable_ipv6;
+	if (disable != !!idev->cnf.disable_ipv6) {
+		WRITE_ONCE(idev->cnf.disable_ipv6, disable);
+		dev_disable_change(idev);
+	}
+	return 0;
+}
+#endif
+
 static void addrconf_disable_change(struct net *net, __s32 newf)
 {
 	struct net_device *dev;
@@ -6451,6 +6468,10 @@ static void addrconf_disable_change(struct net *net, __s32 newf)
 		if (idev) {
 			int changed = (!idev->cnf.disable_ipv6) ^ (!newf);
 
+#ifdef CONFIG_ROUTEROS_74_COMPAT
+			if (idev->ros_disable_ipv6)
+				continue;
+#endif
 			WRITE_ONCE(idev->cnf.disable_ipv6, newf);
 			if (changed)
 				dev_disable_change(idev);
