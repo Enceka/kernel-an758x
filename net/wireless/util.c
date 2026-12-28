@@ -21,6 +21,7 @@
 #include <linux/bitfield.h>
 #include <linux/nospec.h>
 #include "core.h"
+#include "nl80211.h"
 #include "rdev-ops.h"
 
 
@@ -1346,6 +1347,9 @@ int cfg80211_change_iface(struct cfg80211_registered_device *rdev,
 		return -EOPNOTSUPP;
 
 	if (ntype != otype) {
+		if (IS_ENABLED(CONFIG_ROUTEROS_74_COMPAT) && c2_ap_bound(dev))
+			return -EBUSY;
+
 		/* if it's part of a bridge, reject changing type to station/ibss */
 		if (netif_is_bridge_port(dev) &&
 		    (ntype == NL80211_IFTYPE_ADHOC ||

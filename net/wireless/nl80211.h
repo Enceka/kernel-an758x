@@ -11,6 +11,13 @@
 int nl80211_init(void);
 void nl80211_exit(void);
 
+int c2_init(void);
+void c2_exit(void);
+bool c2_ap_bound(struct net_device *ap);
+void c2_ap_down(struct net_device *ap);
+int c2_bind(struct wireless_dev *wdev, struct nlattr *data,
+	    struct netlink_ext_ack *extack);
+
 void *nl80211hdr_put(struct sk_buff *skb, u32 portid, u32 seq,
 		     int flags, u8 cmd);
 bool nl80211_put_sta_rate(struct sk_buff *msg, struct rate_info *info,

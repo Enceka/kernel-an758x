@@ -18478,6 +18478,16 @@ static int nl80211_vendor_check_policy(const struct wiphy_vendor_command *vcmd,
 	return nla_validate_nested(attr, vcmd->maxattr, vcmd->policy, extack);
 }
 
+static bool nl80211_is_c2_cmd(const struct genl_info *info)
+{
+	return IS_ENABLED(CONFIG_ROUTEROS_74_COMPAT) &&
+	       info->genlhdr->cmd == NL80211_CMD_VENDOR &&
+	       info->attrs[NL80211_ATTR_VENDOR_ID] &&
+	       nla_get_u32(info->attrs[NL80211_ATTR_VENDOR_ID]) == 0x13612111 &&
+	       info->attrs[NL80211_ATTR_VENDOR_SUBCMD] &&
+	       nla_get_u32(info->attrs[NL80211_ATTR_VENDOR_SUBCMD]) == 1;
+}
+
 static int nl80211_vendor_cmd(struct sk_buff *skb, struct genl_info *info)
 {
 	struct cfg80211_registered_device *rdev = info->user_ptr[0];
@@ -18487,7 +18497,7 @@ static int nl80211_vendor_cmd(struct sk_buff *skb, struct genl_info *info)
 	int i, err;
 	u32 vid, subcmd;
 
-	if (!rdev->wiphy.vendor_commands)
+	if (!rdev->wiphy.vendor_commands && !nl80211_is_c2_cmd(info))
 		return -EOPNOTSUPP;
 
 	if (IS_ERR(wdev)) {
@@ -18502,6 +18512,10 @@ static int nl80211_vendor_cmd(struct sk_buff *skb, struct genl_info *info)
 	if (!info->attrs[NL80211_ATTR_VENDOR_ID] ||
 	    !info->attrs[NL80211_ATTR_VENDOR_SUBCMD])
 		return -EINVAL;
+
+	if (nl80211_is_c2_cmd(info))
+		return c2_bind(wdev, info->attrs[NL80211_ATTR_VENDOR_DATA],
+			       info->extack);
 
 	vid = nla_get_u32(info->attrs[NL80211_ATTR_VENDOR_ID]);
 	subcmd = nla_get_u32(info->attrs[NL80211_ATTR_VENDOR_SUBCMD]);
@@ -20135,7 +20149,9 @@ static int nl80211_pre_doit(const struct genl_split_ops *ops,
 		return -EINVAL;
 
 	internal_flags = nl80211_internal_flags[ops->internal_flags];
-	need_rtnl = internal_flags & NL80211_FLAG_NEED_RTNL;
+	/* The C2 vendor command links two netdevices under RTNL -> wiphy. */
+	need_rtnl = (internal_flags & NL80211_FLAG_NEED_RTNL) ||
+		    nl80211_is_c2_cmd(info);
 	wdev_ref = nl80211_need_wdev_ref(internal_flags);
 
 	if (need_rtnl)
@@ -20316,7 +20332,7 @@ static void nl80211_post_doit(const struct genl_split_ops *ops,
 		wiphy_unlock(&rdev->wiphy);
 	}
 
-	if (internal_flags & NL80211_FLAG_NEED_RTNL)
+	if ((internal_flags & NL80211_FLAG_NEED_RTNL) || nl80211_is_c2_cmd(info))
 		rtnl_unlock();
 
 	/* If needed, clear the netlink message payload from the SKB
@@ -24389,6 +24405,13 @@ int __init nl80211_init(void)
 	err = netlink_register_notifier(&nl80211_netlink_notifier);
 	if (err)
 		goto err_out;
+	if (IS_ENABLED(CONFIG_ROUTEROS_74_COMPAT)) {
+		err = c2_init();
+		if (err) {
+			netlink_unregister_notifier(&nl80211_netlink_notifier);
+			goto err_out;
+		}
+	}
 
 	return 0;
  err_out:
@@ -24398,6 +24421,8 @@ int __init nl80211_init(void)
 
 void nl80211_exit(void)
 {
+	if (IS_ENABLED(CONFIG_ROUTEROS_74_COMPAT))
+		c2_exit();
 	netlink_unregister_notifier(&nl80211_netlink_notifier);
 	genl_unregister_family(&nl80211_fam);
 }
