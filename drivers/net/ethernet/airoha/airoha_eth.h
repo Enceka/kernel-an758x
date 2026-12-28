@@ -306,7 +306,7 @@ static inline int airoha_ppe_remove_egress_flows(struct airoha_mac *mac)
 
 #ifdef CONFIG_NET_AIROHA_PPE
 void airoha_ppe_register(struct airoha_eth *eth);
-void airoha_ppe_rx(struct airoha_ppe *ppe, struct sk_buff *skb, u32 msg);
+void airoha_ppe_rx(struct airoha_ppe *ppe, struct sk_buff *skb, u32 msg, int port);
 void airoha_ppe_nf_xmit(struct airoha_mac *mac, struct sk_buff *skb, int tag);
 void airoha_ppe_port(struct airoha_mac *mac);
 void airoha_ppe_flush(struct airoha_ppe *ppe);

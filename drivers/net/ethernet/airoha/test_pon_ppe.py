@@ -56,6 +56,7 @@ struct endpoint {
 struct nf_conntrack_tuple { struct endpoint src, dst; };
 #define skb_vlan_tag_present(skb) ((skb)->tci != 0)
 #define skb_vlan_tag_get(skb) ((skb)->tci)
+#define ether_addr_equal(a,b) (!memcmp(a,b,ETH_ALEN))
 #define is_valid_ether_addr(addr) (!((addr)[0] & 1))
 #define nf_ct_get_tuplepr(skb,off,family,net,tuple) \
     ((tuple)->src.l3num = (family), (off) == (skb)->len)
@@ -110,6 +111,11 @@ int main(void)
 
     assert(table && sizeof(entry) == 80);
     assert(wire_tuple(&skb, &wire, &tuple));
+    assert(peer_allowed(1, 2, &wire.eth));
+    assert(!peer_allowed(1, 1, &wire.eth));
+    assert(!peer_allowed(0, 2, &wire.eth));
+    assert(!peer_allowed(1, 2, &(struct ethhdr){}));
+    puts("PASS Wi-Fi peer rejects missing or same WCID and identical MACs");
     assert(wire.layers == 1 && wire.vlan[0] == 0xa064 && wire.sid == 0x1234);
     assert(!build_entry(&entry, &mac, &wire, 0, NULL, &tuple, &tuple));
     puts("PASS unprovisioned PON skips binding");

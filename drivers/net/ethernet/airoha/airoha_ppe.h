@@ -255,6 +255,7 @@ struct airoha_foe_stats64 {
 };
 
 struct airoha_ppe_stats {
+	u32 wifi_peer_flows;
 	u32 wifi_flows, bound_flows, ipv4_flows, ipv6_flows;
 	u64 offload_adds, offload_dels, offload_errs;
 	u64 aging_refreshes, aging_evicts, hw_packets, hw_bytes;
@@ -270,7 +271,7 @@ struct airoha_flow {
 	u16 slot, timestamp;
 	u8 dir;
 	int group;
-	bool bound, wifi;
+	bool bound, wifi, wifi_peer;
 };
 
 struct airoha_ppe {
@@ -286,12 +287,14 @@ struct airoha_ppe {
 	unsigned long groups;
 	struct airoha_ppe_stats stats;
 	u32 min_pkts, generation;
+	bool wifi_peer_enabled;
 	bool enabled, wifi_enabled, ready, ifc;
 };
 
 int airoha_ppe_attach(struct airoha_npu *npu);
 void airoha_ppe_detach(struct airoha_npu *npu);
 void airoha_ppe_enable(struct airoha_ppe *ppe, bool enable);
+void airoha_ppe_flush_peers(struct airoha_ppe *ppe);
 void airoha_ppe_flush_wifi(struct airoha_ppe *ppe);
 void airoha_ppe_flush(struct airoha_ppe *ppe);
 int airoha_ppe_debugfs_init(struct airoha_ppe *ppe);

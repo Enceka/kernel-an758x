@@ -4181,6 +4181,9 @@ static inline void skb_set_nfct(struct sk_buff *skb, unsigned long nfct)
 #ifdef CONFIG_SKB_EXTENSIONS
 #ifdef CONFIG_NET_AIROHA_PPE
 struct airoha_skb_ext {
+	int in_ifindex;
+	u16 src_wcid;
+	s8 in_dsa_port;
 	u32 generation;
 	u32 ct_id;
 	u16 slot;

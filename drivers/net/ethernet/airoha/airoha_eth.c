@@ -610,7 +610,8 @@ static int airoha_qdma_rx_process(struct airoha_queue *q, int budget)
 		struct net_device *ndev;
 		struct sk_buff *skb;
 		struct airoha_mac *pon = NULL;
-		u32 sport, tag, len, msg0;
+		u32 sport, len, msg0;
+		int tag = -1;
 		bool control = false;
 		struct page *page;
 
@@ -705,7 +706,8 @@ static int airoha_qdma_rx_process(struct airoha_queue *q, int budget)
 			skb->ip_summed = CHECKSUM_UNNECESSARY;
 #ifdef CONFIG_NET_AIROHA_PPE
 		if (READ_ONCE(eth->ppe))
-			airoha_ppe_rx(eth->ppe, skb, le32_to_cpu(desc->msg1));
+			airoha_ppe_rx(eth->ppe, skb, le32_to_cpu(desc->msg1),
+				      tag < 0 ? -1 : tag & 7);
 #endif
 		napi_gro_receive(&q->napi, skb);
 		continue;

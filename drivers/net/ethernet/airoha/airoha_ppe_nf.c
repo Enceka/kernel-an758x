@@ -5,6 +5,7 @@
 #include <linux/netfilter_ipv6.h>
 #include <linux/ppp_defs.h>
 #include <asm/unaligned.h>
+#include <net/dsa.h>
 #include <net/ip.h>
 #include <net/ipv6.h>
 #include <net/tcp.h>
@@ -28,8 +29,25 @@ enum learning_stage {
 
 static struct airoha_ppe *active_ppe;
 
-static void learn_rx(struct airoha_ppe *ppe, struct sk_buff *skb, u32 msg, u8 flags)
+static struct net_device *port_dev(struct net_device *dev, int port)
 {
+#if IS_ENABLED(CONFIG_NET_DSA)
+	struct dsa_port *dp;
+
+	if (port >= 0) {
+		if (!dev || !netdev_uses_dsa(dev))
+			return NULL;
+		dp = dsa_to_port(dev->dsa_ptr->ds, port);
+		return dp && dp->type == DSA_PORT_TYPE_USER ? dp->slave : NULL;
+	}
+#endif
+	return dev;
+}
+
+static void learn_rx(struct airoha_ppe *ppe, struct sk_buff *skb, u32 msg,
+		     u8 flags, int port, u16 wcid)
+{
+	struct net_device *in = port_dev(skb->dev, port);
 	u32 reason = FIELD_GET(AIROHA_RXD4_PPE_CPU_REASON, msg);
 	u32 slot = FIELD_GET(AIROHA_RXD4_FOE_ENTRY, msg);
 	struct airoha_skb_ext *ext;
@@ -41,24 +59,33 @@ static void learn_rx(struct airoha_ppe *ppe, struct sk_buff *skb, u32 msg, u8 fl
 	if (!ext)
 		return;
 	ext->generation = READ_ONCE(ppe->generation);
+	ext->in_ifindex = in && net_eq(dev_net(in), &init_net) ? in->ifindex : 0;
+	ext->in_dsa_port = port;
+	ext->src_wcid = wcid;
 	ext->ct_id = 0;
 	ext->slot = slot;
 	ext->reason = reason;
 	ext->stage = WIRED_RX | flags;
 }
 
-void airoha_ppe_rx(struct airoha_ppe *ppe, struct sk_buff *skb, u32 msg)
+void airoha_ppe_rx(struct airoha_ppe *ppe, struct sk_buff *skb, u32 msg, int port)
 {
-	learn_rx(ppe, skb, msg, 0);
+	learn_rx(ppe, skb, msg, 0, port, 0);
 }
 
-void airoha_ppe_rx_wlan(struct sk_buff *skb, u16 slot, u8 reason)
+void airoha_ppe_rx_wlan_sta(struct sk_buff *skb, u16 slot, u8 reason, u16 wcid)
 {
 	struct airoha_ppe *ppe = READ_ONCE(active_ppe);
 
 	if (ppe && READ_ONCE(ppe->wifi_enabled))
 		learn_rx(ppe, skb, slot | FIELD_PREP(AIROHA_RXD4_PPE_CPU_REASON, reason),
-			 WLAN_RX);
+			 WLAN_RX, -1, wcid);
+}
+EXPORT_SYMBOL_GPL(airoha_ppe_rx_wlan_sta);
+
+void airoha_ppe_rx_wlan(struct sk_buff *skb, u16 slot, u8 reason)
+{
+	airoha_ppe_rx_wlan_sta(skb, slot, reason, 0);
 }
 EXPORT_SYMBOL_GPL(airoha_ppe_rx_wlan);
 
@@ -133,6 +160,8 @@ static int remove_flow(struct airoha_ppe *ppe, struct airoha_flow *flow)
 		ppe->stats.bound_flows--;
 		if (flow->wifi)
 			ppe->stats.wifi_flows--;
+		if (flow->wifi_peer)
+			ppe->stats.wifi_peer_flows--;
 		if (nf_ct_l3num(flow->ct) == NFPROTO_IPV4)
 			ppe->stats.ipv4_flows--;
 		else
@@ -163,7 +192,9 @@ int airoha_ppe_remove_egress_flows(struct airoha_mac *mac)
 	return err;
 }
 
-static void flush_flows(struct airoha_ppe *ppe, bool wifi_only)
+enum flush_scope { FLUSH_ALL, FLUSH_WIFI, FLUSH_PEERS };
+
+static void flush_flows(struct airoha_ppe *ppe, enum flush_scope scope)
 {
 	struct airoha_flow *flow;
 	struct hlist_node *tmp;
@@ -172,19 +203,25 @@ static void flush_flows(struct airoha_ppe *ppe, bool wifi_only)
 	spin_lock_bh(&ppe->lock);
 	WRITE_ONCE(ppe->generation, ppe->generation + 1);
 	hash_for_each_safe(ppe->flows, bucket, tmp, flow, node)
-		if (!wifi_only || flow->wifi)
+		if (scope == FLUSH_ALL || (scope == FLUSH_WIFI && flow->wifi) ||
+		    (scope == FLUSH_PEERS && flow->wifi_peer))
 			remove_flow(ppe, flow);
 	spin_unlock_bh(&ppe->lock);
 }
 
 void airoha_ppe_flush(struct airoha_ppe *ppe)
 {
-	flush_flows(ppe, false);
+	flush_flows(ppe, FLUSH_ALL);
 }
 
 void airoha_ppe_flush_wifi(struct airoha_ppe *ppe)
 {
-	flush_flows(ppe, true);
+	flush_flows(ppe, FLUSH_WIFI);
+}
+
+void airoha_ppe_flush_peers(struct airoha_ppe *ppe)
+{
+	flush_flows(ppe, FLUSH_PEERS);
 }
 
 void airoha_ppe_evict_wlan(void)
@@ -446,6 +483,12 @@ static bool build_entry(struct airoha_foe_entry *entry, struct airoha_mac *mac,
 	return true;
 }
 
+static bool peer_allowed(u16 src_wcid, u16 dst_wcid, const struct ethhdr *eth)
+{
+	return src_wcid && src_wcid <= 255 && src_wcid != dst_wcid &&
+	       !ether_addr_equal(eth->h_source, eth->h_dest);
+}
+
 static bool match_key(struct airoha_foe_entry *hw, struct airoha_foe_entry *key)
 {
 	u32 mask = AIROHA_FOE_IB1_BIND_PACKET_TYPE | AIROHA_FOE_IB1_BIND_UDP;
@@ -468,12 +511,14 @@ static void bind_flow(struct airoha_ppe *ppe, struct nf_conn *ct, int dir,
 	struct airoha_flow *flow;
 	struct airoha_foe_entry *hw;
 	u32 hash = airoha_ppe_foe_get_entry_hash(entry);
+	bool peer = path && (ext->stage & WLAN_RX);
 	bool wifi = path || (ext->stage & WLAN_RX);
 	u16 slot = ext->slot;
 	u64 count;
 
 	spin_lock_bh(&ppe->lock);
-	if (!ppe->enabled || (wifi && !READ_ONCE(ppe->wifi_enabled)) ||
+	if (!ppe->enabled || (peer && !READ_ONCE(ppe->wifi_peer_enabled)) ||
+	    (wifi && !READ_ONCE(ppe->wifi_enabled)) ||
 	    ext->generation != ppe->generation ||
 	    (mac && READ_ONCE(mac->pon_update_blocked)) ||
 	    !eligible(ct) || ppe->owners[slot])
@@ -485,7 +530,8 @@ static void bind_flow(struct airoha_ppe *ppe, struct nf_conn *ct, int dir,
 	hash_for_each_possible(ppe->flows, flow, node, (unsigned long)ct) {
 		if (flow->ct != ct || flow->dir != dir)
 			continue;
-		if (flow->egress != mac || flow->bound || flow->wifi != wifi || flow->hash != hash)
+		if (flow->egress != mac || flow->bound || flow->wifi != wifi ||
+		    flow->wifi_peer != peer || flow->hash != hash)
 			goto out;
 		if (flow->slot == slot) {
 			struct airoha_foe_stats64 now;
@@ -516,6 +562,7 @@ static void bind_flow(struct airoha_ppe *ppe, struct nf_conn *ct, int dir,
 	nf_conntrack_get(&ct->ct_general);
 	flow->egress = mac;
 	flow->wifi = wifi;
+	flow->wifi_peer = peer;
 	flow->ct = ct;
 	flow->hash = hash;
 	flow->dir = dir;
@@ -558,6 +605,8 @@ commit:
 	ppe->stats.bound_flows++;
 	if (wifi)
 		ppe->stats.wifi_flows++;
+	if (peer)
+		ppe->stats.wifi_peer_flows++;
 	ppe->stats.offload_adds++;
 	if (nf_ct_l3num(ct) == NFPROTO_IPV4)
 		ppe->stats.ipv4_flows++;
@@ -585,10 +634,15 @@ static void learn_xmit(struct airoha_ppe *ppe, struct airoha_mac *mac,
 	int dir;
 
 	if (!ext || (ext->stage & ~WLAN_RX) != POST_NAT || !ppe ||
-	    (path && (ext->stage & WLAN_RX)) ||
 	    !net_eq(dev_net(skb->dev), &init_net) ||
 	    (mac && mac->id == AIROHA_GDM1_IDX && (!is_power_of_2(tag) || tag > BIT(5))) ||
-	    !wire_tuple(skb, &wire, &out) || !nf_ct_invert_tuple(&reverse, &out))
+	    !wire_tuple(skb, &wire, &out))
+		return;
+	if (path && (ext->stage & WLAN_RX) &&
+	    (!READ_ONCE(ppe->wifi_peer_enabled) ||
+	     !peer_allowed(ext->src_wcid, path->wcid, &wire.eth)))
+		return;
+	if (!nf_ct_invert_tuple(&reverse, &out))
 		return;
 	ct = nf_ct_get(skb, &info);
 	if (ct) {

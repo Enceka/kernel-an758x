@@ -656,6 +656,7 @@ int airoha_ppe_attach(struct airoha_npu *npu)
 	ppe->npu = npu;
 	ppe->min_pkts = 8;
 	ppe->wifi_enabled = true;
+	ppe->wifi_peer_enabled = true;
 	memset(ppe->foe, 0, PPE_ENTRIES * PPE_ENTRY_SIZE);
 	dma_wmb();
 	airoha_ppe_an7581_hw_init(eth);
