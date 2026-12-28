@@ -383,6 +383,10 @@ static int airoha_ppe_foe_entry_prepare(struct airoha_eth *eth,
 			if (!airoha_is_valid_gdm_dev(eth, dev))
 				return -EINVAL;
 
+			/* PON egress requires a bearer tag on every transmission. */
+			if (dev->pon)
+				return -EOPNOTSUPP;
+
 			port = dev->port;
 			if (dsa_port >= 0 || airoha_is_lan_gdm_dev(dev))
 				pse_port = port->id == 4 ? FE_PSE_PORT_GDM4
