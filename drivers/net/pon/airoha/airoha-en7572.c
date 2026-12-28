@@ -1041,13 +1041,27 @@ en7572_get_signal_status(struct airoha_pon_frontend *frontend,
 	return 0;
 }
 
+/* Caller holds en->lock. A0 and A2 serve different line modes. */
+static enum airoha_pon_frontend_calibration_state
+en7572_calibration_state(struct en7572 *en)
+{
+	int base = en->prepared ? en7572_bob_base(en->prepared_mode) : -EINVAL;
+
+	if ((base == EN7572_BOB_A0_BASE && en->bob_a0_valid) ||
+	    (base == EN7572_BOB_A2_BASE && en->bob_a2_valid) ||
+	    (base < 0 && en->bob_a0_valid && en->bob_a2_valid))
+		return AIROHA_PON_FRONTEND_CALIBRATION_READY;
+	if (base >= 0 || (!en->bob_a0_valid && !en->bob_a2_valid))
+		return AIROHA_PON_FRONTEND_CALIBRATION_MISSING;
+	return AIROHA_PON_FRONTEND_CALIBRATION_UNKNOWN;
+}
+
 static int
 en7572_get_diagnostics(struct airoha_pon_frontend *frontend,
                        struct airoha_pon_frontend_diagnostics *diagnostics)
 {
 	struct en7572 *en = airoha_pon_frontend_priv(frontend);
 	u16 temperature;
-	int bob_base;
 	int ret;
 
 	/* Registers 0x60–0x69 use SFF-8472 linear DDMI units. */
@@ -1074,20 +1088,7 @@ en7572_get_diagnostics(struct airoha_pon_frontend *frontend,
 		                     AIROHA_PON_FRONTEND_DIAG_TX_POWER |
 		                     AIROHA_PON_FRONTEND_DIAG_RX_POWER;
 		diagnostics->tx_gate_enabled = en->tx_gate_enabled;
-		bob_base = en->prepared ? en7572_bob_base(en->prepared_mode) :
-		                          -EINVAL;
-		if ((bob_base == EN7572_BOB_A0_BASE && en->bob_a0_valid) ||
-		    (bob_base == EN7572_BOB_A2_BASE && en->bob_a2_valid) ||
-		    (bob_base < 0 && en->bob_a0_valid && en->bob_a2_valid))
-			diagnostics->calibration =
-				AIROHA_PON_FRONTEND_CALIBRATION_READY;
-		else if (bob_base >= 0 ||
-		         (!en->bob_a0_valid && !en->bob_a2_valid))
-			diagnostics->calibration =
-				AIROHA_PON_FRONTEND_CALIBRATION_MISSING;
-		else
-			diagnostics->calibration =
-				AIROHA_PON_FRONTEND_CALIBRATION_UNKNOWN;
+		diagnostics->calibration = en7572_calibration_state(en);
 	}
 	mutex_unlock(&en->lock);
 
@@ -1388,8 +1389,55 @@ static ssize_t model_show(struct device *dev, struct device_attribute *attr,
 }
 static DEVICE_ATTR_RO(model);
 
+static ssize_t calibration_show(struct device *dev,
+                                struct device_attribute *attr, char *buf)
+{
+	struct airoha_pon_frontend *frontend = dev_get_drvdata(dev);
+	enum airoha_pon_frontend_calibration_state state;
+	struct en7572 *en;
+
+	if (!frontend)
+		return -ENODEV;
+	en = airoha_pon_frontend_priv(frontend);
+	mutex_lock(&en->lock);
+	state = en7572_calibration_state(en);
+	mutex_unlock(&en->lock);
+
+	switch (state) {
+	case AIROHA_PON_FRONTEND_CALIBRATION_READY:
+		return scnprintf(buf, PAGE_SIZE, "ready\n");
+	case AIROHA_PON_FRONTEND_CALIBRATION_MISSING:
+		return scnprintf(buf, PAGE_SIZE, "missing\n");
+	default:
+		return scnprintf(buf, PAGE_SIZE, "unknown\n");
+	}
+}
+static DEVICE_ATTR_RO(calibration);
+
+static ssize_t ddm_show(struct device *dev, struct device_attribute *attr,
+                        char *buf)
+{
+	struct airoha_pon_frontend *frontend = dev_get_drvdata(dev);
+	struct airoha_pon_frontend_diagnostics diag = {};
+	int ret;
+
+	if (!frontend)
+		return -ENODEV;
+	ret = en7572_get_diagnostics(frontend, &diag);
+	if (ret)
+		return ret;
+	return scnprintf(
+		buf, PAGE_SIZE,
+		"temperature_8472=%d\nvoltage_8472=%u\ntx_bias_8472=%u\ntx_power_8472=%u\nrx_power_8472=%u\ntx_gate_enabled=%u\n",
+		diag.temperature, diag.voltage, diag.tx_bias, diag.tx_power,
+		diag.rx_power, diag.tx_gate_enabled ? 1U : 0U);
+}
+static DEVICE_ATTR_RO(ddm);
+
 static struct attribute *en7572_attrs[] = {
 	&dev_attr_model.attr,
+	&dev_attr_calibration.attr,
+	&dev_attr_ddm.attr,
 	NULL,
 };
 ATTRIBUTE_GROUPS(en7572);
