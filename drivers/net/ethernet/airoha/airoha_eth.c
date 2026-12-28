@@ -1913,13 +1913,16 @@ static void airoha_mac_config(struct phylink_config *config, unsigned int mode,
 			      const struct phylink_link_state *state)
 {
 	struct airoha_mac *mac = container_of(config, struct airoha_mac, config);
-	u32 tx = state->speed == SPEED_2500 ? 2 : 1;
-	u32 rx = state->speed == SPEED_2500 ? 1 : 0;
+	/* Rate-adapting PHYs keep the host SerDes at 2500BASE-X. */
+	int speed = state->interface == PHY_INTERFACE_MODE_2500BASEX ?
+		    SPEED_2500 : state->speed;
+	u32 tx = speed == SPEED_2500 ? 2 : 1;
+	u32 rx = speed == SPEED_2500 ? 1 : 0;
 
 	if (!mac->pcs)
 		return;
-	if (state->link && airoha_pcs_config(mac->pcs, state->speed)) {
-		dev_err(mac->eth->dev, "failed to set PCS speed %d\n", state->speed);
+	if (state->link && airoha_pcs_config(mac->pcs, speed)) {
+		dev_err(mac->eth->dev, "failed to set PCS speed %d\n", speed);
 		return;
 	}
 	airoha_fe_rmw(mac->eth, REG_FE_GDM4_TMBI_FRAG, GDM4_SGMII0_TX_FRAG_SIZE_MASK,
