@@ -378,6 +378,8 @@ static struct pinctrl_pin_desc pinctrl_pins[] = {
 };
 
 static const int pon_pins[] = { 49, 50, 51, 52, 53, 54 };
+/* On boards with an optical frontend, GPIO38 (pin 51) drives TX_DISABLE. */
+static const int pon_tx_disable_gpio_pins[] = { 49, 50, 52, 53, 54 };
 static const int pon_tod_1pps_pins[] = { 46 };
 static const int gsw_tod_1pps_pins[] = { 46 };
 static const int sipo_pins[] = { 16, 17 };
@@ -470,6 +472,7 @@ static const int pcie_reset2_pins[] = { 62 };
 
 static const struct pingroup pinctrl_groups[] = {
 	PINCTRL_PIN_GROUP("pon", pon),
+	PINCTRL_PIN_GROUP("pon_tx_disable_gpio", pon_tx_disable_gpio),
 	PINCTRL_PIN_GROUP("pon_tod_1pps", pon_tod_1pps),
 	PINCTRL_PIN_GROUP("gsw_tod_1pps", gsw_tod_1pps),
 	PINCTRL_PIN_GROUP("sipo", sipo),
@@ -557,7 +560,7 @@ static const struct pingroup pinctrl_groups[] = {
 	PINCTRL_PIN_GROUP("pcie_reset2", pcie_reset2),
 };
 
-static const char *const pon_groups[] = { "pon" };
+static const char *const pon_groups[] = { "pon", "pon_tx_disable_gpio" };
 static const char *const tod_1pps_groups[] = {
 	"pon_tod_1pps", "gsw_tod_1pps"
 };
@@ -621,6 +624,15 @@ static const char *const phy4_led1_groups[] = {
 static const struct airoha_pinctrl_func_group pon_func_group[] = {
 	{
 		.name = "pon",
+		.regmap[0] = {
+			AIROHA_FUNC_MUX,
+			REG_GPIO_PON_MODE,
+			GPIO_PON_MODE_MASK,
+			GPIO_PON_MODE_MASK
+		},
+		.regmap_size = 1,
+	}, {
+		.name = "pon_tx_disable_gpio",
 		.regmap[0] = {
 			AIROHA_FUNC_MUX,
 			REG_GPIO_PON_MODE,

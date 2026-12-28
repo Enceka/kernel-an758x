@@ -81,7 +81,7 @@ patternProperties:
             then:
               properties:
                 groups:
-                  enum: [pon]
+                  enum: [pon, pon_tx_disable_gpio]
           - if:
               properties:
                 function:
