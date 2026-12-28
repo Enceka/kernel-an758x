@@ -57,6 +57,11 @@ config SPI_MEM
 
 comment "SPI Master Controller Drivers"
 
+config SPI_AIROHA_SNFI
+	tristate "Airoha EN7581 SPI NAND controller"
+	depends on OF && SPI_MEM && HAS_DMA
+	select REGMAP_MMIO
+
 config SPI_ALTERA
 	tristate "Altera SPI Controller"
 	help
