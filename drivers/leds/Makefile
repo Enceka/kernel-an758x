@@ -31,6 +31,7 @@ obj-$(CONFIG_LEDS_SUNFIRE)		+= leds-sunfire.o
 obj-$(CONFIG_LEDS_PCA9532)		+= leds-pca9532.o
 obj-$(CONFIG_LEDS_GPIO_REGISTER)	+= leds-gpio-register.o
 obj-$(CONFIG_LEDS_GPIO)			+= leds-gpio.o
+obj-$(CONFIG_LEDS_ROUTEROS_GROUP)	+= leds-routeros-group.o
 obj-$(CONFIG_LEDS_RB)			+= leds-rb.o
 obj-$(CONFIG_LEDS_CCR)			+= leds-ccr.o
 obj-$(CONFIG_LEDS_RB_PPC)		+= leds-rbppc.o

@@ -328,6 +328,13 @@ config LEDS_GPIO
 	  defined as platform devices and/or OpenFirmware platform devices.
 	  The code to use these bindings can be selected below.
 
+config LEDS_ROUTEROS_GROUP
+	tristate "RouterOS LED groups"
+	depends on ROUTEROS_725_ABI && LEDS_CLASS && LEDS_TRIGGERS
+	help
+	  Provide group LEDs and ordered output triggers for RouterOS
+	  /system/leds actions that drive one or more panel LEDs.
+
 config LEDS_CCR
 	tristate "LED Support for CCR"
 	depends on LEDS_CLASS && TILE
