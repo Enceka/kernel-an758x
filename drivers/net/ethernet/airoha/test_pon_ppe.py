@@ -60,9 +60,9 @@ struct nf_conntrack_tuple { struct endpoint src, dst; };
 #define is_valid_ether_addr(addr) (!((addr)[0] & 1))
 #define nf_ct_get_tuplepr(skb,off,family,net,tuple) \
     ((tuple)->src.l3num = (family), (off) == (skb)->len)
-static int skb_copy_bits(struct sk_buff *skb, size_t offset, void *dst, size_t size)
+static int skb_copy_bits(const struct sk_buff *skb, ptrdiff_t offset, void *dst, size_t size)
 {
-    if (offset + size > skb->len)
+    if (offset + (ptrdiff_t)size > (ptrdiff_t)skb->len)
         return -1;
     memcpy(dst, skb->data + offset, size);
     return 0;
@@ -81,6 +81,7 @@ production = [
     section("airoha_eth.h", "#define AIROHA_PON_QDMA_GEM_MASK", "/* NAPI completes"),
     section("airoha_eth.h", "static inline u32 airoha_pon_select_flow", "\n#ifdef"),
     section("airoha_ppe.h", "#define PPE_COUNT", "struct airoha_foe_stats {"),
+    section("airoha_ppe_nf.c", "static u16 ingress_proto", "static void learn_rx"),
     section("airoha_ppe_nf.c", "struct wire_header {", "static bool match_key"),
 ]
 
@@ -96,8 +97,110 @@ static void check_bearer(struct airoha_foe_entry *entry, u16 gem, u8 channel)
     assert(ip->l2.common.etype == gem);
 }
 
+static void check_ingress(void)
+{
+    u8 frame[ETH_HLEN + 8] = {0};
+    struct sk_buff skb = {frame, sizeof(frame), 0};
+    u16 vlan;
+
+    frame[12] = 0x81;
+    frame[15] = 100;
+    frame[16] = 0x08;
+    assert(ingress_proto(&skb, true, -1, &vlan) == ETH_P_IP && vlan == 100);
+    skb.data += ETH_HLEN;
+    skb.len -= ETH_HLEN;
+    assert(ingress_proto(&skb, false, -1, &vlan) == ETH_P_IP && vlan == 100);
+    memmove(frame + 16, frame + 12, 6);
+    assert(ingress_proto(&skb, false, 1, &vlan) == ETH_P_IP && vlan == 100);
+    frame[19] = 0;
+    assert(!ingress_proto(&skb, false, 1, &vlan));
+    skb.len--;
+    assert(!ingress_proto(&skb, false, 1, &vlan));
+    puts("PASS WLAN, GDM4 and DSA ingress offsets, priority-only and short tags");
+}
+
+static void check_l2b(void)
+{
+    const struct airoha_foe_entry learned = {
+        .ib1 = AIROHA_FOE_IB1_UNBIND_PREBIND |
+               FIELD_PREP(AIROHA_FOE_IB1_BIND_STATE, AIROHA_FOE_STATE_UNBIND) |
+               FIELD_PREP(AIROHA_FOE_IB1_BIND_PACKET_TYPE, PPE_PKT_TYPE_BRIDGE) |
+               FIELD_PREP(AIROHA_FOE_IB1_UNBIND_PACKETS, 8),
+        .l2b = {
+            .dest_mac_hi = 0x02112233, .dest_mac_lo = 0x4455,
+            .src_mac_hi = 0x02667788, .src_mac_lo = 0x99aa,
+            .key = 0xa5abcdef, .ingress_vlan = 100,
+        },
+    };
+    struct wire_header wire = {
+        .eth = {.h_dest = {2,17,34,51,68,85}, .h_source = {2,102,119,136,153,170}},
+        .layers = 1, .vlan = {100},
+    };
+    struct airoha_mac mac = {.id = 1};
+    struct airoha_wlan_path wed = {.wdma_idx = 1, .band = 1, .wcid = 211, .bss_idx = 9};
+    struct airoha_foe_entry entry = learned;
+
+    assert(offsetof(struct airoha_foe_entry, l2b.src_mac_hi) == 16);
+    assert(offsetof(struct airoha_foe_entry, l2b.data) == 40);
+    assert(offsetof(struct airoha_foe_entry, l2b.ib2) == 44);
+    assert(offsetof(struct airoha_foe_entry, l2b.vlan1) == 48);
+    assert(sizeof(entry) == 80);
+    puts("PASS L2B offsets 16/40/44/48, FOE size 80");
+
+    assert(!build_l2b(&entry, &mac, &wire, 2, NULL, false, 9));
+    entry.ib1 ^= BIT(25);
+    assert(!build_l2b(&entry, &mac, &wire, 2, NULL, false, 8));
+    entry = learned;
+    wire.vlan[0]++;
+    assert(!build_l2b(&entry, &mac, &wire, 2, NULL, false, 8));
+    wire.vlan[0]--;
+    wire.eth.h_source[5]++;
+    assert(!build_l2b(&entry, &mac, &wire, 2, NULL, false, 8));
+    wire.eth.h_source[5]--;
+    wire.eth.h_dest[1]++;
+    assert(!build_l2b(&entry, &mac, &wire, 2, NULL, false, 8));
+    wire.eth.h_dest[1]--;
+    puts("PASS L2B rejects low rate, wrong type, VLAN and MAC rewrites");
+
+    for (unsigned port = 1; port <= 4; port++) {
+        entry = learned;
+        assert(build_l2b(&entry, &mac, &wire, BIT(port), NULL, false, 8));
+        assert(!memcmp(entry.d, learned.d, 36));
+        assert(!(entry.ib1 & AIROHA_FOE_IB1_BIND_TTL));
+        assert(FIELD_GET(AIROHA_FOE_IB1_BIND_STATE, entry.ib1) == AIROHA_FOE_STATE_BIND);
+        assert(FIELD_GET(AIROHA_FOE_IB2_PSE_PORT, entry.l2b.ib2) == 1);
+        assert(FIELD_GET(AIROHA_FOE_IB2_NBQ, entry.l2b.ib2) == port);
+        assert(FIELD_GET(AIROHA_FOE_CHANNEL, entry.l2b.data) == port % 4);
+        assert(entry.l2b.etype == BIT(port) && entry.l2b.vlan1 == 100);
+        assert(!build_l2b(&entry, &mac, &wire, BIT(port), NULL, false, 8));
+        entry = learned;
+        entry.l2b.ingress_vlan = wire.layers = wire.vlan[0] = 0;
+        assert(build_l2b(&entry, &mac, &wire, BIT(port), NULL, false, 8));
+        assert(entry.l2b.etype == (BIT(15) | BIT(port)));
+        wire.layers = 1;
+        wire.vlan[0] = 100;
+    }
+    puts("PASS L2B preserves learned key and TTL, tagged/untagged GDM1 DSA ports 1-4");
+    entry = learned;
+    mac.id = 4;
+    mac.pcs = true;
+    assert(build_l2b(&entry, &mac, &wire, 0, NULL, true, 8));
+    assert(FIELD_GET(AIROHA_FOE_IB2_PSE_PORT, entry.l2b.ib2) == 9);
+    assert(entry.l2b.etype == ETH_P_IPV6 && !(entry.ib1 & AIROHA_FOE_IB1_BIND_TTL));
+    entry = learned;
+    assert(build_l2b(&entry, NULL, &wire, 0, &wed, false, 8));
+    assert(FIELD_GET(AIROHA_FOE_IB2_PSE_PORT, entry.l2b.ib2) == 3);
+    assert(FIELD_GET(AIROHA_FOE_IB2_NBQ, entry.l2b.ib2) == 3);
+    assert(FIELD_GET(AIROHA_FOE_CHANNEL, entry.l2b.data) == 9);
+    assert(entry.l2b.etype == ((211 << 6) | 9));
+    assert(!memcmp(entry.d, learned.d, 36));
+    puts("PASS L2B GDM4 IPv6 and GDM3 WED WCID 211 BSS 9");
+}
+
 int main(void)
 {
+    check_ingress();
+    check_l2b();
     u8 frame[] = {2,1,2,3,4,5, 2,6,7,8,9,10, 0x81,0, 0xa0,100,
                   0x88,0x64, 0x11,0, 0x12,0x34, 0,2, 0,0x21};
     struct sk_buff skb = {frame, sizeof(frame), 0};
