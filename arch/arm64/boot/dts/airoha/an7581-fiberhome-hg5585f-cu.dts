@@ -1,0 +1,23 @@
+// SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+/dts-v1/;
+
+#include "an7581-fiberhome-hg5585f-common.dtsi"
+
+/ {
+	model = "FiberHome HG5585F-CU";
+	compatible = "fiberhome,hg5585f-cu", "airoha,en7581";
+};
+
+&gdm4 {
+	status = "disabled";
+};
+
+&gsw_port1 {
+	label = "lan1";
+	ros-name = "ether1";
+	status = "okay";
+};
+
+&gsw_phy1 {
+	status = "okay";
+};

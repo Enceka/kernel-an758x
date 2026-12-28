@@ -1,0 +1,252 @@
+// SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+#include "an7581.dtsi"
+#include "an7581-usb.dtsi"
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/input/input.h>
+
+/ {
+	aliases {
+		serial0 = &uart1;
+	};
+
+	chosen {
+		bootargs = "console=ttyS0,115200 earlycon loglevel=7 brd.max_part=8 ubi.mtd=ubi";
+		stdout-path = "serial0:115200n8";
+	};
+
+	memory@80000000 {
+		device_type = "memory";
+		reg = <0 0x80000000 0 0x20000000>;
+	};
+
+	leds {
+		compatible = "gpio-leds";
+
+		pwr-led {
+			ros-name = "pwr-led";
+			ros-trigger = "on";
+			gpios = <&en7581_pinctrl 17 GPIO_ACTIVE_LOW>;
+			default-state = "on";
+		};
+
+		pon-registration {
+			label = "pon-registration";
+			gpios = <&en7581_pinctrl 18 GPIO_ACTIVE_LOW>;
+			linux,default-trigger = "pon1-registration";
+		};
+
+		pon-los {
+			label = "pon-los";
+			gpios = <&en7581_pinctrl 19 GPIO_ACTIVE_LOW>;
+			linux,default-trigger = "pon1-los";
+		};
+
+		pon-online {
+			label = "pon-online";
+			gpios = <&en7581_pinctrl 20 GPIO_ACTIVE_LOW>;
+			linux,default-trigger = "pon1-online";
+		};
+
+		wlan-led {
+			ros-name = "wlan-led";
+			gpios = <&en7581_pinctrl 15 GPIO_ACTIVE_LOW>;
+		};
+
+		port2-led {
+			ros-name = "port2-led";
+			gpios = <&en7581_pinctrl 34 GPIO_ACTIVE_LOW>;
+		};
+	};
+
+	keys {
+		compatible = "gpio-keys";
+
+		key-reset {
+			label = "reset";
+			gpios = <&en7581_pinctrl 0 GPIO_ACTIVE_LOW>;
+			linux,code = <KEY_RESTART>;
+			debounce-interval = <60>;
+		};
+	};
+};
+
+&en7581_pinctrl {
+	gpio-ranges = <&en7581_pinctrl 0 13 50>;
+	airoha,chip-scu = <&chip_scu>;
+
+	pon_pins: pon-pins {
+		mux {
+			/* Leave GPIO38/TX_DISABLE under optical frontend control. */
+			function = "pon";
+			groups = "pon_tx_disable_gpio";
+		};
+	};
+
+	mdio_pins: mdio-pins {
+		mux {
+			function = "mdio";
+			groups = "mdio";
+		};
+	};
+
+	gswp2_led_pins: gswp2-led-pins {
+		mux {
+			function = "phy2_led0";
+			pins = "gpio44";
+		};
+	};
+
+	gswp3_led_pins: gswp3-led-pins {
+		mux {
+			function = "phy3_led0";
+			pins = "gpio45";
+		};
+	};
+
+	gswp4_led_pins: gswp4-led-pins {
+		mux {
+			function = "phy4_led0";
+			pins = "gpio46";
+		};
+	};
+
+	pcie0_rst_pins: pcie0-rst-pins {
+		conf {
+			pins = "pcie_reset0";
+			drive-open-drain = <1>;
+		};
+	};
+
+	pcie1_rst_pins: pcie1-rst-pins {
+		conf {
+			pins = "pcie_reset1";
+			drive-open-drain = <1>;
+		};
+	};
+};
+
+&switch {
+	pinctrl-names = "default";
+	pinctrl-0 = <&mdio_pins>;
+};
+
+&mdio {
+	en8811: ethernet-phy@f {
+		compatible = "ethernet-phy-id03a2.a411";
+		reg = <0xf>;
+		reset-gpios = <&en7581_pinctrl 31 GPIO_ACTIVE_LOW>;
+		reset-assert-us = <10000>;
+		reset-deassert-us = <20000>;
+	};
+};
+
+&gdm4 {
+	phy-handle = <&en8811>;
+	phy-mode = "2500base-x";
+	ros-name = "ether1";
+	status = "okay";
+};
+
+&i2c0 {
+	status = "okay";
+
+	en7572: optical-front-end@50 {
+		compatible = "airoha,en7572";
+		reg = <0x50>;
+		nvmem-cells = <&pon_calibration>;
+		nvmem-cell-names = "calibration";
+		tx-disable-gpios = <&en7581_pinctrl 38 GPIO_ACTIVE_HIGH>;
+		status = "okay";
+	};
+};
+
+&pon_pcs {
+	status = "okay";
+};
+
+&xpon_mac {
+	pinctrl-names = "default";
+	pinctrl-0 = <&pon_pins>;
+	optical-front-end = <&en7572>;
+	data-path = <&gdm2>;
+	nvmem-cells = <&pon_serial>;
+	nvmem-cell-names = "pon-serial";
+	status = "okay";
+};
+
+&gdm2 {
+	ros-name = "pon1";
+	airoha,pon-data-path;
+	status = "okay";
+};
+
+&gsw_port2 {
+	label = "lan2";
+	ros-name = "ether2";
+};
+
+&gsw_port3 {
+	label = "lan3";
+	ros-name = "ether3";
+};
+
+&gsw_port4 {
+	label = "lan4";
+	ros-name = "ether4";
+};
+
+&gsw_phy2 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&gswp2_led_pins>;
+};
+
+&gsw_phy3 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&gswp3_led_pins>;
+};
+
+&gsw_phy4 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&gswp4_led_pins>;
+};
+
+&{/soc/spi@1fa10000} {
+	status = "okay";
+};
+
+&spi_nand {
+	nand-ecc-engine = <&spi_nand>;
+
+	partitions {
+		compatible = "fixed-partitions";
+		#address-cells = <1>;
+		#size-cells = <1>;
+
+		partition@0 {
+			label = "bl2";
+			reg = <0x00000000 0x00020000>;
+			read-only;
+		};
+
+		partition@20000 {
+			label = "ubi";
+			reg = <0x00020000 0x00000000>;
+
+			volumes {
+				ubi_factory: ubi-volume-factory {
+					volname = "factory";
+					#address-cells = <1>;
+					#size-cells = <1>;
+				};
+			};
+		};
+	};
+};
+
+#include "an7581-mt7916.dtsi"
+
+&mt7916 {
+	mediatek,eeprom-merge-otp;
+	#address-cells = <1>;
+	#size-cells = <0>;
+};

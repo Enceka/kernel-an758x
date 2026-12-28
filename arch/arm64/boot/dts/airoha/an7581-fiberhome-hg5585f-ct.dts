@@ -1,0 +1,27 @@
+// SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+/dts-v1/;
+
+#include "an7581-fiberhome-hg5585f-common.dtsi"
+
+/ {
+	model = "FiberHome HG5585F-CT";
+	compatible = "fiberhome,hg5585f-ct", "airoha,en7581";
+};
+
+&mdio {
+	/* Supply the ID so phylib releases reset before the first MDIO read. */
+	gpy211: ethernet-phy@7 {
+		compatible = "ethernet-phy-id67c9.de10";
+		reg = <7>;
+		reset-gpios = <&en7581_pinctrl 34 GPIO_ACTIVE_LOW>;
+		reset-assert-us = <100000>;
+		reset-deassert-us = <100000>;
+	};
+};
+
+&gdm4 {
+	phy-handle = <&gpy211>;
+	phy-mode = "2500base-x";
+	ros-name = "ether1";
+	status = "okay";
+};

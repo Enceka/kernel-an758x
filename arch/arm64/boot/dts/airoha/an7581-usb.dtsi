@@ -1,0 +1,39 @@
+// SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+
+/ {
+	usb_3v3: regulator-usb-3v3 {
+		compatible = "regulator-fixed";
+		regulator-name = "usb-3.3V";
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+		regulator-always-on;
+	};
+
+	usb_vbus: regulator-usb-vbus {
+		compatible = "regulator-fixed";
+		regulator-name = "usb-vbus";
+		regulator-min-microvolt = <5000000>;
+		regulator-max-microvolt = <5000000>;
+		regulator-always-on;
+	};
+};
+
+&usb0 {
+	vusb33-supply = <&usb_3v3>;
+	vbus-supply = <&usb_vbus>;
+};
+
+/* All four boards route only the USB2 pair from controller 1. */
+&usb1 {
+	vusb33-supply = <&usb_3v3>;
+	vbus-supply = <&usb_vbus>;
+	phys = <&usb1_phy PHY_TYPE_USB2>;
+	mediatek,u3p-dis-msk = <1>;
+	status = "okay";
+};
+
+&usb1_phy {
+	/delete-property/ airoha,serdes-port;
+	/delete-property/ airoha,scu;
+	status = "okay";
+};

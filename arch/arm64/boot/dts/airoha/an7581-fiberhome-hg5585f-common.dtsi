@@ -1,0 +1,279 @@
+// SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+#include "an7581.dtsi"
+#include "an7581-usb.dtsi"
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/input/input.h>
+
+/ {
+	aliases {
+		serial0 = &uart1;
+	};
+
+	chosen {
+		bootargs = "console=ttyS0,115200 earlycon loglevel=7 brd.max_part=8 ubi.mtd=ubi";
+		stdout-path = "serial0:115200n8";
+	};
+
+	memory@80000000 {
+		device_type = "memory";
+		reg = <0 0x80000000 0 0x20000000>;
+	};
+
+	leds {
+		compatible = "gpio-leds";
+
+		pon-registration {
+			label = "pon-registration";
+			gpios = <&en7581_pinctrl 14 GPIO_ACTIVE_LOW>;
+			linux,default-trigger = "pon1-registration";
+		};
+
+		pon-los {
+			label = "pon-los";
+			gpios = <&en7581_pinctrl 16 GPIO_ACTIVE_LOW>;
+			linux,default-trigger = "pon1-los";
+		};
+
+		pon-online {
+			label = "pon-online";
+			gpios = <&en7581_pinctrl 5 GPIO_ACTIVE_LOW>;
+			linux,default-trigger = "pon1-online";
+		};
+
+		pwr-led {
+			ros-name = "pwr-led";
+			ros-trigger = "on";
+			gpios = <&en7581_pinctrl 13 GPIO_ACTIVE_LOW>;
+			default-state = "on";
+		};
+
+		wlan-led {
+			ros-name = "wlan-led";
+			gpios = <&en7581_pinctrl 15 GPIO_ACTIVE_LOW>;
+		};
+
+		phone-led {
+			ros-name = "phone-led";
+			gpios = <&en7581_pinctrl 0 GPIO_ACTIVE_LOW>;
+		};
+
+		/* USB1 is fitted on stock CT boards. USB2 needs the SuperSpeed mod. */
+		port1-led {
+			ros-name = "port1-led";
+			gpios = <&en7581_pinctrl 6 GPIO_ACTIVE_LOW>;
+		};
+
+		port2-led {
+			ros-name = "port2-led";
+			gpios = <&en7581_pinctrl 8 GPIO_ACTIVE_LOW>;
+		};
+
+		ether1-led {
+			ros-name = "ether1-led";
+			ros-trigger = "iface-act";
+			ros-iface = "ether1";
+			gpios = <&en7581_pinctrl 43 GPIO_ACTIVE_LOW>;
+		};
+
+		ether2-led {
+			ros-name = "ether2-led";
+			ros-trigger = "iface-act";
+			ros-iface = "ether2";
+			gpios = <&en7581_pinctrl 44 GPIO_ACTIVE_LOW>;
+		};
+
+		ether3-led {
+			ros-name = "ether3-led";
+			ros-trigger = "iface-act";
+			ros-iface = "ether3";
+			gpios = <&en7581_pinctrl 45 GPIO_ACTIVE_LOW>;
+		};
+
+		ether4-led {
+			ros-name = "ether4-led";
+			ros-trigger = "iface-act";
+			ros-iface = "ether4";
+			gpios = <&en7581_pinctrl 46 GPIO_ACTIVE_LOW>;
+		};
+	};
+
+	keys {
+		compatible = "gpio-keys";
+
+		reset {
+			label = "reset";
+			linux,code = <KEY_RESTART>;
+			gpios = <&en7581_pinctrl 35 GPIO_ACTIVE_LOW>;
+		};
+	};
+};
+
+&usb0 {
+	status = "okay";
+};
+
+&usb0_phy {
+	status = "okay";
+};
+
+&en7581_pinctrl {
+	gpio-ranges = <&en7581_pinctrl 0 13 50>;
+	airoha,chip-scu = <&chip_scu>;
+
+	pon_pins: pon-pins {
+		mux {
+			/* Leave GPIO38/TX_DISABLE under optical frontend control. */
+			function = "pon";
+			groups = "pon_tx_disable_gpio";
+		};
+	};
+
+	mdio_pins: mdio-pins {
+		mux {
+			function = "mdio";
+			groups = "mdio";
+		};
+	};
+
+	pnand_pins: pnand-pins {
+		mux {
+			function = "pnand";
+			groups = "pnand";
+		};
+	};
+
+	pcie0_rst_pins: pcie0-rst-pins {
+		conf {
+			pins = "pcie_reset0";
+			drive-open-drain = <1>;
+		};
+	};
+
+	pcie1_rst_pins: pcie1-rst-pins {
+		conf {
+			pins = "pcie_reset1";
+			drive-open-drain = <1>;
+		};
+	};
+};
+
+&switch {
+	pinctrl-names = "default";
+	pinctrl-0 = <&mdio_pins>;
+};
+
+&i2c0 {
+	status = "okay";
+
+	hg5585f_bosa: optical-front-end@51 {
+		/* Board data identifies either GN or UX compatible optical frontends. */
+		compatible = "fiberhome,hg5x-bosa", "airoha,paged-bosa";
+		reg = <0x51>;
+		fiberhome,ben-active-high;
+		nvmem-cells = <&pon_calibration>;
+		nvmem-cell-names = "calibration";
+		tx-disable-gpios = <&en7581_pinctrl 38 GPIO_ACTIVE_HIGH>;
+		status = "okay";
+	};
+};
+
+&pon_pcs {
+	status = "okay";
+};
+
+&xpon_mac {
+	pinctrl-names = "default";
+	pinctrl-0 = <&pon_pins>;
+	optical-front-end = <&hg5585f_bosa>;
+	data-path = <&gdm2>;
+	nvmem-cells = <&fiberhome_pon_serial>;
+	nvmem-cell-names = "pon-serial";
+	status = "okay";
+};
+
+&gdm2 {
+	ros-name = "pon1";
+	nvmem-cells = <&fiberhome_base_mac>;
+	nvmem-cell-names = "mac-address";
+	airoha,pon-data-path;
+	status = "okay";
+};
+
+&gsw_port2 {
+	label = "lan2";
+	ros-name = "ether2";
+};
+
+&gsw_port3 {
+	label = "lan3";
+	ros-name = "ether3";
+};
+
+&gsw_port4 {
+	label = "lan4";
+	ros-name = "ether4";
+};
+
+&pnand_ecc {
+	status = "okay";
+};
+
+&pnand {
+	pinctrl-names = "default";
+	pinctrl-0 = <&pnand_pins>;
+	status = "okay";
+
+	nand@0 {
+		reg = <0>;
+		nand-bus-width = <8>;
+		nand-ecc-mode = "hw";
+
+		partitions {
+			compatible = "fixed-partitions";
+			#address-cells = <1>;
+			#size-cells = <1>;
+
+			partition@0 {
+				label = "bl2";
+				reg = <0x00000000 0x00020000>;
+				read-only;
+			};
+
+			partition@20000 {
+				label = "ubi";
+				reg = <0x00020000 0x00000000>;
+
+				volumes {
+					ubi_factory: ubi-volume-factory {
+						volname = "factory";
+						#address-cells = <1>;
+						#size-cells = <1>;
+
+						pon_calibration: calibration@0 {
+							reg = <0x0 0x800>;
+						};
+
+						fiberhome_base_mac: mac-address@2000 {
+							reg = <0x2000 0x6>;
+						};
+
+						fiberhome_pon_serial: pon-serial@2010 {
+							reg = <0x2010 0x8>;
+						};
+
+						wifi_eeprom: eeprom@1000 {
+							reg = <0x1000 0x1000>;
+						};
+					};
+				};
+			};
+		};
+	};
+};
+
+#include "an7581-mt7916.dtsi"
+
+&mt7916 {
+	nvmem-cells = <&wifi_eeprom>;
+	nvmem-cell-names = "eeprom";
+};

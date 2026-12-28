@@ -1,0 +1,104 @@
+// SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+/dts-v1/;
+
+/memreserve/ 0x80000000 0x200000;
+
+#include "an7581-spinand-en8811h.dtsi"
+
+/ {
+	model = "ZNXT ZN515XG-D";
+	compatible = "znxt,zn515xg-d", "airoha,an7581", "airoha,en7581";
+
+	keys {
+		key-wifi {
+			label = "wifi";
+			gpios = <&en7581_pinctrl 4 GPIO_ACTIVE_LOW>;
+			linux,code = <KEY_RFKILL>;
+			debounce-interval = <60>;
+		};
+	};
+
+	leds {
+		port1-led {
+			ros-name = "port1-led";
+			gpios = <&en7581_pinctrl 35 GPIO_ACTIVE_LOW>;
+		};
+
+		phone-led {
+			ros-name = "phone-led";
+			gpios = <&en7581_pinctrl 24 GPIO_ACTIVE_LOW>;
+		};
+	};
+};
+
+&usb0 {
+	status = "okay";
+};
+
+&usb0_phy {
+	status = "okay";
+};
+
+&spi_nand {
+	compatible = "esmt,f50l2g41xa", "spi-nand";
+};
+
+&ubi_factory {
+	macaddr_factory: mac-address@141024 {
+		compatible = "mac-base";
+		#nvmem-cell-cells = <1>;
+		reg = <0x141024 0xc>;
+	};
+
+	pon_serial: pon-serial@141063 {
+		reg = <0x141063 0xc>;
+	};
+
+	pon_calibration: calibration@1c0400 {
+		reg = <0x1c0400 0x200>;
+	};
+};
+
+&gdm1 {
+	nvmem-cells = <&macaddr_factory 0>;
+	nvmem-cell-names = "mac-address";
+};
+
+&gdm2 {
+	nvmem-cells = <&macaddr_factory 0>;
+	nvmem-cell-names = "mac-address";
+};
+
+&gdm4 {
+	nvmem-cells = <&macaddr_factory 1>;
+	nvmem-cell-names = "mac-address";
+};
+
+&gsw_port2 {
+	nvmem-cells = <&macaddr_factory 6>;
+	nvmem-cell-names = "mac-address";
+};
+
+&gsw_port3 {
+	nvmem-cells = <&macaddr_factory 7>;
+	nvmem-cell-names = "mac-address";
+};
+
+&gsw_port4 {
+	nvmem-cells = <&macaddr_factory 8>;
+	nvmem-cell-names = "mac-address";
+};
+
+&mt7916 {
+	band@0 {
+		reg = <0>;
+		nvmem-cells = <&macaddr_factory 4>;
+		nvmem-cell-names = "mac-address";
+	};
+
+	band@1 {
+		reg = <1>;
+		nvmem-cells = <&macaddr_factory 5>;
+		nvmem-cell-names = "mac-address";
+	};
+};

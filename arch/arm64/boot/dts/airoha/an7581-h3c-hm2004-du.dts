@@ -1,0 +1,111 @@
+// SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+/dts-v1/;
+
+/memreserve/ 0x80000000 0x200000;
+
+#include "an7581-spinand-en8811h.dtsi"
+
+/ {
+	model = "H3C HM2004-DU";
+	compatible = "h3c,hm2004-du", "airoha,an7581", "airoha,en7581";
+
+	keys {
+		key-wps {
+			label = "wps";
+			gpios = <&en7581_pinctrl 16 GPIO_ACTIVE_LOW>;
+			linux,code = <KEY_WPS_BUTTON>;
+			debounce-interval = <60>;
+		};
+
+		key-rfkill {
+			label = "rfkill";
+			gpios = <&en7581_pinctrl 3 GPIO_ACTIVE_LOW>;
+			linux,code = <KEY_RFKILL>;
+			debounce-interval = <60>;
+		};
+	};
+};
+
+/* Compact H3C-1MiB factory volume. */
+&ubi_factory {
+	base_mac: base-mac@10 {
+		compatible = "mac-base";
+		#nvmem-cell-cells = <1>;
+		reg = <0x10 0x6>;
+	};
+
+	mac_eth0: mac-eth0@20 {
+		reg = <0x20 0x6>;
+	};
+
+	mac_pon0: mac-pon0@30 {
+		reg = <0x30 0x6>;
+	};
+
+	mac_5g: mac-5g@40 {
+		reg = <0x40 0x6>;
+	};
+
+	mac_24g: mac-24g@50 {
+		reg = <0x50 0x6>;
+	};
+
+	pon_serial: pon-serial@60 {
+		reg = <0x60 0xc>;
+	};
+
+	wifi_eeprom: eeprom@1000 {
+		reg = <0x1000 0x1000>;
+	};
+
+	pon_calibration: calibration@2000 {
+		reg = <0x2000 0x200>;
+	};
+};
+
+&gdm1 {
+	nvmem-cells = <&mac_eth0>;
+	nvmem-cell-names = "mac-address";
+};
+
+&gdm2 {
+	nvmem-cells = <&mac_pon0>;
+	nvmem-cell-names = "mac-address";
+};
+
+&gdm4 {
+	nvmem-cells = <&base_mac 0>;
+	nvmem-cell-names = "mac-address";
+};
+
+&gsw_port2 {
+	nvmem-cells = <&base_mac 6>;
+	nvmem-cell-names = "mac-address";
+};
+
+&gsw_port3 {
+	nvmem-cells = <&base_mac 7>;
+	nvmem-cell-names = "mac-address";
+};
+
+&gsw_port4 {
+	nvmem-cells = <&base_mac 8>;
+	nvmem-cell-names = "mac-address";
+};
+
+&mt7916 {
+	nvmem-cells = <&wifi_eeprom>;
+	nvmem-cell-names = "eeprom";
+
+	band@0 {
+		reg = <0>;
+		nvmem-cells = <&mac_24g>;
+		nvmem-cell-names = "mac-address";
+	};
+
+	band@1 {
+		reg = <1>;
+		nvmem-cells = <&mac_5g>;
+		nvmem-cell-names = "mac-address";
+	};
+};
