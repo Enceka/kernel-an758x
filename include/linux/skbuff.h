@@ -4184,6 +4184,8 @@ struct airoha_skb_ext {
 	int in_ifindex;
 	u16 src_wcid;
 	s8 in_dsa_port;
+	u16 in_vlan;
+	u16 in_proto;
 	u32 generation;
 	u32 ct_id;
 	u16 slot;

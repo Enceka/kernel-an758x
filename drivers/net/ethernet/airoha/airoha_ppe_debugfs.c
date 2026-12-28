@@ -89,7 +89,8 @@ static int airoha_ppe_debugfs_foe_show(struct seq_file *m, void *private,
 			copy = *hwe;
 		if (ppe->owners[i]) {
 			wifi = ppe->owners[i]->wifi;
-			airoha_ppe_foe_entry_get_stats(ppe, ppe->owners[i], &stats);
+			if (ppe->owners[i]->ct)
+				airoha_ppe_foe_entry_get_stats(ppe, ppe->owners[i], &stats);
 		}
 		spin_unlock_bh(&ppe->lock);
 		if (!hwe)
@@ -271,6 +272,29 @@ static int wifi_peer_enabled_set(void *data, u64 val)
 }
 DEFINE_SIMPLE_ATTRIBUTE(wifi_peer_fops, wifi_peer_enabled_get, wifi_peer_enabled_set, "%llu\n");
 
+static int l2_enabled_get(void *data, u64 *val)
+{
+	struct airoha_ppe *ppe = data;
+
+	*val = READ_ONCE(ppe->l2_enabled);
+	return 0;
+}
+
+static int l2_enabled_set(void *data, u64 val)
+{
+	struct airoha_ppe *ppe = data;
+
+	if (val > 1)
+		return -EINVAL;
+	rtnl_lock();
+	WRITE_ONCE(ppe->l2_enabled, !!val);
+	if (!val)
+		airoha_ppe_flush_l2(ppe);
+	rtnl_unlock();
+	return 0;
+}
+DEFINE_SIMPLE_ATTRIBUTE(l2_fops, l2_enabled_get, l2_enabled_set, "%llu\n");
+
 static ssize_t flush_write(struct file *file, const char __user *buf,
 			   size_t len, loff_t *pos)
 {
@@ -291,6 +315,9 @@ static int config_show(struct seq_file *m, void *private)
 	struct airoha_eth *eth = ppe->eth;
 
 	rtnl_lock();
+	seq_printf(m, "ppe1_flow_cfg 0x%08x\nppe2_flow_cfg 0x%08x\n",
+		   airoha_fe_rr(eth, REG_PPE_PPE_FLOW_CFG(0)),
+		   airoha_fe_rr(eth, REG_PPE_PPE_FLOW_CFG(1)));
 	seq_printf(m, "lan_mac_h 0x%06x\nlan_mac_lmin 0x%06x\nlan_mac_lmax 0x%06x\n",
 		   airoha_fe_rr(eth, REG_FE_LAN_MAC_H),
 		   airoha_fe_rr(eth, REG_FE_MAC_LMIN(REG_FE_LAN_MAC_H)),
@@ -320,6 +347,7 @@ static int stats_show(struct seq_file *m, void *private)
 	spin_unlock_bh(&ppe->lock);
 	seq_printf(m, "enabled %u\nbound_flows %u\nipv4_flows %u\nipv6_flows %u\n",
 		   enabled, stats.bound_flows, stats.ipv4_flows, stats.ipv6_flows);
+	seq_printf(m, "l2_flows %u\n", stats.l2_flows);
 	seq_printf(m, "wifi_peer_flows %u\n", stats.wifi_peer_flows);
 	seq_printf(m, "wifi_flows %u\n", stats.wifi_flows);
 	seq_printf(m, "offload_adds %llu\noffload_dels %llu\noffload_errs %llu\n",
@@ -333,6 +361,7 @@ DEFINE_SHOW_ATTRIBUTE(stats);
 int airoha_ppe_debugfs_init(struct airoha_ppe *ppe)
 {
 	ppe->debugfs_dir = debugfs_create_dir("ppe", NULL);
+	debugfs_create_file("l2_offload_enable", 0600, ppe->debugfs_dir, ppe, &l2_fops);
 	debugfs_create_file("wifi_peer_enable", 0600, ppe->debugfs_dir, ppe, &wifi_peer_fops);
 	debugfs_create_file("wifi_offload_enable", 0600, ppe->debugfs_dir, ppe, &wifi_fops);
 	debugfs_create_file("offload_enable", 0600, ppe->debugfs_dir, ppe, &enabled_fops);
