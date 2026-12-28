@@ -2071,7 +2071,7 @@ static void airoha_retry_factory_mac(struct net_device *ndev)
 	struct sockaddr addr = { .sa_family = ARPHRD_ETHER };
 
 	ASSERT_RTNL();
-	if (!ndev || ndev->addr_assign_type != NET_ADDR_RANDOM ||
+	if (ndev->addr_assign_type != NET_ADDR_RANDOM ||
 	    !ndev->dev.of_node || ndev->type != ARPHRD_ETHER)
 		return;
 	if (!of_device_is_compatible(ndev->dev.of_node, "airoha,eth-mac") &&
@@ -2514,8 +2514,14 @@ static int airoha_add_mac(struct airoha_eth *eth, struct device_node *np)
 		ether_addr_copy(ndev->dev_addr, addr);
 	} else if (pon || of_property_match_string(np, "nvmem-cell-names",
 						   "mac-address") >= 0) {
-		if (nvmem_get_mac_address(&ndev->dev, ndev->dev_addr))
+		if (nvmem_get_mac_address(&ndev->dev, ndev->dev_addr)) {
+			/* DSA opens GDM1 before the factory volume is available.
+			 * The FE comparator can be updated while the MAC runs.
+			 */
+			if (!pon)
+				ndev->priv_flags |= IFF_LIVE_ADDR_CHANGE;
 			eth_hw_addr_random(ndev);
+		}
 	} else {
 		u8 fallback[ETH_ALEN] = { 0x02, 0x75, 0x81, 0x55, 0x85, id };
 
