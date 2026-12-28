@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-only
-/* Airoha EN7581 integrated MT7531 switch, standalone DSA ports. */
+/* Airoha EN7581 integrated MT7531 switch, DSA bridge offload. */
 #include <linux/etherdevice.h>
 #include <linux/iopoll.h>
+#include <linux/if_bridge.h>
+#include <linux/netfilter_bridge_offload.h>
+#include <asm/unaligned.h>
 #include <linux/module.h>
 #include <linux/of_mdio.h>
 #include <linux/phylink.h>
@@ -16,6 +19,11 @@ struct mt7531_mmio {
 	void __iomem *base;
 	struct dsa_switch ds;
 	struct mii_bus *bus;
+	struct mutex lock; /* ATC transactions and matrix updates */
+	struct notifier_block policy;
+	struct net_device *bridge[MT7530_NUM_PORTS];
+	unsigned long enabled, filtered;
+	bool firewall;
 };
 
 /* mdiobus serializes both phases, including C22 indirect MMD accesses. */
@@ -150,12 +158,171 @@ static int mt7531_setup(struct dsa_switch *ds)
 	return 0;
 }
 
+static int mt7531_atc(struct mt7531_mmio *sw, enum mt7530_fdb_cmd cmd, u32 *rsp)
+{
+	void __iomem *atc = sw->base + MT7530_ATC;
+	u32 val;
+	int err;
+
+	lockdep_assert_held(&sw->lock);
+	writel(ATC_BUSY | ATC_MAT_MACTAB | cmd, atc);
+	err = readl_poll_timeout(atc, val, !(val & ATC_BUSY), 20, 20000);
+	if (err)
+		return err;
+	if (rsp)
+		*rsp = val;
+	return val & ATC_INVALID ? -EINVAL : 0;
+}
+
+static int mt7531_fdb_update(struct dsa_switch *ds, int port,
+			     const unsigned char *addr, u16 vid, bool add)
+{
+	struct mt7531_mmio *sw = ds->priv;
+	u32 data = ((u32)AGE_TIMER_MASK << AGE_TIMER) | (BIT(port) << PORT_MAP);
+	int err;
+
+	mutex_lock(&sw->lock);
+	writel(get_unaligned_be32(addr), sw->base + MT7530_ATA1);
+	writel(((u32)get_unaligned_be16(addr + 4) << MAC_BYTE_4) |
+	       (vid & CVID_MASK), sw->base + MT7530_ATA2);
+	writel(data | ((add ? STATIC_ENT : STATIC_EMP) << ENT_STATUS),
+	       sw->base + MT7530_ATWD);
+	err = mt7531_atc(sw, MT7530_FDB_WRITE, NULL);
+	mutex_unlock(&sw->lock);
+	return err;
+}
+
+static int mt7531_fdb_add(struct dsa_switch *ds, int port,
+			  const unsigned char *addr, u16 vid)
+{
+	return mt7531_fdb_update(ds, port, addr, vid, true);
+}
+
+static int mt7531_fdb_del(struct dsa_switch *ds, int port,
+			  const unsigned char *addr, u16 vid)
+{
+	return mt7531_fdb_update(ds, port, addr, vid, false);
+}
+
+static int mt7531_fdb_dump(struct dsa_switch *ds, int port,
+			   dsa_fdb_dump_cb_t *cb, void *data)
+{
+	struct mt7531_mmio *sw = ds->priv;
+	u32 rsp, attr, key;
+	u8 addr[ETH_ALEN];
+	int i, err;
+
+	mutex_lock(&sw->lock);
+	for (i = 0; i < MT7530_NUM_FDB_RECORDS; i++) {
+		err = mt7531_atc(sw, i ? MT7530_FDB_NEXT : MT7530_FDB_START, &rsp);
+		if (err)
+			break;
+		attr = readl(sw->base + MT7530_ATRD);
+		if ((rsp & ATC_SRCH_HIT) && (attr & (BIT(port) << PORT_MAP))) {
+			key = readl(sw->base + MT7530_TSRA2);
+			put_unaligned_be32(readl(sw->base + MT7530_TSRA1), addr);
+			put_unaligned_be16(key >> MAC_BYTE_4, addr + 4);
+			err = cb(addr, key & CVID_MASK,
+				 ((attr >> ENT_STATUS) & ENT_STATUS_MASK) == STATIC_ENT,
+				 data);
+			if (err)
+				break;
+		}
+		if (rsp & ATC_SRCH_END)
+			break;
+	}
+	mutex_unlock(&sw->lock);
+	return err;
+}
+
+static void mt7531_flush(struct mt7531_mmio *sw)
+{
+	if (mt7531_atc(sw, MT7530_FDB_FLUSH, NULL))
+		dev_warn_ratelimited(sw->ds.dev, "FDB flush failed\n");
+}
+
+/* DSA 5.6 calls this when leaving LEARNING or FORWARDING. */
+static void mt7531_fast_age(struct dsa_switch *ds, int port)
+{
+	struct mt7531_mmio *sw = ds->priv;
+
+	mutex_lock(&sw->lock);
+	mt7531_flush(sw);
+	mutex_unlock(&sw->lock);
+}
+
+static void mt7531_stp(struct dsa_switch *ds, int port, u8 state)
+{
+	struct mt7531_mmio *sw = ds->priv;
+	void __iomem *ssp = sw->base + MT7530_SSP_P(port);
+	static const u8 states[] = {
+		[BR_STATE_DISABLED] = MT7530_STP_DISABLED,
+		[BR_STATE_BLOCKING] = MT7530_STP_BLOCKING,
+		[BR_STATE_LISTENING] = MT7530_STP_LISTENING,
+		[BR_STATE_LEARNING] = MT7530_STP_LEARNING,
+		[BR_STATE_FORWARDING] = MT7530_STP_FORWARDING,
+	};
+
+	if (state < ARRAY_SIZE(states))
+		writel((readl(ssp) & ~FID_PST_MASK) | states[state], ssp);
+}
+
+/* Leave broadcast, multicast and unknown unicast flooding to the CPU.
+ * A single VLAN-aware member makes its entire bridge software-only.
+ */
+static void mt7531_matrix(struct mt7531_mmio *sw)
+{
+	struct dsa_switch *ds = &sw->ds;
+	int p, q;
+
+	lockdep_assert_held(&sw->lock);
+	for (p = 0; p < ds->num_ports; p++) {
+		void __iomem *psc = sw->base + MT7530_PSC_P(p);
+		void __iomem *pcr = sw->base + MT7530_PCR_P(p);
+		u32 mask = BIT(MT7530_CPU_PORT);
+		bool learn;
+
+		if (!dsa_is_user_port(ds, p))
+			continue;
+		learn = sw->bridge[p] && !sw->firewall && (sw->enabled & BIT(p));
+		for (q = 0; learn && q < ds->num_ports; q++) {
+			if (sw->bridge[q] != sw->bridge[p])
+				continue;
+			if (sw->filtered & BIT(q))
+				learn = false;
+			if (q != p && (sw->enabled & BIT(q)))
+				mask |= BIT(q);
+		}
+		if (!learn)
+			mask = BIT(MT7530_CPU_PORT);
+		if (!(sw->enabled & BIT(p)))
+			mask = 0;
+		writel((readl(pcr) & ~PCR_MATRIX_MASK) | PCR_MATRIX(mask), pcr);
+		writel((readl(psc) & ~SA_DIS) | (learn ? 0 : SA_DIS), psc);
+	}
+}
+
+static int mt7531_policy(struct notifier_block *nb, unsigned long active, void *ptr)
+{
+	struct mt7531_mmio *sw = container_of(nb, struct mt7531_mmio, policy);
+
+	mutex_lock(&sw->lock);
+	sw->firewall = active;
+	mt7531_matrix(sw);
+	if (active)
+		mt7531_flush(sw);
+	mutex_unlock(&sw->lock);
+	return NOTIFY_OK;
+}
+
 static int mt7531_enable(struct dsa_switch *ds, int port, struct phy_device *phy)
 {
 	struct mt7531_mmio *sw = ds->priv;
 
-	if (dsa_is_user_port(ds, port))
-		writel(PCR_MATRIX(BIT(MT7530_CPU_PORT)), sw->base + MT7530_PCR_P(port));
+	mutex_lock(&sw->lock);
+	sw->enabled |= BIT(port);
+	mt7531_matrix(sw);
+	mutex_unlock(&sw->lock);
 	return 0;
 }
 
@@ -163,12 +330,70 @@ static void mt7531_disable(struct dsa_switch *ds, int port)
 {
 	struct mt7531_mmio *sw = ds->priv;
 
-	writel(0, sw->base + MT7530_PCR_P(port));
+	mutex_lock(&sw->lock);
+	sw->enabled &= ~BIT(port);
+	mt7531_matrix(sw);
+	mutex_unlock(&sw->lock);
+}
+
+static int mt7531_join(struct dsa_switch *ds, int port, struct net_device *br)
+{
+	struct mt7531_mmio *sw = ds->priv;
+
+	mutex_lock(&sw->lock);
+	sw->bridge[port] = br;
+	if (br_vlan_enabled(br))
+		sw->filtered |= BIT(port);
+	mt7531_matrix(sw);
+	mutex_unlock(&sw->lock);
+	return 0;
+}
+
+static void mt7531_leave(struct dsa_switch *ds, int port, struct net_device *br)
+{
+	struct mt7531_mmio *sw = ds->priv;
+
+	mutex_lock(&sw->lock);
+	sw->bridge[port] = NULL;
+	dsa_to_port(ds, port)->vlan_filtering = false;
+	sw->filtered &= ~BIT(port);
+	mt7531_matrix(sw);
+	mt7531_flush(sw);
+	mutex_unlock(&sw->lock);
+}
+
+static int mt7531_vlan_filtering(struct dsa_switch *ds, int port, bool enable)
+{
+	struct mt7531_mmio *sw = ds->priv;
+
+	mutex_lock(&sw->lock);
+	/* DSA skips the reverse transition if the flag stays false on
+	 * -EOPNOTSUPP. Remember the request even in software fallback.
+	 */
+	dsa_to_port(ds, port)->vlan_filtering = enable;
+	if (enable)
+		sw->filtered |= BIT(port);
+	else
+		sw->filtered &= ~BIT(port);
+	mt7531_matrix(sw);
+	if (enable)
+		mt7531_flush(sw);
+	mutex_unlock(&sw->lock);
+	return enable ? -EOPNOTSUPP : 0;
 }
 
 static const struct dsa_switch_ops mt7531_ops = {
 	.get_tag_protocol = mtk_get_tag_protocol,
 	.setup = mt7531_setup,
+	.port_bridge_join = mt7531_join,
+	.port_bridge_leave = mt7531_leave,
+	/* Missing VLAN table ops make DSA reject prepare/del with -EOPNOTSUPP. */
+	.port_vlan_filtering = mt7531_vlan_filtering,
+	.port_stp_state_set = mt7531_stp,
+	.port_fast_age = mt7531_fast_age,
+	.port_fdb_add = mt7531_fdb_add,
+	.port_fdb_del = mt7531_fdb_del,
+	.port_fdb_dump = mt7531_fdb_dump,
 	.port_enable = mt7531_enable,
 	.port_disable = mt7531_disable,
 	.phylink_validate = mt7531_validate,
@@ -203,6 +428,8 @@ static int mt7531_probe(struct platform_device *pdev)
 	writel(SYS_CTRL_PHY_RST, sw->base + MT7530_SYS_CTRL);
 	usleep_range(1000, 2000);
 
+	mutex_init(&sw->lock);
+	sw->policy.notifier_call = mt7531_policy;
 	sw->ds.dev = dev;
 	sw->ds.priv = sw;
 	sw->ds.num_ports = MT7530_NUM_PORTS;
@@ -211,12 +438,14 @@ static int mt7531_probe(struct platform_device *pdev)
 	if (ret)
 		goto unregister_bus;
 
+	nf_bridge_offload_register(&sw->policy);
 	/* Linux 5.6 requires an up master before any slave can open. */
 	rtnl_lock();
 	ret = dev_open(dsa_to_port(&sw->ds, MT7530_CPU_PORT)->master, NULL);
 	rtnl_unlock();
 	if (!ret)
 		return 0;
+	nf_bridge_offload_unregister(&sw->policy);
 	dsa_unregister_switch(&sw->ds);
 unregister_bus:
 	if (sw->bus)
