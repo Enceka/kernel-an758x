@@ -7,6 +7,7 @@
  */
 
 #include <linux/kernel.h>
+#include <linux/compat.h>
 #include <linux/slab.h>
 #include <linux/etherdevice.h>
 #include <net/rtnetlink.h>
@@ -1205,6 +1206,20 @@ static int br_validate(struct nlattr *tb[], struct nlattr *data[],
 	if (!data)
 		return 0;
 
+#ifdef CONFIG_ROUTEROS_74_COMPAT
+	/* bridge2 sends the learning limit in slot 48 alongside the PVID.
+	 * Linux uses this slot for the read-only learned entry count.
+	 */
+	static_assert(IFLA_BR_FDB_N_LEARNED == 48);
+	if (data[IFLA_BR_FDB_N_LEARNED]) {
+		if (!in_compat_syscall() || !data[IFLA_BR_VLAN_DEFAULT_PVID] ||
+		    data[IFLA_BR_FDB_MAX_LEARNED])
+			return -EINVAL;
+		data[IFLA_BR_FDB_MAX_LEARNED] = data[IFLA_BR_FDB_N_LEARNED];
+		data[IFLA_BR_FDB_N_LEARNED] = NULL;
+	}
+#endif
+
 #ifdef CONFIG_BRIDGE_VLAN_FILTERING
 	if (data[IFLA_BR_VLAN_PROTOCOL] &&
 	    !eth_type_vlan(nla_get_be16(data[IFLA_BR_VLAN_PROTOCOL])))
@@ -1285,7 +1300,11 @@ static const struct nla_policy br_policy[IFLA_BR_MAX + 1] = {
 	[IFLA_BR_VLAN_STATS_PER_PORT] = { .type = NLA_U8 },
 	[IFLA_BR_MULTI_BOOLOPT] =
 		NLA_POLICY_EXACT_LEN(sizeof(struct br_boolopt_multi)),
+#ifdef CONFIG_ROUTEROS_74_COMPAT
+	[IFLA_BR_FDB_N_LEARNED] = { .type = NLA_U32 },
+#else
 	[IFLA_BR_FDB_N_LEARNED] = { .type = NLA_REJECT },
+#endif
 	[IFLA_BR_FDB_MAX_LEARNED] = { .type = NLA_U32 },
 	[IFLA_BR_STP_MODE] = NLA_POLICY_RANGE(NLA_U32,
 					      BR_STP_MODE_AUTO,
