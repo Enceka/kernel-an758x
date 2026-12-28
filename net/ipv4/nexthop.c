@@ -44,6 +44,11 @@ static const struct nla_policy rtm_nh_policy_new[] = {
 	[NHA_HW_STATS_ENABLE]	= NLA_POLICY_MAX(NLA_U32, true),
 };
 
+#ifdef CONFIG_ROUTEROS_74_COMPAT
+/* An error ACK may reference the selected policy after rtm_new_nexthop returns. */
+static struct nla_policy ros_nh_policy[ARRAY_SIZE(rtm_nh_policy_new)] __ro_after_init;
+#endif
+
 static const struct nla_policy rtm_nh_policy_get[] = {
 	[NHA_ID]		= { .type = NLA_U32 },
 	[NHA_OP_FLAGS]		= NLA_POLICY_MASK(NLA_U32,
@@ -3335,7 +3340,6 @@ static int rtm_new_nexthop(struct sk_buff *skb, struct nlmsghdr *nlh,
 	const struct nla_policy *policy = rtm_nh_policy_new;
 	int err;
 #ifdef CONFIG_ROUTEROS_74_COMPAT
-	struct nla_policy compat_policy[ARRAY_SIZE(rtm_nh_policy_new)];
 	struct nlattr *hint;
 
 	/* RouterOS uses plain attribute 12 for IPv4 source selection.
@@ -3343,13 +3347,8 @@ static int rtm_new_nexthop(struct sk_buff *skb, struct nlmsghdr *nlh,
 	 */
 	static_assert(NHA_RES_GROUP == 12);
 	hint = nlmsg_find_attr(nlh, sizeof(struct nhmsg), NHA_RES_GROUP);
-	if (hint && !(hint->nla_type & NLA_F_NESTED)) {
-		static const struct nla_policy hint_policy = NLA_POLICY_EXACT_LEN(4);
-
-		memcpy(compat_policy, policy, sizeof(compat_policy));
-		memcpy(&compat_policy[NHA_RES_GROUP], &hint_policy, sizeof(hint_policy));
-		policy = compat_policy;
-	}
+	if (hint && !(hint->nla_type & NLA_F_NESTED))
+		policy = ros_nh_policy;
 #endif
 
 	err = nlmsg_parse(nlh, sizeof(struct nhmsg), tb,
@@ -3357,20 +3356,22 @@ static int rtm_new_nexthop(struct sk_buff *skb, struct nlmsghdr *nlh,
 	if (err < 0)
 		goto out;
 
+#ifdef CONFIG_ROUTEROS_74_COMPAT
+	if (policy == ros_nh_policy &&
+	    (!tb[NHA_OIF] || tb[NHA_GROUP] || tb[NHA_BLACKHOLE] ||
+	     tb[NHA_RES_GROUP] != hint)) {
+		err = -EINVAL;
+		goto out;
+	}
+#endif
+
 	err = rtm_to_nh_config(net, skb, nlh, tb, &cfg, extack);
 	if (err)
 		goto out;
 
 #ifdef CONFIG_ROUTEROS_74_COMPAT
-	if (policy == compat_policy) {
-		if (!tb[NHA_OIF] || tb[NHA_GROUP] || tb[NHA_BLACKHOLE] ||
-		    tb[NHA_RES_GROUP] != hint) {
-			err = -EINVAL;
-			goto out;
-		}
-		if (cfg.nh_family == AF_INET)
-			cfg.nh_src_hint = nla_get_be32(hint);
-	}
+	if (policy == ros_nh_policy && cfg.nh_family == AF_INET)
+		cfg.nh_src_hint = nla_get_be32(hint);
 #endif
 	if (cfg.nlflags & NLM_F_REPLACE && !cfg.nh_id) {
 		NL_SET_ERR_MSG(extack, "Replace requires nexthop id");
@@ -4256,7 +4257,15 @@ static const struct rtnl_msg_handler nexthop_rtnl_msg_handlers[] __initconst = {
 
 static int __init nexthop_init(void)
 {
+#ifdef CONFIG_ROUTEROS_74_COMPAT
+	static const struct nla_policy hint_policy = NLA_POLICY_EXACT_LEN(4);
+#endif
 	int err;
+
+#ifdef CONFIG_ROUTEROS_74_COMPAT
+	memcpy(ros_nh_policy, rtm_nh_policy_new, sizeof(ros_nh_policy));
+	memcpy(&ros_nh_policy[NHA_RES_GROUP], &hint_policy, sizeof(hint_policy));
+#endif
 
 	err = register_pernet_subsys(&nexthop_net_ops);
 	if (err)
