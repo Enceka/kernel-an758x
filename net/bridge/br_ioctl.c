@@ -136,6 +136,56 @@ fault:
 	return -EFAULT;
 }
 
+#ifdef CONFIG_ROUTEROS_74_COMPAT
+/* bridge2 owns the port states, including when its protocol is "none".
+ * The legacy STP ioctl carries bridge flags and a host-order EtherType.
+ */
+#define ROS_BR_USER_CONTROL	BIT(2)
+#define ROS_BR_VLAN_FILTERING	BIT(4)
+
+static int br_ros_set_mode(struct net_bridge *br, unsigned long flags,
+			   unsigned long proto)
+{
+#ifdef CONFIG_BRIDGE_VLAN_FILTERING
+	__be16 old_proto = br->vlan_proto;
+	bool old_filter = br_opt_get(br, BROPT_VLAN_ENABLED);
+#endif
+	bool filter = flags & ROS_BR_VLAN_FILTERING;
+	u8 old_mode = br->stp_mode;
+	int err;
+
+	if (proto > U16_MAX)
+		return -EINVAL;
+	if (br->stp_enabled == BR_KERNEL_STP || br->stp_helper_active ||
+	    br_mrp_enabled(br))
+		return -EBUSY;
+
+#ifdef CONFIG_BRIDGE_VLAN_FILTERING
+	err = br_vlan_set_proto(br, proto, NULL);
+	if (err)
+		return err;
+	err = br_vlan_filter_toggle(br, filter, NULL);
+	if (err) {
+		__br_vlan_set_proto(br, old_proto, NULL);
+		return err;
+	}
+#else
+	if (filter)
+		return -EOPNOTSUPP;
+#endif
+	br->stp_mode = BR_STP_MODE_USER;
+	err = br_stp_set_enabled(br, 1, NULL);
+	if (err) {
+		br->stp_mode = old_mode;
+#ifdef CONFIG_BRIDGE_VLAN_FILTERING
+		br_vlan_filter_toggle(br, old_filter, NULL);
+		__br_vlan_set_proto(br, old_proto, NULL);
+#endif
+	}
+	return err;
+}
+#endif
+
 /*
  * Legacy ioctl's through SIOCDEVPRIVATE
  * This interface is deprecated because it was too difficult
@@ -280,6 +330,12 @@ int br_dev_siocdevprivate(struct net_device *dev, struct ifreq *rq,
 		if (!ns_capable(dev_net(dev)->user_ns, CAP_NET_ADMIN))
 			return -EPERM;
 
+#ifdef CONFIG_ROUTEROS_74_COMPAT
+		if (in_compat_syscall() && (args[1] & ROS_BR_USER_CONTROL)) {
+			ret = br_ros_set_mode(br, args[1], args[2]);
+			break;
+		}
+#endif
 		ret = br_stp_set_enabled(br, args[1], NULL);
 		break;
 
