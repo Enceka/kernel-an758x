@@ -373,30 +373,22 @@ static bool wire_tuple(struct sk_buff *skb, struct wire_header *wire,
 	return nf_ct_get_tuplepr(skb, off, family, &init_net, tuple);
 }
 
-static bool build_entry(struct airoha_foe_entry *entry, struct airoha_mac *mac,
-			const struct wire_header *wire, int tag,
-			const struct airoha_wlan_path *path,
-			const struct nf_conntrack_tuple *in,
-			const struct nf_conntrack_tuple *out)
+struct foe_action {
+	u32 data, ib2;
+	u16 etype;
+};
+
+static bool build_action(struct foe_action *action, struct airoha_mac *mac,
+			 const struct wire_header *wire, int tag,
+			 const struct airoha_wlan_path *path, bool v6)
 {
-	bool v6 = in->src.l3num == NFPROTO_IPV6;
-	int type = v6 ? PPE_PKT_TYPE_IPV6_ROUTE_5T : PPE_PKT_TYPE_IPV4_HNAPT;
 	int port = mac && mac->pcs ? FE_PSE_PORT_GDM4 : FE_PSE_PORT_GDM1;
 	int smac = path ? 5 + path->bss_idx : mac->id;
 	int channel = tag ? __ffs(tag) : smac;
 	u16 wlan_etype = 0;
 	u32 pon_tag = 0;
-	struct airoha_foe_mac_info_common *l2;
 	u32 data, ib2;
-	int i;
 
-	entry->ib1 = FIELD_PREP(AIROHA_FOE_IB1_BIND_STATE, AIROHA_FOE_STATE_BIND) |
-		     FIELD_PREP(AIROHA_FOE_IB1_BIND_PACKET_TYPE, type) |
-		     FIELD_PREP(AIROHA_FOE_IB1_BIND_UDP, in->dst.protonum == IPPROTO_UDP) |
-		     FIELD_PREP(AIROHA_FOE_IB1_BIND_VLAN_LAYER, wire->layers) |
-		     FIELD_PREP(AIROHA_FOE_IB1_BIND_VPM, wire->layers) |
-		     FIELD_PREP(AIROHA_FOE_IB1_BIND_PPPOE, !!wire->sid) |
-		     AIROHA_FOE_IB1_BIND_TTL;
 	data = FIELD_PREP(AIROHA_FOE_SHAPER_ID, 0x7f);
 	ib2 = FIELD_PREP(AIROHA_FOE_IB2_PORT_AG, 0x1f);
 	if (path) {
@@ -432,6 +424,44 @@ static bool build_entry(struct airoha_foe_entry *entry, struct airoha_mac *mac,
 		       AIROHA_FOE_IB2_PSE_QOS | AIROHA_FOE_IB2_FAST_PATH;
 		data |= FIELD_PREP(AIROHA_FOE_CHANNEL, channel % 4);
 	}
+	action->data = data;
+	action->ib2 = ib2;
+	action->etype = v6 ? ETH_P_IPV6 : ETH_P_IP;
+	if (path)
+		action->etype = wlan_etype;
+	else if (tag)
+		action->etype = tag | (wire->layers ? 0 : BIT(15));
+	else if (pon_tag)
+		/* PPPoE has its own IB1 flag and session field. */
+		action->etype = pon_tag & AIROHA_PON_QDMA_EPON ? 0 :
+			    FIELD_GET(AIROHA_PON_QDMA_GEM_MASK, pon_tag);
+	else if (wire->sid)
+		action->etype = ETH_P_PPP_SES;
+	return true;
+}
+
+static bool build_entry(struct airoha_foe_entry *entry, struct airoha_mac *mac,
+			const struct wire_header *wire, int tag,
+			const struct airoha_wlan_path *path,
+			const struct nf_conntrack_tuple *in,
+			const struct nf_conntrack_tuple *out)
+{
+	bool v6 = in->src.l3num == NFPROTO_IPV6;
+	int type = v6 ? PPE_PKT_TYPE_IPV6_ROUTE_5T : PPE_PKT_TYPE_IPV4_HNAPT;
+	int smac = path ? 5 + path->bss_idx : mac->id;
+	struct foe_action action;
+	struct airoha_foe_mac_info_common *l2;
+	int i;
+
+	if (!build_action(&action, mac, wire, tag, path, v6))
+		return false;
+	entry->ib1 = FIELD_PREP(AIROHA_FOE_IB1_BIND_STATE, AIROHA_FOE_STATE_BIND) |
+		     FIELD_PREP(AIROHA_FOE_IB1_BIND_PACKET_TYPE, type) |
+		     FIELD_PREP(AIROHA_FOE_IB1_BIND_UDP, in->dst.protonum == IPPROTO_UDP) |
+		     FIELD_PREP(AIROHA_FOE_IB1_BIND_VLAN_LAYER, wire->layers) |
+		     FIELD_PREP(AIROHA_FOE_IB1_BIND_VPM, wire->layers) |
+		     FIELD_PREP(AIROHA_FOE_IB1_BIND_PPPOE, !!wire->sid) |
+		     AIROHA_FOE_IB1_BIND_TTL;
 	if (v6) {
 		struct airoha_foe_ipv6 *ip = &entry->ipv6;
 
@@ -441,12 +471,11 @@ static bool build_entry(struct airoha_foe_entry *entry, struct airoha_mac *mac,
 		}
 		ip->src_port = ntohs(in->src.u.all);
 		ip->dest_port = ntohs(in->dst.u.all);
-		ip->ib2 = ib2;
-		ip->data = data;
+		ip->ib2 = action.ib2;
+		ip->data = action.data;
 		l2 = &ip->l2;
 		l2->src_mac_hi = FIELD_PREP(AIROHA_FOE_MAC_SMAC_ID, smac) |
 				 FIELD_PREP(AIROHA_FOE_MAC_PPPOE_ID, wire->sid);
-		l2->etype = ETH_P_IPV6;
 	} else {
 		struct airoha_foe_ipv4 *ip = &entry->ipv4;
 
@@ -458,28 +487,18 @@ static bool build_entry(struct airoha_foe_entry *entry, struct airoha_mac *mac,
 		ip->new_tuple.dest_ip = ntohl(out->dst.u3.ip);
 		ip->new_tuple.src_port = ntohs(out->src.u.all);
 		ip->new_tuple.dest_port = ntohs(out->dst.u.all);
-		ip->ib2 = ib2;
-		ip->data = data;
+		ip->ib2 = action.ib2;
+		ip->data = action.data;
 		l2 = &ip->l2.common;
 		l2->src_mac_hi = get_unaligned_be32(wire->eth.h_source);
 		ip->l2.src_mac_lo = get_unaligned_be16(wire->eth.h_source + 4);
 		ip->l2.pppoe_id = wire->sid;
-		l2->etype = ETH_P_IP;
 	}
 	l2->dest_mac_hi = get_unaligned_be32(wire->eth.h_dest);
 	l2->dest_mac_lo = get_unaligned_be16(wire->eth.h_dest + 4);
 	l2->vlan1 = wire->vlan[0];
 	l2->vlan2 = wire->vlan[1];
-	if (path)
-		l2->etype = wlan_etype;
-	else if (tag)
-		l2->etype = tag | (wire->layers ? 0 : BIT(15));
-	else if (pon_tag)
-		/* PPPoE has its own IB1 flag and session field. */
-		l2->etype = pon_tag & AIROHA_PON_QDMA_EPON ? 0 :
-			    FIELD_GET(AIROHA_PON_QDMA_GEM_MASK, pon_tag);
-	else if (wire->sid)
-		l2->etype = ETH_P_PPP_SES;
+	l2->etype = action.etype;
 	return true;
 }
 
