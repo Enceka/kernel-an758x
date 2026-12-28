@@ -111,6 +111,9 @@ struct fib_nh {
 #ifdef CONFIG_IP_ROUTE_CLASSID
 	__u32			nh_tclassid;
 #endif
+#ifdef CONFIG_ROUTEROS_74_COMPAT
+	__be32			nh_src_hint;
+#endif
 	__be32			nh_saddr;
 	int			nh_saddr_genid;
 #define fib_nh_family		nh_common.nhc_family

@@ -1325,7 +1325,12 @@ __be32 fib_info_update_nhc_saddr(struct net *net, struct fib_nh_common *nhc,
 		return inet_select_addr(nhc->nhc_dev, 0, scope);
 
 	nh = container_of(nhc, struct fib_nh, nh_common);
-	saddr = inet_select_addr(nh->fib_nh_dev, nh->fib_nh_gw4, scope);
+	saddr = nh->fib_nh_gw4;
+#ifdef CONFIG_ROUTEROS_74_COMPAT
+	if (!saddr)
+		saddr = nh->nh_src_hint;
+#endif
+	saddr = inet_select_addr(nh->fib_nh_dev, saddr, scope);
 
 	WRITE_ONCE(nh->nh_saddr, saddr);
 	WRITE_ONCE(nh->nh_saddr_genid, atomic_read(&net->ipv4.dev_addr_genid));

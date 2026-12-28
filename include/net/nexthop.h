@@ -22,6 +22,9 @@
 struct nexthop;
 
 struct nh_config {
+#ifdef CONFIG_ROUTEROS_74_COMPAT
+	__be32		nh_src_hint;
+#endif
 	u32		nh_id;
 
 	u8		nh_family;
