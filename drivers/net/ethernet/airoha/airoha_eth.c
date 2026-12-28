@@ -2063,12 +2063,34 @@ void airoha_eth_sync_fe_macs(struct airoha_eth *eth)
 	}
 }
 
+/* UBI may attach after the GDM and DSA devices were registered. Retry
+ * only temporary addresses, before the first open or at xPON bind.
+ */
+static void airoha_retry_factory_mac(struct net_device *ndev)
+{
+	struct sockaddr addr = { .sa_family = ARPHRD_ETHER };
+
+	ASSERT_RTNL();
+	if (!ndev || ndev->addr_assign_type != NET_ADDR_RANDOM ||
+	    !ndev->dev.of_node || ndev->type != ARPHRD_ETHER)
+		return;
+	if (!of_device_is_compatible(ndev->dev.of_node, "airoha,eth-mac") &&
+	    !(ndev->dev.parent && ndev->dev.parent->of_node &&
+	      of_device_is_compatible(ndev->dev.parent->of_node, "airoha,en7581-switch")))
+		return;
+	if (!nvmem_get_mac_address(&ndev->dev, addr.sa_data))
+		dev_set_mac_address(ndev, &addr, NULL);
+}
+
 static int airoha_netdev_event(struct notifier_block *nb, unsigned long event,
 			       void *ptr)
 {
 	struct airoha_eth *eth = container_of(nb, struct airoha_eth, netdev_nb);
 
 	switch (event) {
+	case NETDEV_PRE_UP:
+		airoha_retry_factory_mac(netdev_notifier_info_to_dev(ptr));
+		break;
 	case NETDEV_UP:
 	case NETDEV_DOWN:
 	case NETDEV_CHANGEADDR:
@@ -2377,13 +2399,10 @@ int airoha_eth_pon_register_controller(
 	else if (dev->pon_link_ops)
 		ret = -EEXIST;
 	else {
-		/* The factory UBI provider registers after the Ethernet controller. */
-		if (netdev->addr_assign_type == NET_ADDR_RANDOM) {
-			struct sockaddr addr = { .sa_family = ARPHRD_ETHER };
+		struct net_device *port;
 
-			if (!nvmem_get_mac_address(&netdev->dev, addr.sa_data))
-				dev_set_mac_address(netdev, &addr, NULL);
-		}
+		for_each_netdev(&init_net, port)
+			airoha_retry_factory_mac(port);
 		WRITE_ONCE(dev->pon_link_priv, priv);
 		/* Publishing ops marks the fully initialized private context. */
 		smp_store_release(&dev->pon_link_ops, ops);
@@ -2493,7 +2512,8 @@ static int airoha_add_mac(struct airoha_eth *eth, struct device_node *np)
 	addr = of_get_mac_address(np);
 	if (!IS_ERR_OR_NULL(addr) && is_valid_ether_addr(addr)) {
 		ether_addr_copy(ndev->dev_addr, addr);
-	} else if (pon) {
+	} else if (pon || of_property_match_string(np, "nvmem-cell-names",
+						   "mac-address") >= 0) {
 		if (nvmem_get_mac_address(&ndev->dev, ndev->dev_addr))
 			eth_hw_addr_random(ndev);
 	} else {

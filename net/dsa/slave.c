@@ -1408,8 +1408,15 @@ int dsa_slave_create(struct dsa_port *port)
 		slave_dev->features |= NETIF_F_HW_VLAN_CTAG_FILTER;
 	slave_dev->hw_features |= NETIF_F_HW_TC;
 	slave_dev->ethtool_ops = &dsa_slave_ethtool_ops;
+	slave_dev->dev.of_node = port->dn;
 	if (!IS_ERR_OR_NULL(port->mac)) {
 		ether_addr_copy(slave_dev->dev_addr, port->mac);
+	} else if (ds->dev->of_node &&
+		   of_device_is_compatible(ds->dev->of_node, "airoha,en7581-switch") &&
+		   of_property_match_string(port->dn, "nvmem-cell-names",
+					    "mac-address") >= 0) {
+		if (nvmem_get_mac_address(&slave_dev->dev, slave_dev->dev_addr))
+			eth_hw_addr_random(slave_dev);
 	} else {
 		eth_hw_addr_inherit(slave_dev, master);
 		if (IS_ENABLED(CONFIG_ROUTEROS_725_ABI) &&
@@ -1423,7 +1430,6 @@ int dsa_slave_create(struct dsa_port *port)
 	SET_NETDEV_DEVTYPE(slave_dev, &dsa_type);
 
 	SET_NETDEV_DEV(slave_dev, port->ds->dev);
-	slave_dev->dev.of_node = port->dn;
 	slave_dev->vlan_features = master->vlan_features;
 
 	p = netdev_priv(slave_dev);
