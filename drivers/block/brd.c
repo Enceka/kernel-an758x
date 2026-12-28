@@ -14,6 +14,9 @@
 #include <linux/module.h>
 #include <linux/moduleparam.h>
 #include <linux/major.h>
+#include <linux/ata.h>
+#include <linux/hdreg.h>
+#include <linux/hex.h>
 #include <linux/blkdev.h>
 #include <linux/bio.h>
 #include <linux/highmem.h>
@@ -218,7 +221,58 @@ static void brd_submit_bio(struct bio *bio)
 	bio_endio(bio);
 }
 
+#ifdef CONFIG_ROUTEROS_74_COMPAT
+/*
+ * The ARM32 disk probe uses ATA IDENTIFY even for a virtual boot disk.
+ * Use the image's GPT disk GUID as the source of the serial number.
+ */
+static int brd_ioctl(struct block_device *bdev, blk_mode_t mode,
+		     unsigned int cmd, unsigned long arg)
+{
+	struct brd_device *brd = bdev->bd_disk->private_data;
+	u16 id[ATA_ID_WORDS] = {};
+	struct page *page;
+	u8 sector[72], hdr[HDIO_DRIVE_CMD_HDR_SIZE];
+	u8 __user *data = (u8 __user *)arg;
+	int i;
+
+	if (cmd != HDIO_DRIVE_CMD)
+		return -ENOTTY;
+	if (!capable(CAP_SYS_ADMIN) || !capable(CAP_SYS_RAWIO))
+		return -EACCES;
+	if (copy_from_user(hdr, data, sizeof(hdr)))
+		return -EFAULT;
+	if (hdr[0] != ATA_CMD_ID_ATA || hdr[3] != 1)
+		return -EINVAL;
+	page = brd_lookup_page(brd, 1);
+	if (!page)
+		return -ENODATA;
+	memcpy_from_page(sector, page, SECTOR_SIZE, sizeof(sector));
+	put_page(page);
+	if (memcmp(sector, "EFI PART", 8))
+		return -ENODATA;
+	bin2hex((char *)&id[ATA_ID_SERNO], sector + 56, ATA_ID_SERNO_LEN / 2);
+	memcpy(&id[ATA_ID_PROD], "Linux RAM disk", 14);
+	id[ATA_ID_LBA_CAPACITY] = get_capacity(bdev->bd_disk);
+	id[ATA_ID_LBA_CAPACITY + 1] = get_capacity(bdev->bd_disk) >> 16;
+	for (i = ATA_ID_SERNO; i < ATA_ID_SERNO + ATA_ID_SERNO_LEN / 2; i++)
+		id[i] = swab16(id[i]);
+	for (i = ATA_ID_PROD; i < ATA_ID_PROD + ATA_ID_PROD_LEN / 2; i++)
+		id[i] = swab16(id[i]);
+	hdr[0] = ATA_DRDY;
+	hdr[1] = 0;
+	if (copy_to_user(data, hdr, sizeof(hdr)) ||
+	    copy_to_user(data + sizeof(hdr), id, sizeof(id)))
+		return -EFAULT;
+	return 0;
+}
+#endif
+
 static const struct block_device_operations brd_fops = {
+#ifdef CONFIG_ROUTEROS_74_COMPAT
+	.ioctl =		brd_ioctl,
+	.compat_ioctl =		blkdev_compat_ptr_ioctl,
+#endif
 	.owner =		THIS_MODULE,
 	.submit_bio =		brd_submit_bio,
 };

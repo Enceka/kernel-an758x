@@ -601,4 +601,12 @@ source "drivers/misc/keba/Kconfig"
 source "drivers/misc/amd-sbi/Kconfig"
 source "drivers/misc/rp1/Kconfig"
 source "drivers/misc/issei/Kconfig"
+
+config ROUTEROS_74_COMPAT
+	bool "RouterOS 7.25 RAMBoot interfaces for arm64 QEMU virt"
+	depends on ARM64 && ARM64_4K_PAGES && COMPAT && BLK_DEV_RAM=y
+	help
+	  Provide a GPT-based ATA identity for RAM disks and the RouterOS
+	  boot devices used by the disposable QEMU virt guest.
+
 endmenu
