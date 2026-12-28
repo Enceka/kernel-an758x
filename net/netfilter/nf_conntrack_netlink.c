@@ -14,6 +14,7 @@
  */
 
 #include <linux/init.h>
+#include <linux/compat.h>
 #include <linux/module.h>
 #include <linux/kernel.h>
 #include <linux/rculist.h>
@@ -3790,7 +3791,23 @@ static struct nf_ct_event_notifier ctnl_notifier = {
 };
 #endif
 
-static const struct nfnl_callback ctnl_cb[IPCTNL_MSG_MAX] = {
+#ifdef CONFIG_ROUTEROS_74_COMPAT
+/* RouterOS 7.25 requests the connection table with message 0x108. */
+#define ROS_CT_GET_DUMP 8
+static_assert(IPCTNL_MSG_MAX == ROS_CT_GET_DUMP);
+
+static int ctnetlink_ros_dump(struct sk_buff *skb, const struct nfnl_info *info,
+			      const struct nlattr * const cda[])
+{
+	if (!in_compat_syscall() ||
+	    (info->nlh->nlmsg_flags & NLM_F_DUMP) != NLM_F_DUMP)
+		return -EINVAL;
+
+	return ctnetlink_get_conntrack(skb, info, cda);
+}
+#endif
+
+static const struct nfnl_callback ctnl_cb[] = {
 	[IPCTNL_MSG_CT_NEW]	= {
 		.call		= ctnetlink_new_conntrack,
 		.type		= NFNL_CB_MUTEX,
@@ -3831,6 +3848,14 @@ static const struct nfnl_callback ctnl_cb[IPCTNL_MSG_MAX] = {
 		.call		= ctnetlink_get_ct_unconfirmed,
 		.type		= NFNL_CB_MUTEX,
 	},
+#ifdef CONFIG_ROUTEROS_74_COMPAT
+	[ROS_CT_GET_DUMP] = {
+		.call		= ctnetlink_ros_dump,
+		.type		= NFNL_CB_MUTEX,
+		.attr_count	= CTA_MAX,
+		.policy		= ct_nla_policy,
+	},
+#endif
 };
 
 static const struct nfnl_callback ctnl_exp_cb[IPCTNL_MSG_EXP_MAX] = {
@@ -3861,7 +3886,7 @@ static const struct nfnl_callback ctnl_exp_cb[IPCTNL_MSG_EXP_MAX] = {
 static const struct nfnetlink_subsystem ctnl_subsys = {
 	.name				= "conntrack",
 	.subsys_id			= NFNL_SUBSYS_CTNETLINK,
-	.cb_count			= IPCTNL_MSG_MAX,
+	.cb_count			= ARRAY_SIZE(ctnl_cb),
 	.cb				= ctnl_cb,
 };
 
