@@ -342,8 +342,10 @@ static int mt7531_join(struct dsa_switch *ds, int port, struct net_device *br)
 
 	mutex_lock(&sw->lock);
 	sw->bridge[port] = br;
-	if (br_vlan_enabled(br))
+	if (bridge_offload_vlan_enabled(br)) {
 		sw->filtered |= BIT(port);
+		dsa_to_port(ds, port)->vlan_filtering = true;
+	}
 	mt7531_matrix(sw);
 	mutex_unlock(&sw->lock);
 	return 0;
