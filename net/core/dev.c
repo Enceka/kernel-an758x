@@ -90,6 +90,9 @@
 #include <linux/etherdevice.h>
 #include <linux/ethtool.h>
 #include <linux/skbuff.h>
+#ifdef CONFIG_NET_AIROHA_PPE
+#include <linux/soc/airoha/airoha_offload.h>
+#endif
 #include <linux/kthread.h>
 #include <linux/bpf.h>
 #include <linux/bpf_trace.h>
@@ -5238,6 +5241,9 @@ skip_classify:
 	if (pfmemalloc && !skb_pfmemalloc_protocol(skb))
 		goto drop;
 
+#ifdef CONFIG_NET_AIROHA_PPE
+	airoha_ppe_rx_netdev(skb);
+#endif
 	if (skb_vlan_tag_present(skb) || ANY_VLAN_PROTO_N(skb->protocol)) {
 		if (pt_prev) {
 			ret = deliver_skb(skb, pt_prev, orig_dev);

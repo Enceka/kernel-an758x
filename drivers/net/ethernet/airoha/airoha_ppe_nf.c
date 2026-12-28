@@ -140,8 +140,28 @@ static void learn_rx(struct airoha_ppe *ppe, struct sk_buff *skb, u32 msg,
 			observe_source(ppe, eth->h_source, location(in->ifindex, wcid));
 	}
 	if ((flags && !READ_ONCE(ppe->wifi_enabled)) || slot >= PPE_ENTRIES ||
-	    (reason != PPE_UNBIND_RATE && reason != PPE_UNBIND))
+	    (reason != PPE_UNBIND_RATE && reason != PPE_UNBIND)) {
+		/* RouterOS C2 assigns skb->dev later in wlandev_recv; tag WCID
+		 * so __netif_receive_skb_core still observes source/roaming.
+		 */
+		if ((flags & WLAN_RX) && !in && wcid && wcid <= 255 &&
+		    READ_ONCE(ppe->l2_enabled)) {
+			ext = skb_ext_add(skb, SKB_EXT_AIROHA);
+			if (ext) {
+				ext->generation = READ_ONCE(ppe->generation);
+				ext->in_ifindex = 0;
+				ext->in_dsa_port = -1;
+				ext->in_vlan = 0;
+				ext->in_proto = 0;
+				ext->src_wcid = wcid;
+				ext->ct_id = 0;
+				ext->slot = PPE_ENTRIES;
+				ext->reason = reason;
+				ext->stage = WIRED_RX | flags;
+			}
+		}
 		return;
+	}
 	ext = skb_ext_add(skb, SKB_EXT_AIROHA);
 	if (!ext)
 		return;
@@ -176,6 +196,35 @@ void airoha_ppe_rx_wlan(struct sk_buff *skb, u16 slot, u8 reason)
 	airoha_ppe_rx_wlan_sta(skb, slot, reason, 0);
 }
 EXPORT_SYMBOL_GPL(airoha_ppe_rx_wlan);
+
+void airoha_ppe_rx_netdev(struct sk_buff *skb)
+{
+	struct airoha_ppe *ppe;
+	struct airoha_skb_ext *ext;
+
+	if (likely(!skb_ext_exist(skb, SKB_EXT_AIROHA)))
+		return;
+	ext = skb_ext_find(skb, SKB_EXT_AIROHA);
+	if (!ext || !(ext->stage & WLAN_RX) || ext->in_ifindex)
+		return;
+	ppe = READ_ONCE(active_ppe);
+	if (!ppe || !skb->dev || !net_eq(dev_net(skb->dev), &init_net)) {
+		if (ext->slot >= PPE_ENTRIES)
+			skb_ext_del(skb, SKB_EXT_AIROHA);
+		return;
+	}
+	if (READ_ONCE(ppe->l2_enabled) &&
+	    is_valid_ether_addr(eth_hdr(skb)->h_source))
+		observe_source(ppe, eth_hdr(skb)->h_source,
+			       location(skb->dev->ifindex, ext->src_wcid));
+	if (ext->slot >= PPE_ENTRIES || !READ_ONCE(ppe->wifi_enabled)) {
+		skb_ext_del(skb, SKB_EXT_AIROHA);
+		return;
+	}
+	ext = skb_ext_add(skb, SKB_EXT_AIROHA);
+	if (ext)
+		ext->in_ifindex = skb->dev->ifindex;
+}
 
 static bool eligible(struct nf_conn *ct)
 {
@@ -424,7 +473,8 @@ static unsigned int learn(void *priv, struct sk_buff *skb,
 		}
 	}
 	ext = skb_ext_find(skb, SKB_EXT_AIROHA);
-	if (!ext || ext->generation != READ_ONCE(ppe->generation) ||
+	if (!ext || ext->slot >= PPE_ENTRIES ||
+	    ext->generation != READ_ONCE(ppe->generation) ||
 	    proto != nf_ct_protonum(ct) || !eligible(ct))
 		return NF_ACCEPT;
 	if (state->hook == NF_INET_FORWARD) {
@@ -872,6 +922,11 @@ static void bind_l2(struct airoha_ppe *ppe, struct airoha_mac *mac,
 	l2 = kzalloc(sizeof(*l2), GFP_ATOMIC);
 	if (!l2)
 		goto unlock;
+	if (airoha_ppe_write(ppe, slot, &entry)) {
+		ppe->stats.offload_errs++;
+		kfree(l2);
+		goto unlock;
+	}
 	flow = &l2->common;
 	l2->in = in->ifindex;
 	l2->out = out->ifindex;
@@ -884,6 +939,7 @@ static void bind_l2(struct airoha_ppe *ppe, struct airoha_mac *mac,
 	flow->wifi_peer = peer;
 	flow->bound = true;
 	flow->expires = jiffies + 20 * HZ;
+	flow->timestamp = FIELD_GET(AIROHA_FOE_IB1_BIND_TIMESTAMP, entry.ib1);
 	hlist_add_head(&l2->src.node, &src->bindings);
 	hlist_add_head(&l2->dst.node, &dst->bindings);
 	hash_add(ppe->l2_flows, &flow->node, smac ^ rol64(dmac, 16) ^ wire->vlan[0]);
@@ -894,12 +950,6 @@ static void bind_l2(struct airoha_ppe *ppe, struct airoha_mac *mac,
 		ppe->stats.wifi_flows++;
 	if (peer)
 		ppe->stats.wifi_peer_flows++;
-	if (airoha_ppe_write(ppe, slot, &entry)) {
-		ppe->stats.offload_errs++;
-		remove_flow(ppe, flow);
-		goto unlock;
-	}
-	flow->timestamp = FIELD_GET(AIROHA_FOE_IB1_BIND_TIMESTAMP, entry.ib1);
 	ppe->stats.offload_adds++;
 unlock:
 	spin_unlock_bh(&ppe->lock);
@@ -919,7 +969,7 @@ static void learn_xmit(struct airoha_ppe *ppe, struct airoha_mac *mac,
 	struct nf_conn *ct;
 	int dir;
 
-	if (!ext || !ppe || !skb->dev ||
+	if (!ext || !ppe || !skb->dev || ext->slot >= PPE_ENTRIES ||
 	    ((ext->stage & ~WLAN_RX) != POST_NAT &&
 	     ((ext->stage & ~WLAN_RX) != WIRED_RX || !READ_ONCE(ppe->l2_enabled))) ||
 	    !net_eq(dev_net(skb->dev), &init_net) ||

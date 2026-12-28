@@ -10,9 +10,10 @@ struct airoha_wlan_path {
 	u8 wdma_idx, band, bss_idx, qos;
 };
 
-/* Pass an authorized 802.3 frame with skb->dev set to the ingress vif. */
+/* Pass an authorized 802.3 frame; skb->dev may be resolved later on netif_rx. */
 void airoha_ppe_rx_wlan_sta(struct sk_buff *skb, u16 slot, u8 reason, u16 wcid);
 void airoha_ppe_rx_wlan(struct sk_buff *skb, u16 slot, u8 reason);
+void airoha_ppe_rx_netdev(struct sk_buff *skb);
 void airoha_ppe_nf_wlan_xmit(struct sk_buff *skb,
 			     const struct airoha_wlan_path *path);
 void airoha_ppe_evict_wlan(void);
