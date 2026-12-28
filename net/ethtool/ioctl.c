@@ -538,6 +538,57 @@ store_link_ksettings_for_user(void __user *to,
 	return 0;
 }
 
+#ifdef CONFIG_ROUTEROS_74_COMPAT
+/* 7.25 always passes three 32-bit words per mask, even when the
+ * native handshake requests more. The masks are consecutive on wire.
+ */
+#define ROS_LINK_WORDS 3
+struct ros_link_settings {
+	struct ethtool_link_settings base;
+	u32 supported[ROS_LINK_WORDS];
+	u32 advertising[ROS_LINK_WORDS];
+	u32 lp_advertising[ROS_LINK_WORDS];
+};
+
+static int ros_get_link_settings(struct net_device *dev, void __user *user)
+{
+	struct ethtool_link_ksettings settings = {};
+	struct ros_link_settings wire = {};
+	int err;
+
+	err = dev->ethtool_ops->get_link_ksettings(dev, &settings);
+	if (err)
+		return err;
+	wire.base = settings.base;
+	wire.base.cmd = ETHTOOL_GLINKSETTINGS;
+	wire.base.link_mode_masks_nwords = ROS_LINK_WORDS;
+	bitmap_to_arr32(wire.supported, settings.link_modes.supported, ROS_LINK_WORDS * 32);
+	bitmap_to_arr32(wire.advertising, settings.link_modes.advertising, ROS_LINK_WORDS * 32);
+	bitmap_to_arr32(wire.lp_advertising, settings.link_modes.lp_advertising, ROS_LINK_WORDS * 32);
+	return copy_to_user(user, &wire, sizeof(wire)) ? -EFAULT : 0;
+}
+
+static int ros_load_link_settings(struct ethtool_link_ksettings *settings,
+				  void __user *user)
+{
+	struct ros_link_settings wire;
+
+	if (copy_from_user(&wire, user, sizeof(wire)))
+		return -EFAULT;
+	if (wire.base.link_mode_masks_nwords != ROS_LINK_WORDS)
+		return -EINVAL;
+	settings->base = wire.base;
+	/* Bytes 17..19 were reserved before the master/slave extension. */
+	settings->base.master_slave_cfg = 0;
+	settings->base.master_slave_state = 0;
+	settings->base.rate_matching = 0;
+	bitmap_from_arr32(settings->link_modes.supported, wire.supported, ROS_LINK_WORDS * 32);
+	bitmap_from_arr32(settings->link_modes.advertising, wire.advertising, ROS_LINK_WORDS * 32);
+	bitmap_from_arr32(settings->link_modes.lp_advertising, wire.lp_advertising, ROS_LINK_WORDS * 32);
+	return 0;
+}
+#endif
+
 /* Query device for its ethtool_link_settings. */
 static int ethtool_get_link_ksettings(struct net_device *dev,
 				      void __user *useraddr)
@@ -554,6 +605,10 @@ static int ethtool_get_link_ksettings(struct net_device *dev,
 			   sizeof(link_ksettings.base)))
 		return -EFAULT;
 
+#ifdef CONFIG_ROUTEROS_74_COMPAT
+	if (in_compat_syscall() && link_ksettings.base.link_mode_masks_nwords == ROS_LINK_WORDS)
+		return ros_get_link_settings(dev, useraddr);
+#endif
 	if (__ETHTOOL_LINK_MODE_MASK_NU32
 	    != link_ksettings.base.link_mode_masks_nwords) {
 		/* wrong link mode nbits requested */
@@ -612,6 +667,14 @@ static int ethtool_set_link_ksettings(struct net_device *dev,
 			   sizeof(link_ksettings.base)))
 		return -EFAULT;
 
+#ifdef CONFIG_ROUTEROS_74_COMPAT
+	if (in_compat_syscall() && link_ksettings.base.link_mode_masks_nwords == ROS_LINK_WORDS) {
+		err = ros_load_link_settings(&link_ksettings, useraddr);
+		if (err)
+			return err;
+		goto apply;
+	}
+#endif
 	if (__ETHTOOL_LINK_MODE_MASK_NU32
 	    != link_ksettings.base.link_mode_masks_nwords)
 		return -EINVAL;
@@ -632,6 +695,9 @@ static int ethtool_set_link_ksettings(struct net_device *dev,
 	    link_ksettings.base.master_slave_state)
 		return -EINVAL;
 
+#ifdef CONFIG_ROUTEROS_74_COMPAT
+apply:
+#endif
 	err = dev->ethtool_ops->set_link_ksettings(dev, &link_ksettings);
 	if (err >= 0) {
 		ethtool_notify(dev, ETHTOOL_MSG_LINKINFO_NTF);

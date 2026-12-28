@@ -4,6 +4,7 @@
  * Copyright 2007 Rusty Russell <rusty@rustcorp.com.au> IBM Corporation
  */
 //#define DEBUG
+#include <linux/compat.h>
 #include <linux/netdevice.h>
 #include <linux/etherdevice.h>
 #include <linux/ethtool.h>
@@ -5196,6 +5197,24 @@ static int virtnet_set_link_ksettings(struct net_device *dev,
 {
 	struct virtnet_info *vi = netdev_priv(dev);
 
+#ifdef CONFIG_ROUTEROS_74_COMPAT
+	if (in_compat_syscall() && cmd->base.link_mode_masks_nwords == 3) {
+		/* On a virtual link automatic mode follows the host. */
+		if (cmd->base.autoneg == AUTONEG_ENABLE) {
+			vi->speed = SPEED_UNKNOWN;
+			vi->duplex = DUPLEX_UNKNOWN;
+			virtnet_update_settings(vi);
+			return 0;
+		}
+		if (cmd->base.autoneg != AUTONEG_DISABLE ||
+		    !ethtool_validate_speed(cmd->base.speed) ||
+		    !ethtool_validate_duplex(cmd->base.duplex))
+			return -EINVAL;
+		vi->speed = cmd->base.speed;
+		vi->duplex = cmd->base.duplex;
+		return 0;
+	}
+#endif
 	return ethtool_virtdev_set_link_ksettings(dev, cmd,
 						  &vi->speed, &vi->duplex);
 }
