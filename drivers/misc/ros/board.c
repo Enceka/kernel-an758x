@@ -5,6 +5,8 @@
 #include <linux/slab.h>
 #include <linux/uaccess.h>
 
+#include "flash-uefi.h"
+
 /* flash-uefi reports an available provider with zero-length regions. */
 static long rb_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 {
@@ -12,10 +14,12 @@ static long rb_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 
 	switch (cmd) {
 	case 0x5201: /* soft settings size */
-	case 0x5202: /* hard settings size */
 	case 0x5203: /* read soft settings */
-	case 0x5204: /* read hard settings */
+		return get_soft_size();
 	case 0x5205: /* program zero bytes */
+		return program_data(NULL, get_soft_size(), get_soft_ptr(), 1);
+	case 0x5202: /* hard settings size */
+	case 0x5204: /* read hard settings */
 	case 0x520f: /* no board magic for virt */
 	case 0x5210: /* clock */
 	case 0x5212: /* CF info */
@@ -36,7 +40,9 @@ static long panics_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 	switch (cmd) {
 	case 0x5001: /* size */
 	case 0x5002: /* read */
+		return soft_setting_size(NULL, 8);
 	case 0x5003: /* erase */
+		erase_soft_setting_from_flash(NULL, 8);
 		return 0;
 	default:
 		return -EINVAL;
@@ -99,6 +105,8 @@ static int __init ros_board_init(void)
 {
 	int i, err;
 
+	if (!has_flash_driver())
+		return -ENODEV;
 	for (i = 0; i < ARRAY_SIZE(board_devices); i++) {
 		err = misc_register(&board_devices[i]);
 		if (err) {
