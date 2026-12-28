@@ -183,7 +183,7 @@ static int mt7531_fdb_update(struct dsa_switch *ds, int port,
 
 	mutex_lock(&sw->lock);
 	writel(get_unaligned_be32(addr), sw->base + MT7530_ATA1);
-	writel(((u32)get_unaligned_be16(addr + 4) << MAC_BYTE_4) |
+	writel(((u32)get_unaligned_be16(addr + 4) << MAC_BYTE_5) |
 	       (vid & CVID_MASK), sw->base + MT7530_ATA2);
 	writel(data | ((add ? STATIC_ENT : STATIC_EMP) << ENT_STATUS),
 	       sw->base + MT7530_ATWD);
@@ -210,18 +210,21 @@ static int mt7531_fdb_dump(struct dsa_switch *ds, int port,
 	struct mt7531_mmio *sw = ds->priv;
 	u32 rsp, attr, key;
 	u8 addr[ETH_ALEN];
-	int i, err;
+	int i, err = 0;
 
 	mutex_lock(&sw->lock);
 	for (i = 0; i < MT7530_NUM_FDB_RECORDS; i++) {
 		err = mt7531_atc(sw, i ? MT7530_FDB_NEXT : MT7530_FDB_START, &rsp);
-		if (err)
+		if (err) {
+			if (err == -EINVAL)
+				err = 0;
 			break;
+		}
 		attr = readl(sw->base + MT7530_ATRD);
 		if ((rsp & ATC_SRCH_HIT) && (attr & (BIT(port) << PORT_MAP))) {
 			key = readl(sw->base + MT7530_TSRA2);
 			put_unaligned_be32(readl(sw->base + MT7530_TSRA1), addr);
-			put_unaligned_be16(key >> MAC_BYTE_4, addr + 4);
+			put_unaligned_be16(key >> MAC_BYTE_5, addr + 4);
 			err = cb(addr, key & CVID_MASK,
 				 ((attr >> ENT_STATUS) & ENT_STATUS_MASK) == STATIC_ENT,
 				 data);

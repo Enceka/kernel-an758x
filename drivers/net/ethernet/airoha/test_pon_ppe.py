@@ -72,18 +72,32 @@ static u32 get_unaligned_be32(const u8 *p)
 {
     return (u32)get_unaligned_be16(p) << 16 | get_unaligned_be16(p + 2);
 }
+static void put_unaligned_be16(u16 val, u8 *p) { p[0] = val >> 8; p[1] = val; }
+static void put_unaligned_be32(u32 val, u8 *p)
+{
+    put_unaligned_be16(val >> 16, p);
+    put_unaligned_be16(val, p + 2);
+}
 """
 
 switch_host = r"""
+#include <errno.h>
 #include <linux/if_bridge.h>
 #define __iomem
 #define lockdep_assert_held(lock) ((void)0)
+#define mutex_lock(lock) ((void)0)
+#define mutex_unlock(lock) ((void)0)
 #define readl(reg) (*(u32 *)(reg))
 #define writel(value,reg) (*(u32 *)(reg) = (value))
+static u32 mock_atc_rsp;
+#define readl_poll_timeout(reg, val, cond, sleep, timeout) \
+    ((val) = (readl(reg) & ~ATC_BUSY) | mock_atc_rsp, 0)
+typedef int dsa_fdb_dump_cb_t(const unsigned char *addr, u16 vid, bool is_static, void *data);
 struct dsa_switch { void *priv; int num_ports; };
 struct mt7531_mmio {
     void *base;
     struct dsa_switch ds;
+    int lock;
     void *bridge[MT7530_NUM_PORTS];
     unsigned enabled, filtered;
     bool firewall;
@@ -96,8 +110,10 @@ static bool dsa_is_user_port(struct dsa_switch *ds, int port)
 
 production = [
     section("../../dsa/mt7530.h", "#define MT7530_NUM_PORTS", "enum {"),
+    section("../../dsa/mt7530.h", "#define MT7530_ATA1", "#define MT7530_VTCR"),
     section("../../dsa/mt7530.h", "#define MT7530_SSP_P", "#define MT7530_PVC_P"),
     switch_host,
+    section("../../dsa/mt7530-mmio.c", "static int mt7531_atc", "static void mt7531_flush"),
     section("../../dsa/mt7530-mmio.c", "static void mt7531_stp", "static int mt7531_policy"),
     section("../../../../include/linux/airoha-eth.h", "#define AIROHA_PON_VID_ANY",
             "#define AIROHA_PON_MAX_QDMA_CHANNELS"),
@@ -121,6 +137,17 @@ static void check_bearer(struct airoha_foe_entry *entry, u16 gem, u8 channel)
     assert(ip->l2.common.etype == gem);
 }
 
+static int fdb_cb(const unsigned char *addr, u16 vid, bool is_static, void *data)
+{
+    u8 *out = data;
+
+    memcpy(out, addr, ETH_ALEN);
+    out[6] = vid >> 8;
+    out[7] = vid & 0xff;
+    out[8] = is_static;
+    return 0;
+}
+
 static void check_switch(void)
 {
     u32 regs[0x2700 / sizeof(u32)] = {};
@@ -130,7 +157,30 @@ static void check_switch(void)
         .base = regs, .ds = {&sw, MT7530_NUM_PORTS}, .enabled = 0x1e,
         .bridge = {[1] = &first, [2] = &first, [3] = &second},
     };
+    const u8 mac[ETH_ALEN] = {0x02, 0x11, 0x22, 0x33, 0x44, 0x55};
+    u8 dumped[9] = {};
     u8 states[] = {0, 1, 2, 3, 1};
+
+    mock_atc_rsp = 0;
+    assert(!mt7531_fdb_add(&sw.ds, 2, mac, 0x123));
+    assert(readl(sw.base + MT7530_ATA1) == 0x02112233U);
+    assert(readl(sw.base + MT7530_ATA2) == 0x44550123U);
+    assert(readl(sw.base + MT7530_ATWD) ==
+           (((u32)AGE_TIMER_MASK << AGE_TIMER) | (BIT(2) << PORT_MAP) |
+            (STATIC_ENT << ENT_STATUS)));
+    writel(readl(sw.base + MT7530_ATA1), sw.base + MT7530_TSRA1);
+    writel(readl(sw.base + MT7530_ATA2), sw.base + MT7530_TSRA2);
+    writel(readl(sw.base + MT7530_ATWD), sw.base + MT7530_ATRD);
+    mock_atc_rsp = ATC_SRCH_HIT | ATC_SRCH_END;
+    assert(!mt7531_fdb_dump(&sw.ds, 2, fdb_cb, dumped));
+    assert(!memcmp(dumped, mac, ETH_ALEN) && dumped[6] == 0x01 &&
+           dumped[7] == 0x23 && dumped[8] == 1);
+    mock_atc_rsp = ATC_INVALID;
+    assert(!mt7531_fdb_dump(&sw.ds, 2, fdb_cb, dumped));
+    mock_atc_rsp = 0;
+    assert(!mt7531_fdb_del(&sw.ds, 2, mac, 0x123));
+    assert(((readl(sw.base + MT7530_ATWD) >> ENT_STATUS) & ENT_STATUS_MASK) == STATIC_EMP);
+    puts("PASS MT7531 FDB add/del/dump 6-byte MAC and VID register encoding");
 
     mt7531_matrix(&sw);
     assert(readl(sw.base + MT7530_PCR_P(1)) == PCR_MATRIX(cpu | BIT(2)));
