@@ -6,8 +6,10 @@
 #include <linux/miscdevice.h>
 #include <linux/of_net.h>
 #include <linux/netlink.h>
+#include <linux/rtnetlink.h>
 #include <net/addrconf.h>
 #include <net/net_namespace.h>
+#include <net/netdev_lock.h>
 
 #define NETLINK_PACKET_HOOK 27
 #define NETLINK_ADDRLIST 29
@@ -139,21 +141,48 @@ static const struct attribute_group ros_group = {
 /* UBI-backed cells may appear after the FE and DSA user ports. Only
  * replace a temporary address, before the driver's first successful open.
  */
-static int ros_retry_port_mac(struct notifier_block *nb, unsigned long event, void *ptr)
+static void ros_set_port_mac(struct net_device *dev)
 {
-	struct net_device *dev = netdev_notifier_info_to_dev(ptr);
 	struct device_node *np = dev->dev.of_node;
 	struct sockaddr_storage addr = { .ss_family = ARPHRD_ETHER };
 
-	if (event != NETDEV_PRE_UP || dev->type != ARPHRD_ETHER ||
+	if (netif_running(dev) || dev->type != ARPHRD_ETHER ||
 	    dev->addr_assign_type != NET_ADDR_RANDOM || !np)
-		return NOTIFY_DONE;
+		return;
 	if (!of_device_is_compatible(np, "airoha,eth-mac") &&
-	    !of_property_read_bool(np, "ros-name"))
-		return NOTIFY_DONE;
+	    !of_property_present(np, "ros-name"))
+		return;
 	if (of_property_match_string(np, "nvmem-cell-names", "mac-address") >= 0 &&
-	    !of_get_mac_address(np, addr.__data) && !netif_set_mac_address(dev, &addr, NULL))
+	    !of_get_mac_address(np, addr.__data) && !netif_set_mac_address(dev, &addr, NULL)) {
+		ether_addr_copy(dev->perm_addr, dev->dev_addr);
 		dev->addr_assign_type = NET_ADDR_PERM;
+	}
+}
+
+/* UBI attaches at late_initcall. RouterOS snapshots port addresses before
+ * bringing the interfaces up, so resolve temporary addresses before init.
+ */
+static int __init ros_init_port_macs(void)
+{
+	struct net_device *dev;
+
+	rtnl_lock();
+	for_each_netdev(&init_net, dev) {
+		if (dev->addr_assign_type != NET_ADDR_RANDOM)
+			continue;
+		netdev_lock_ops(dev);
+		ros_set_port_mac(dev);
+		netdev_unlock_ops(dev);
+	}
+	rtnl_unlock();
+	return 0;
+}
+late_initcall_sync(ros_init_port_macs);
+
+static int ros_retry_port_mac(struct notifier_block *nb, unsigned long event, void *ptr)
+{
+	if (event == NETDEV_PRE_UP)
+		ros_set_port_mac(netdev_notifier_info_to_dev(ptr));
 
 	return NOTIFY_DONE;
 }
