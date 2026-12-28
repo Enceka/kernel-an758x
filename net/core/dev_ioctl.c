@@ -610,18 +610,21 @@ static int dev_ifsioc(struct net *net, struct ifreq *ifr, void __user *data,
 
 #ifdef CONFIG_ROUTEROS_74_COMPAT
 	case SIOCSIFL2MTU:
-		if (!netif_device_present(dev))
-			return -ENODEV;
-		if (ifr->ifr_mtu && (ifr->ifr_mtu < dev->mtu ||
-				     ifr->ifr_mtu > U16_MAX ||
-				     ifr->ifr_mtu > dev->max_mtu))
-			return -EINVAL;
-		if (dev->ros_l2mtu != ifr->ifr_mtu) {
-			dev->ros_l2mtu = ifr->ifr_mtu;
+		netdev_lock_ops(dev);
+		err = 0;
+		if (!netif_device_present(dev)) {
+			err = -ENODEV;
+		} else if (ifr->ifr_mtu &&
+			   (ifr->ifr_mtu < dev->mtu || ifr->ifr_mtu > U16_MAX ||
+			    (dev->max_mtu && ifr->ifr_mtu > dev->max_mtu))) {
+			err = -EINVAL;
+		} else if (dev->ros_l2mtu != ifr->ifr_mtu) {
+			WRITE_ONCE(dev->ros_l2mtu, ifr->ifr_mtu);
 			if (dev->flags & IFF_UP)
 				call_netdevice_notifiers(NETDEV_CHANGEL2MTU, dev);
 		}
-		return 0;
+		netdev_unlock_ops(dev);
+		return err;
 	case SIOCSDEVID:
 		WRITE_ONCE(dev->ros_devid, ifr->ifr_ifru.ifru_ivalue);
 		return 0;

@@ -2185,20 +2185,20 @@ static int ros_fill_link(struct sk_buff *skb, struct net_device *dev, int type,
 
 	link = nlmsg_data(nlh);
 	memset(link, 0, sizeof(*link));
-	link->ifi_type = dev->type;
-	link->index = dev->ifindex;
+	link->ifi_type = READ_ONCE(dev->type);
+	link->index = READ_ONCE(dev->ifindex);
 	link->flags = netif_get_flags(dev);
 	link->change = change;
 	link->addr_len = nla_attr_size(ETH_ALEN);
 	link->addr_type = IFLA_ADDRESS;
-	memcpy(link->addr, dev->dev_addr, ETH_ALEN);
+	memcpy(link->addr, dev->dev_addr, min_t(size_t, dev->addr_len, ETH_ALEN));
 	link->name_len = nla_attr_size(IFNAMSIZ);
 	link->name_type = IFLA_IFNAME;
 	netdev_copy_name(dev, link->name);
 	link->rest_len = sizeof(*link) - offsetof(struct rtnl_link_compact, rest_len);
 	link->rest_type = 0xff;
-	link->mtu = dev->mtu;
-	link->l2mtu = dev->ros_l2mtu;
+	link->mtu = READ_ONCE(dev->mtu);
+	link->l2mtu = READ_ONCE(dev->ros_l2mtu);
 	/* Bits 30/31 mean live rename and switch port on RouterOS. */
 	link->priv_flags = dev->priv_flags & GENMASK(29, 0);
 	dev_get_stats(dev, &stats);
@@ -2385,7 +2385,9 @@ static int rtnl_fill_ifinfo(struct sk_buff *skb,
 #ifdef CONFIG_ROUTEROS_74_COMPAT
 	/* The legacy attributes overlap protocol-down and parent metadata. */
 	if (in_compat_syscall()) {
-		if ((dev->ros_l2mtu && nla_put_u32(skb, ROS_IFLA_L2MTU, dev->ros_l2mtu)) ||
+		u16 l2mtu = READ_ONCE(dev->ros_l2mtu);
+
+		if ((l2mtu && nla_put_u32(skb, ROS_IFLA_L2MTU, l2mtu)) ||
 		    nla_put_u32(skb, ROS_IFLA_PRIV_FLAGS, dev->priv_flags & GENMASK(29, 0)))
 			goto nla_put_failure;
 	} else
