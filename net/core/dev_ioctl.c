@@ -166,6 +166,11 @@ static int dev_ifsioc_locked(struct net *net, struct ifreq *ifr, unsigned int cm
 	case SIOCGIFMAP:
 		return dev_getifmap(dev, ifr);
 
+#ifdef CONFIG_ROUTEROS_74_COMPAT
+	case SIOCGDEVID:
+		ifr->ifr_ifru.ifru_ivalue = READ_ONCE(dev->ros_devid);
+		return 0;
+#endif
 	case SIOCGIFINDEX:
 		ifr->ifr_ifindex = dev->ifindex;
 		return 0;
@@ -618,7 +623,7 @@ static int dev_ifsioc(struct net *net, struct ifreq *ifr, void __user *data,
 		}
 		return 0;
 	case SIOCSDEVID:
-		dev->ros_devid = ifr->ifr_ifru.ifru_ivalue;
+		WRITE_ONCE(dev->ros_devid, ifr->ifr_ifru.ifru_ivalue);
 		return 0;
 	case SIOCSPROXYARP:
 	case SIOCSARPACCEPT: {
@@ -766,6 +771,9 @@ int dev_ioctl(struct net *net, unsigned int cmd, struct ifreq *ifr,
 	case SIOCGIFMTU:
 	case SIOCGIFSLAVE:
 	case SIOCGIFMAP:
+#ifdef CONFIG_ROUTEROS_74_COMPAT
+	case SIOCGDEVID:
+#endif
 	case SIOCGIFINDEX:
 	case SIOCGIFTXQLEN:
 		dev_load(net, ifr->ifr_name);

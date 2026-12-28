@@ -3613,6 +3613,7 @@ static int compat_sock_ioctl_trans(struct file *file, struct socket *sock,
 #ifdef CONFIG_ROUTEROS_74_COMPAT
 	case SIOCSPROXYARP:
 	case SIOCSARPACCEPT:
+	case SIOCGDEVID:
 	case SIOCSDEVID:
 	case SIOCSIFL2MTU:
 #endif
