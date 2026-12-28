@@ -605,8 +605,10 @@ source "drivers/misc/issei/Kconfig"
 config ROUTEROS_74_COMPAT
 	bool "RouterOS 7.25 RAMBoot interfaces for arm64 QEMU virt"
 	depends on ARM64 && ARM64_4K_PAGES && COMPAT && BLK_DEV_RAM=y
+	depends on INET && IPV6=y && SYSFS && PROC_FS && SYSCTL
 	help
 	  Provide a GPT-based ATA identity for RAM disks and the RouterOS
-	  boot devices used by the disposable QEMU virt guest.
+	  boot devices used by the disposable QEMU virt guest. Enable
+	  RouterOS network ioctls, compact link events and control sockets.
 
 endmenu

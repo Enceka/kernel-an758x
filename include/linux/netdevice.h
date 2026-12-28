@@ -1947,6 +1947,8 @@ enum netdev_reg_state {
  *	@lower_level:		Maximum depth level of lower devices.
  *	@threaded:		napi threaded state.
  *	@neigh_priv_len:	Used in neigh_alloc()
+ *	@ros_devid: RouterOS interface ID
+ *	@ros_list_bitmap: RouterOS interface list membership
  * 	@dev_id:		Used to differentiate devices that share
  * 				the same link layer address
  * 	@dev_port:		Used to differentiate devices that share
@@ -2340,6 +2342,10 @@ struct net_device {
 	u8			threaded;
 
 	unsigned short		neigh_priv_len;
+#ifdef CONFIG_ROUTEROS_74_COMPAT
+	u32			ros_devid;
+	u32			ros_list_bitmap[8];
+#endif
 	unsigned short          dev_id;
 	unsigned short          dev_port;
 	int			irq;

@@ -603,6 +603,29 @@ static int dev_ifsioc(struct net *net, struct ifreq *ifr, void __user *data,
 		netdev_unlock_ops(dev);
 		return err;
 
+#ifdef CONFIG_ROUTEROS_74_COMPAT
+	case SIOCSDEVID:
+		dev->ros_devid = ifr->ifr_ifru.ifru_ivalue;
+		return 0;
+	case SIOCSPROXYARP:
+	case SIOCSARPACCEPT: {
+		struct in_device *in_dev = __in_dev_get_rtnl(dev);
+		int mode = ifr->ifr_flags;
+		bool proxy = mode == 2 || mode == 4;
+
+		if (!in_dev)
+			return -EINVAL;
+		if (cmd == SIOCSARPACCEPT) {
+			IN_DEV_CONF_SET(in_dev, ARP_ACCEPT, !!mode);
+			return 0;
+		}
+		IN_DEV_CONF_SET(in_dev, PROXY_ARP, mode == 2);
+		IN_DEV_CONF_SET(in_dev, PROXY_ARP_PVLAN, mode == 4);
+		IN_DEV_CONF_SET(in_dev, ARP_IGNORE, !proxy);
+		IN_DEV_CONF_SET(in_dev, ARP_ANNOUNCE, proxy ? 0 : 2);
+		return 0;
+	}
+#endif
 	case SIOCSIFTXQLEN:
 		if (ifr->ifr_qlen < 0)
 			return -EINVAL;
@@ -785,6 +808,11 @@ int dev_ioctl(struct net *net, unsigned int cmd, struct ifreq *ifr,
 	 *	- require strict serialization.
 	 *	- do not return a value
 	 */
+#ifdef CONFIG_ROUTEROS_74_COMPAT
+	case SIOCSPROXYARP:
+	case SIOCSARPACCEPT:
+	case SIOCSDEVID:
+#endif
 	case SIOCSIFFLAGS:
 	case SIOCSIFMETRIC:
 	case SIOCSIFMTU:
