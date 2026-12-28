@@ -3085,7 +3085,7 @@ static void airoha_ethtool_get_drvinfo(struct net_device *netdev,
 
 	strscpy(info->driver, eth->dev->driver->name, sizeof(info->driver));
 	if (IS_ENABLED(CONFIG_ROUTEROS_74_COMPAT) &&
-	    of_property_read_bool(netdev->dev.of_node, "ros-name"))
+	    of_property_present(netdev->dev.of_node, "ros-name"))
 		snprintf(info->bus_info, sizeof(info->bus_info), "airoha-gdm%u", dev->port->id);
 	else
 		strscpy(info->bus_info, dev_name(eth->dev), sizeof(info->bus_info));
@@ -4405,7 +4405,7 @@ static int airoha_alloc_gdm_device(struct airoha_eth *eth,
 
 	/* Keep the internal switch conduit out of RouterOS ethN discovery. */
 	if (IS_ENABLED(CONFIG_ROUTEROS_74_COMPAT) && airoha_is_7581(eth) &&
-	    port->id == AIROHA_GDM1_IDX && !nbq && !of_property_read_bool(np, "ros-name"))
+	    port->id == AIROHA_GDM1_IDX && !nbq && !of_property_present(np, "ros-name"))
 		snprintf(netdev->name, IFNAMSIZ, "gdm%u", port->id);
 
 	netdev->netdev_ops = &airoha_netdev_ops;
