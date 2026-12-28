@@ -74,7 +74,31 @@ static u32 get_unaligned_be32(const u8 *p)
 }
 """
 
+switch_host = r"""
+#include <linux/if_bridge.h>
+#define __iomem
+#define lockdep_assert_held(lock) ((void)0)
+#define readl(reg) (*(u32 *)(reg))
+#define writel(value,reg) (*(u32 *)(reg) = (value))
+struct dsa_switch { void *priv; int num_ports; };
+struct mt7531_mmio {
+    void *base;
+    struct dsa_switch ds;
+    void *bridge[MT7530_NUM_PORTS];
+    unsigned enabled, filtered;
+    bool firewall;
+};
+static bool dsa_is_user_port(struct dsa_switch *ds, int port)
+{
+    return port >= 1 && port <= 4;
+}
+"""
+
 production = [
+    section("../../dsa/mt7530.h", "#define MT7530_NUM_PORTS", "enum {"),
+    section("../../dsa/mt7530.h", "#define MT7530_SSP_P", "#define MT7530_PVC_P"),
+    switch_host,
+    section("../../dsa/mt7530-mmio.c", "static void mt7531_stp", "static int mt7531_policy"),
     section("../../../../include/linux/airoha-eth.h", "#define AIROHA_PON_VID_ANY",
             "#define AIROHA_PON_MAX_QDMA_CHANNELS"),
     section("airoha_eth.h", "enum {\n\tFE_PSE_PORT_CDM1", "enum airoha_dma_map_type"),
@@ -95,6 +119,47 @@ static void check_bearer(struct airoha_foe_entry *entry, u16 gem, u8 channel)
     assert(FIELD_GET(AIROHA_FOE_IB2_NBQ, ip->ib2) == channel);
     assert(FIELD_GET(AIROHA_FOE_CHANNEL, ip->data) == channel);
     assert(ip->l2.common.etype == gem);
+}
+
+static void check_switch(void)
+{
+    u32 regs[0x2700 / sizeof(u32)] = {};
+    unsigned cpu = BIT(MT7530_CPU_PORT);
+    int first, second;
+    struct mt7531_mmio sw = {
+        .base = regs, .ds = {&sw, MT7530_NUM_PORTS}, .enabled = 0x1e,
+        .bridge = {[1] = &first, [2] = &first, [3] = &second},
+    };
+    u8 states[] = {0, 1, 2, 3, 1};
+
+    mt7531_matrix(&sw);
+    assert(readl(sw.base + MT7530_PCR_P(1)) == PCR_MATRIX(cpu | BIT(2)));
+    assert(readl(sw.base + MT7530_PCR_P(2)) == PCR_MATRIX(cpu | BIT(1)));
+    assert(readl(sw.base + MT7530_PCR_P(3)) == PCR_MATRIX(cpu));
+    assert(readl(sw.base + MT7530_PCR_P(4)) == PCR_MATRIX(cpu));
+    assert(readl(sw.base + MT7530_PSC_P(4)) & SA_DIS);
+    assert(!(readl(sw.base + MT7530_PSC_P(1)) & SA_DIS));
+    sw.filtered = BIT(2);
+    mt7531_matrix(&sw);
+    assert(readl(sw.base + MT7530_PCR_P(1)) == PCR_MATRIX(cpu));
+    assert(readl(sw.base + MT7530_PSC_P(1)) & SA_DIS);
+    sw.filtered = 0;
+    sw.firewall = true;
+    mt7531_matrix(&sw);
+    assert(readl(sw.base + MT7530_PCR_P(2)) == PCR_MATRIX(cpu));
+    sw.firewall = false;
+    sw.bridge[2] = NULL;
+    sw.enabled &= ~BIT(3);
+    mt7531_matrix(&sw);
+    assert(readl(sw.base + MT7530_PCR_P(1)) == PCR_MATRIX(cpu));
+    assert(readl(sw.base + MT7530_PSC_P(2)) & SA_DIS);
+    assert(!readl(sw.base + MT7530_PCR_P(3)));
+    writel(0xffff, sw.base + MT7530_SSP_P(1));
+    for (unsigned i = 0; i < ARRAY_SIZE(states); i++) {
+        mt7531_stp(&sw.ds, 1, i);
+        assert(readl(sw.base + MT7530_SSP_P(1)) == (0xfffc | states[i]));
+    }
+    puts("PASS MT7531 matrix, learning, VLAN/firewall fallback and five STP states");
 }
 
 static void check_ingress(void)
@@ -199,6 +264,7 @@ static void check_l2b(void)
 
 int main(void)
 {
+    check_switch();
     check_ingress();
     check_l2b();
     u8 frame[] = {2,1,2,3,4,5, 2,6,7,8,9,10, 0x81,0, 0xa0,100,
