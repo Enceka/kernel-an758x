@@ -523,6 +523,9 @@ airoha_npu_wlan_set_reserved_memory(struct airoha_npu *npu,
 	if (err)
 		return err;
 
+	if (upper_32_bits(res.end))
+		return -ERANGE;
+
 	val = res.start;
 	return airoha_npu_wlan_msg_send(npu, ifindex, func_id, &val,
 					sizeof(val), GFP_KERNEL);
@@ -531,6 +534,8 @@ airoha_npu_wlan_set_reserved_memory(struct airoha_npu *npu,
 static int airoha_npu_wlan_init_memory(struct airoha_npu *npu)
 {
 	enum airoha_npu_wlan_set_cmd cmd = WLAN_FUNC_SET_WAIT_NPU_BAND0_ONCPU;
+	struct device_node *np = npu->dev->of_node;
+	bool rx_only = of_property_read_bool(np, "airoha,npu-mt7916-rx");
 	u32 val = 0;
 	int err;
 
@@ -539,23 +544,26 @@ static int airoha_npu_wlan_init_memory(struct airoha_npu *npu)
 	if (err)
 		return err;
 
-	cmd = WLAN_FUNC_SET_WAIT_TX_BUF_CHECK_ADDR;
-	err = airoha_npu_wlan_set_reserved_memory(npu, 0, "tx-bufid", cmd);
-	if (err)
-		return err;
+	if (!rx_only) {
+		cmd = WLAN_FUNC_SET_WAIT_TX_BUF_CHECK_ADDR;
+		err = airoha_npu_wlan_set_reserved_memory(npu, 0, "tx-bufid", cmd);
+		if (err)
+			return err;
+	}
 
 	cmd = WLAN_FUNC_SET_WAIT_PKT_BUF_ADDR;
 	err = airoha_npu_wlan_set_reserved_memory(npu, 0, "pkt", cmd);
 	if (err)
 		return err;
 
-	cmd = WLAN_FUNC_SET_WAIT_TX_PKT_BUF_ADDR;
-	err = airoha_npu_wlan_set_reserved_memory(npu, 0, "tx-pkt", cmd);
-	if (err)
-		return err;
+	if (!rx_only) {
+		cmd = WLAN_FUNC_SET_WAIT_TX_PKT_BUF_ADDR;
+		err = airoha_npu_wlan_set_reserved_memory(npu, 0, "tx-pkt", cmd);
+		if (err)
+			return err;
+	}
 
-	if (of_property_match_string(npu->dev->of_node, "memory-region-names",
-				     "ba") >= 0) {
+	if (rx_only || of_property_match_string(np, "memory-region-names", "ba") >= 0) {
 		cmd = WLAN_FUNC_SET_WAIT_DRAM_BA_NODE_ADDR;
 		err = airoha_npu_wlan_set_reserved_memory(npu, 0, "ba", cmd);
 		if (err)
@@ -732,6 +740,11 @@ static int airoha_npu_probe(struct platform_device *pdev)
 	err = of_reserved_mem_region_to_resource(dev->of_node, 0, &res);
 	if (err)
 		return err;
+
+	if (of_property_read_bool(dev->of_node, "airoha,npu-mt7916-rx") &&
+	    (of_device_get_match_data(dev) != &en7581_npu_soc_data ||
+	     of_property_count_strings(dev->of_node, "firmware-name") != 2))
+		return dev_err_probe(dev, -EINVAL, "invalid MT7916 firmware configuration\n");
 
 	irq = platform_get_irq(pdev, 0);
 	if (irq < 0)

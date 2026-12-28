@@ -41,23 +41,17 @@ properties:
       - description: wlan irq line4
       - description: wlan irq line5
 
+  airoha,npu-mt7916-rx:
+    type: boolean
+    description: Use the MT7916 RX-only firmware with RX and block ack pools.
+
   memory-region:
-    items:
-      - description: NPU firmware binary region
-      - description: NPU wlan offload RX buffers region
-      - description: NPU wlan offload TX buffers region
-      - description: NPU wlan offload TX packet identifiers region
-      - description: NPU wlan Block Ack buffers region
     minItems: 1
+    maxItems: 5
 
   memory-region-names:
-    items:
-      - const: firmware
-      - const: pkt
-      - const: tx-pkt
-      - const: tx-bufid
-      - const: ba
     minItems: 1
+    maxItems: 5
 
   firmware-name:
     items:
@@ -69,6 +63,46 @@ required:
   - reg
   - interrupts
   - memory-region
+
+if:
+  required:
+    - airoha,npu-mt7916-rx
+then:
+  properties:
+    compatible:
+      const: airoha,en7581-npu
+    memory-region:
+      items:
+        - description: NPU firmware binary region
+        - description: NPU wlan offload RX buffers region
+        - description: NPU wlan Block Ack buffers region
+    memory-region-names:
+      items:
+        - const: firmware
+        - const: pkt
+        - const: ba
+  required:
+    - memory-region-names
+    - firmware-name
+else:
+  properties:
+    memory-region:
+      items:
+        - description: NPU firmware binary region
+        - description: NPU wlan offload RX buffers region
+        - description: NPU wlan offload TX buffers region
+        - description: NPU wlan offload TX packet identifiers region
+        - description: NPU wlan Block Ack buffers region
+      minItems: 1
+
+    memory-region-names:
+      items:
+        - const: firmware
+        - const: pkt
+        - const: tx-pkt
+        - const: tx-bufid
+        - const: ba
+      minItems: 1
 
 additionalProperties: false
 
