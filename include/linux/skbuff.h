@@ -2065,7 +2065,14 @@ void skb_queue_head(struct sk_buff_head *list, struct sk_buff *newsk);
 static inline void __skb_queue_tail(struct sk_buff_head *list,
 				   struct sk_buff *newsk)
 {
-	__skb_queue_before(list, (struct sk_buff *)list, newsk);
+	struct sk_buff *prev = list->prev;
+
+	/* The sentinel is a queue head, not a full sk_buff. */
+	WRITE_ONCE(newsk->next, (struct sk_buff *)list);
+	WRITE_ONCE(newsk->prev, prev);
+	WRITE_ONCE(list->prev, newsk);
+	WRITE_ONCE(prev->next, newsk);
+	list->qlen++;
 }
 void skb_queue_tail(struct sk_buff_head *list, struct sk_buff *newsk);
 
