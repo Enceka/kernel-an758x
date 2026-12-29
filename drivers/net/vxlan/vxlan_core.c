@@ -3312,6 +3312,9 @@ static int vxlan_change_mtu(struct net_device *dev, int new_mtu)
 	 */
 	if (lowerdev) {
 		int max_mtu = lowerdev->mtu - vxlan_headroom(cfg->flags);
+#ifdef CONFIG_ROUTEROS_74_COMPAT
+		max_mtu = READ_ONCE(dev->ros_l2mtu) ?: max_mtu;
+#endif
 		if (new_mtu > max_mtu)
 			return -EINVAL;
 	}
@@ -4038,7 +4041,15 @@ static void vxlan_config_apply(struct net_device *dev,
 	}
 
 	dev->needed_tailroom = 0;
+#ifdef CONFIG_ROUTEROS_74_COMPAT
+	WRITE_ONCE(dev->ros_l2mtu, U16_MAX);
+#endif
 	if (lowerdev) {
+#ifdef CONFIG_ROUTEROS_74_COMPAT
+		int l2mtu = READ_ONCE(lowerdev->ros_l2mtu) - (int)vxlan_headroom(flags);
+
+		WRITE_ONCE(dev->ros_l2mtu, max(l2mtu, 0));
+#endif
 		netif_inherit_tso_max(dev, lowerdev);
 
 		needed_headroom = lowerdev->hard_header_len;
@@ -4050,6 +4061,10 @@ static void vxlan_config_apply(struct net_device *dev,
 		if (max_mtu < ETH_MIN_MTU)
 			max_mtu = ETH_MIN_MTU;
 
+#ifdef CONFIG_ROUTEROS_74_COMPAT
+		if (l2mtu > 0)
+			max_mtu = min(max_mtu, l2mtu);
+#endif
 		if (!changelink && !new_cfg->mtu)
 			WRITE_ONCE(dev->mtu, max_mtu);
 	}
