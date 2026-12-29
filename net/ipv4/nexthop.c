@@ -2041,6 +2041,7 @@ remove_nh_grp_entry(struct net *net, struct nh_grp_entry *nhge,
 {
 	struct nh_grp_entry *nhges, *new_nhges;
 	struct nexthop *nhp = nhge->nh_parent;
+	struct nexthop *fallback = NULL;
 	struct netlink_ext_ack extack = {};
 	struct nexthop *nh = nhge->nh;
 	struct nh_group *nhg, *newg;
@@ -2051,8 +2052,24 @@ remove_nh_grp_entry(struct net *net, struct nh_grp_entry *nhge,
 	nhg = rtnl_dereference(nhp->nh_grp);
 	newg = nhg->spare;
 
-	/* last entry, keep it visible and remove the parent */
-	if (nhg->num_nh == 1)
+	/* RouterOS reserves IDs 1 and 2 for per-family reject routes.
+	 * Publish the replacement through the normal spare group.
+	 */
+	if (IS_ENABLED(CONFIG_ROUTEROS_74_COMPAT) && nhg->num_nh == 1 &&
+	    nhg->hash_threshold && !nhg->fdb_nh) {
+		struct nexthop *candidate;
+		struct nh_info *info;
+
+		candidate = nexthop_find_by_id(net, nhg->has_v4 ? 1 : 2);
+		if (candidate && candidate != nh && !candidate->is_group) {
+			info = rtnl_dereference(candidate->nh_info);
+			if (info->reject_nh &&
+			    info->family == (nhg->has_v4 ? AF_INET : AF_INET6) &&
+			    nexthop_get(candidate))
+				fallback = candidate;
+		}
+	}
+	if (nhg->num_nh == 1 && !fallback)
 		return remove_nexthop(net, nhp, nlinfo);
 
 	newg->has_v4 = false;
@@ -2069,6 +2086,15 @@ remove_nh_grp_entry(struct net *net, struct nh_grp_entry *nhge,
 		struct nh_info *nhi;
 
 		/* current nexthop getting removed */
+		if (fallback) {
+			newg->has_v4 = nhg->has_v4;
+			new_nhges[j].nh = fallback;
+			new_nhges[j].nh_parent = nhp;
+			new_nhges[j].weight = nhge->weight;
+			new_nhges[j].stats = nhge->stats;
+			list_add(&new_nhges[j].nh_list, &fallback->grp_list);
+			break;
+		}
 		if (nhg->nh_entries[i].nh == nh) {
 			newg->num_nh--;
 			continue;
@@ -2096,7 +2122,8 @@ remove_nh_grp_entry(struct net *net, struct nh_grp_entry *nhge,
 
 	list_del(&nhge->nh_list);
 	nexthop_put(nhge->nh);
-	list_add(&nhge->nh_list, deferred_free);
+	if (!fallback)
+		list_add(&nhge->nh_list, deferred_free);
 
 	/* Removal of a NH from a resilient group is notified through
 	 * bucket notifications.
@@ -3142,7 +3169,7 @@ static int rtm_to_nh_config(struct net *net, struct sk_buff *skb,
 #ifdef CONFIG_ROUTEROS_74_COMPAT
 	/* RouterOS bit 6 requests software forwarding, unlike RTNH_F_TRAP. */
 	if ((tb[NHA_RES_GROUP] && !(tb[NHA_RES_GROUP]->nla_type & NLA_F_NESTED)) ||
-	    (nhm->nh_family == AF_INET && tb[NHA_OIF] && tb[NHA_GATEWAY]))
+	    nhm->nh_family == AF_INET || nhm->nh_family == AF_INET6)
 		flags &= ~BIT(6);
 #endif
 	if (flags & ~NEXTHOP_VALID_USER_FLAGS) {
@@ -3330,12 +3357,9 @@ static int rtm_to_nh_config_rtnl(struct net *net, struct nlattr **tb,
 			return -ENETDOWN;
 		}
 
-		/* RouterOS installs IPv4 nexthops while bridge ports are
-		 * converging. fib_check_nh() records RTNH_F_LINKDOWN.
-		 */
-		if (!netif_carrier_ok(cfg->dev) &&
-		    !(IS_ENABLED(CONFIG_ROUTEROS_74_COMPAT) &&
-		      cfg->nh_family == AF_INET)) {
+		/* RouterOS installs routes before the link has converged. */
+		if (!IS_ENABLED(CONFIG_ROUTEROS_74_COMPAT) &&
+		    !netif_carrier_ok(cfg->dev)) {
 			NL_SET_ERR_MSG(extack, "Carrier for nexthop device is down");
 			return -ENETDOWN;
 		}
@@ -4053,7 +4077,8 @@ static int nh_netdev_event(struct notifier_block *this,
 		nexthop_flush_dev(dev, event);
 		break;
 	case NETDEV_CHANGE:
-		if (!(netif_get_flags(dev) & (IFF_RUNNING | IFF_LOWER_UP)))
+		if (!IS_ENABLED(CONFIG_ROUTEROS_74_COMPAT) &&
+		    !(netif_get_flags(dev) & (IFF_RUNNING | IFF_LOWER_UP)))
 			nexthop_flush_dev(dev, event);
 		break;
 	case NETDEV_CHANGEMTU:
