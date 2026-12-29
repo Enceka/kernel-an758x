@@ -10,6 +10,7 @@
  * Alex <alex@pilotsoft.com> : 2004xxyy: Added Action extension
  */
 
+#include <linux/compat.h>
 #include <linux/module.h>
 #include <linux/slab.h>
 #include <linux/types.h>
@@ -314,7 +315,9 @@ static int fw_change(struct net *net, struct sk_buff *in_skb,
 		return err;
 	}
 
-	if (!handle)
+	/* RouterOS assigns an explicit class to the no-mark value. */
+	if (!handle && !(IS_ENABLED(CONFIG_ROUTEROS_74_COMPAT) &&
+			 in_compat_syscall() && tb[TCA_FW_CLASSID]))
 		return -EINVAL;
 
 	if (!head) {

@@ -12,6 +12,7 @@
 
 #include <linux/uaccess.h>
 #include <linux/bitops.h>
+#include <linux/compat.h>
 #include <linux/module.h>
 #include <linux/types.h>
 #include <linux/kernel.h>
@@ -151,7 +152,10 @@ int gen_new_estimator(struct gnet_stats_basic_sync *bstats,
 	if (parm->interval < -2 || parm->interval > 3)
 		return -EINVAL;
 
-	if (parm->ewma_log == 0 || parm->ewma_log >= 31)
+	/* RouterOS requests the last interval without EWMA smoothing. */
+	if (parm->ewma_log >= 31 ||
+	    (!parm->ewma_log && !(IS_ENABLED(CONFIG_ROUTEROS_74_COMPAT) &&
+				   in_compat_syscall())))
 		return -EINVAL;
 
 	est = kzalloc_obj(*est);

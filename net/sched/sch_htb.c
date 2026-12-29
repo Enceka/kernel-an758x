@@ -21,6 +21,7 @@
  *			fixed requeue routine
  *		and many others. thanks.
  */
+#include <linux/compat.h>
 #include <linux/module.h>
 #include <linux/moduleparam.h>
 #include <linux/types.h>
@@ -181,6 +182,7 @@ struct htb_sched {
 	unsigned int            num_direct_qdiscs;
 
 	bool			offload;
+	bool			ros_layout;
 };
 
 /* find class in global hash table using given handle */
@@ -1037,6 +1039,67 @@ static const struct nla_policy htb_policy[TCA_HTB_MAX + 1] = {
 	[TCA_HTB_OFFLOAD] = { .type = NLA_FLAG },
 };
 
+/* The 5.6 RouterOS ABI inserts a third rate and table before the
+ * buffer fields and CTAB respectively. Keep native tc's layout intact.
+ */
+struct ros_htb_opt {
+	struct tc_ratespec rate, ceil, burst;
+	u32 buffer, cbuffer, bbuffer;
+	u32 quantum, level, prio;
+	u32 thr_ceil, thr_burst, interval;
+};
+
+enum {
+	ROS_HTB_BTAB = 3,
+	ROS_HTB_CTAB,
+	ROS_HTB_RTAB,
+	ROS_HTB_DIRECT_QLEN,
+	ROS_HTB_RATE64,
+	ROS_HTB_CEIL64,
+	ROS_HTB_PAD,
+};
+
+static const struct nla_policy ros_htb_policy[ROS_HTB_PAD + 1] = {
+	[TCA_HTB_PARMS] = NLA_POLICY_EXACT_LEN(sizeof(struct ros_htb_opt)),
+	[TCA_HTB_INIT] = { .len = sizeof(struct tc_htb_glob) },
+	[ROS_HTB_BTAB] = { .type = NLA_BINARY, .len = TC_RTAB_SIZE },
+	[ROS_HTB_CTAB] = { .type = NLA_BINARY, .len = TC_RTAB_SIZE },
+	[ROS_HTB_RTAB] = { .type = NLA_BINARY, .len = TC_RTAB_SIZE },
+	[ROS_HTB_DIRECT_QLEN] = { .type = NLA_U32 },
+	[ROS_HTB_RATE64] = { .type = NLA_U64 },
+	[ROS_HTB_CEIL64] = { .type = NLA_U64 },
+};
+
+static bool htb_ros_request(struct nlattr *opt)
+{
+	struct nlattr *qlen;
+
+	if (!IS_ENABLED(CONFIG_ROUTEROS_74_COMPAT) || !in_compat_syscall())
+		return false;
+	qlen = nla_find_nested(opt, ROS_HTB_DIRECT_QLEN);
+	return qlen && nla_len(qlen) == sizeof(u32);
+}
+
+static int htb_parse(struct nlattr **tb, struct nlattr *opt, bool ros,
+		     struct netlink_ext_ack *extack)
+{
+	int err;
+
+	if (!ros)
+		return nla_parse_nested_deprecated(tb, TCA_HTB_MAX, opt,
+						   htb_policy, extack);
+
+	BUILD_BUG_ON(ROS_HTB_PAD > (int)TCA_HTB_MAX);
+	err = nla_parse_nested_deprecated(tb, ROS_HTB_PAD, opt, ros_htb_policy,
+					  extack);
+	if (err)
+		return err;
+	memmove(tb + TCA_HTB_CTAB, tb + ROS_HTB_CTAB,
+		(ROS_HTB_PAD - ROS_HTB_CTAB + 1) * sizeof(*tb));
+	tb[TCA_HTB_OFFLOAD] = NULL;
+	return 0;
+}
+
 static void htb_work_func(struct work_struct *work)
 {
 	struct htb_sched *q = container_of(work, struct htb_sched, work);
@@ -1074,8 +1137,8 @@ static int htb_init(struct Qdisc *sch, struct nlattr *opt,
 	if (err)
 		return err;
 
-	err = nla_parse_nested_deprecated(tb, TCA_HTB_MAX, opt, htb_policy,
-					  NULL);
+	q->ros_layout = htb_ros_request(opt);
+	err = htb_parse(tb, opt, q->ros_layout, extack);
 	if (err < 0)
 		return err;
 
@@ -1228,7 +1291,8 @@ static int htb_dump(struct Qdisc *sch, struct sk_buff *skb)
 	if (nest == NULL)
 		goto nla_put_failure;
 	if (nla_put(skb, TCA_HTB_INIT, sizeof(gopt), &gopt) ||
-	    nla_put_u32(skb, TCA_HTB_DIRECT_QLEN, q->direct_qlen))
+	    nla_put_u32(skb, q->ros_layout && in_compat_syscall() ?
+			ROS_HTB_DIRECT_QLEN : TCA_HTB_DIRECT_QLEN, q->direct_qlen))
 		goto nla_put_failure;
 	if (q->offload && nla_put_flag(skb, TCA_HTB_OFFLOAD))
 		goto nla_put_failure;
@@ -1247,6 +1311,8 @@ static int htb_dump_class(struct Qdisc *sch, unsigned long arg,
 	struct htb_sched *q = qdisc_priv(sch);
 	struct nlattr *nest;
 	struct tc_htb_opt opt;
+	bool ros = q->ros_layout && in_compat_syscall();
+	int pad = ros ? ROS_HTB_PAD : TCA_HTB_PAD;
 
 	/* Its safe to not acquire qdisc lock. As we hold RTNL,
 	 * no change can happen on the class parameters.
@@ -1269,17 +1335,28 @@ static int htb_dump_class(struct Qdisc *sch, unsigned long arg,
 	opt.quantum = cl->quantum;
 	opt.prio = cl->prio;
 	opt.level = cl->level;
-	if (nla_put(skb, TCA_HTB_PARMS, sizeof(opt), &opt))
+	if (ros) {
+		struct ros_htb_opt ros = {
+			.rate = opt.rate, .ceil = opt.ceil,
+			.buffer = opt.buffer, .cbuffer = opt.cbuffer,
+			.quantum = opt.quantum, .level = opt.level,
+			.prio = opt.prio,
+		};
+
+		if (nla_put(skb, TCA_HTB_PARMS, sizeof(ros), &ros))
+			goto nla_put_failure;
+	} else if (nla_put(skb, TCA_HTB_PARMS, sizeof(opt), &opt)) {
 		goto nla_put_failure;
+	}
 	if (q->offload && nla_put_flag(skb, TCA_HTB_OFFLOAD))
 		goto nla_put_failure;
 	if ((cl->rate.rate_bytes_ps >= (1ULL << 32)) &&
-	    nla_put_u64_64bit(skb, TCA_HTB_RATE64, cl->rate.rate_bytes_ps,
-			      TCA_HTB_PAD))
+	    nla_put_u64_64bit(skb, ros ? ROS_HTB_RATE64 : TCA_HTB_RATE64,
+			      cl->rate.rate_bytes_ps, pad))
 		goto nla_put_failure;
 	if ((cl->ceil.rate_bytes_ps >= (1ULL << 32)) &&
-	    nla_put_u64_64bit(skb, TCA_HTB_CEIL64, cl->ceil.rate_bytes_ps,
-			      TCA_HTB_PAD))
+	    nla_put_u64_64bit(skb, ros ? ROS_HTB_CEIL64 : TCA_HTB_CEIL64,
+			      cl->ceil.rate_bytes_ps, pad))
 		goto nla_put_failure;
 
 	return nla_nest_end(skb, nest);
@@ -1774,7 +1851,8 @@ static int htb_change_class(struct Qdisc *sch, u32 classid,
 	struct nlattr *tb[TCA_HTB_MAX + 1];
 	struct Qdisc *parent_qdisc = NULL;
 	struct netdev_queue *dev_queue;
-	struct tc_htb_opt *hopt;
+	struct tc_htb_opt *hopt, native;
+	bool ros = q->ros_layout && in_compat_syscall();
 	u64 rate64, ceil64;
 	int warn = 0;
 
@@ -1782,8 +1860,7 @@ static int htb_change_class(struct Qdisc *sch, u32 classid,
 	if (!opt)
 		goto failure;
 
-	err = nla_parse_nested_deprecated(tb, TCA_HTB_MAX, opt, htb_policy,
-					  extack);
+	err = htb_parse(tb, opt, ros, extack);
 	if (err < 0)
 		goto failure;
 
@@ -1794,6 +1871,16 @@ static int htb_change_class(struct Qdisc *sch, u32 classid,
 	parent = parentid == TC_H_ROOT ? NULL : htb_find(parentid, sch);
 
 	hopt = nla_data(tb[TCA_HTB_PARMS]);
+	if (ros) {
+		const struct ros_htb_opt *p = nla_data(tb[TCA_HTB_PARMS]);
+
+		native = (struct tc_htb_opt) {
+			.rate = p->rate, .ceil = p->ceil,
+			.buffer = p->buffer, .cbuffer = p->cbuffer,
+			.quantum = p->quantum, .prio = p->prio,
+		};
+		hopt = &native;
+	}
 	if (!hopt->rate.rate || !hopt->ceil.rate)
 		goto failure;
 
