@@ -945,9 +945,31 @@ static int flow_offload_tuple_add(struct flow_offload_work *offload,
 				     &offload->flowtable->flow_block.cb_list);
 }
 
+static void flow_offload_tuple_stats(struct flow_offload_work *offload,
+				     enum flow_offload_tuple_dir dir,
+				     struct flow_stats *stats)
+{
+	nf_flow_offload_tuple(offload->flowtable, offload->flow, NULL, dir,
+			      offload->flowtable->priority,
+			      FLOW_CLS_STATS, stats,
+			      &offload->flowtable->flow_block.cb_list);
+}
+
 static void flow_offload_tuple_del(struct flow_offload_work *offload,
 				   enum flow_offload_tuple_dir dir)
 {
+	struct nf_flowtable *table = offload->flowtable;
+	struct flow_stats stats = {};
+
+	/* Short flows can finish before the first periodic stats poll.
+	 * Collect the remaining delta before the driver releases the rule.
+	 */
+	if (table->flags & NF_FLOWTABLE_COUNTER) {
+		flow_offload_tuple_stats(offload, dir, &stats);
+		if (stats.pkts)
+			nf_ct_acct_add(offload->flow->ct, dir, stats.pkts, stats.bytes);
+	}
+
 	nf_flow_offload_tuple(offload->flowtable, offload->flow, NULL, dir,
 			      offload->flowtable->priority,
 			      FLOW_CLS_DESTROY, NULL,
@@ -996,16 +1018,6 @@ static void flow_offload_work_del(struct flow_offload_work *offload)
 	if (test_bit(NF_FLOW_HW_BIDIRECTIONAL, &offload->flow->flags))
 		flow_offload_tuple_del(offload, FLOW_OFFLOAD_DIR_REPLY);
 	set_bit(NF_FLOW_HW_DEAD, &offload->flow->flags);
-}
-
-static void flow_offload_tuple_stats(struct flow_offload_work *offload,
-				     enum flow_offload_tuple_dir dir,
-				     struct flow_stats *stats)
-{
-	nf_flow_offload_tuple(offload->flowtable, offload->flow, NULL, dir,
-			      offload->flowtable->priority,
-			      FLOW_CLS_STATS, stats,
-			      &offload->flowtable->flow_block.cb_list);
 }
 
 static void flow_offload_work_stats(struct flow_offload_work *offload)
