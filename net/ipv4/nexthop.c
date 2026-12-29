@@ -2749,6 +2749,15 @@ static void nexthop_flush_dev(struct net_device *dev, unsigned long event)
 		    (event == NETDEV_DOWN || event == NETDEV_CHANGE))
 			continue;
 
+#ifdef CONFIG_ROUTEROS_74_COMPAT
+		/* RouterOS keeps a connected bridge route while its last port
+		 * loses carrier. It only resends the nexthop on address changes.
+		 */
+		if (event == NETDEV_CHANGE && netif_is_bridge_master(dev) &&
+		    nhi->family == AF_INET && nhi->fib_nh.nh_src_hint &&
+		    !nhi->fib_nh.fib_nh_gw_family)
+			continue;
+#endif
 		need_flush |= remove_nexthop(net, nhi->nh_parent, NULL);
 	}
 
