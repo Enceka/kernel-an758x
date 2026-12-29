@@ -1157,6 +1157,8 @@ enum {
 	IFLA_BRPORT_NEIGH_FORWARD_GRAT,
 	__IFLA_BRPORT_MAX
 };
+/* RouterOS reuses the modern MRP ring state slot. */
+#define ROS_IFLA_BRPORT_VLAN_DEF_STATE (IFLA_BRPORT_BACKUP_PORT + 1)
 #define IFLA_BRPORT_MAX (__IFLA_BRPORT_MAX - 1)
 
 struct ifla_cacheinfo {
