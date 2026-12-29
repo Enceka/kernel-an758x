@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-only
-/* Opt-in IPv4 masquerade offload for the HG5585F-CT RAMBoot profile. */
+/* Opt-in RouterOS flow offload for AN7581 Ethernet ports. */
 #include <linux/init.h>
 #include <linux/netdevice.h>
 #include <linux/netfilter_ipv4.h>
 #include <linux/of.h>
+#include <net/dsa.h>
 #include <net/ip.h>
 #include <net/netfilter/nf_conntrack.h>
 #include <net/netfilter/nf_flow_table.h>
@@ -42,6 +43,11 @@ static int ros_add_port(struct net_device *dev, bool provider)
 {
 	struct ros_port *port;
 	int err;
+
+	list_for_each_entry(port, &ros_ft.hook_list, hook.list) {
+		if (port->ingress.dev == dev)
+			return 0;
+	}
 
 	port = kzalloc_obj(*port);
 	if (!port)
@@ -99,21 +105,30 @@ static void ros_remove_port(struct net_device *dev)
 static int ros_port_event(struct notifier_block *nb, unsigned long event, void *ptr)
 {
 	struct net_device *dev = netdev_notifier_info_to_dev(ptr);
+	struct device_node *node = dev->dev.of_node;
 	const char *name;
+	bool provider;
+	u32 id;
 	int err;
 
 	if (!net_eq(dev_net(dev), &init_net))
 		return NOTIFY_DONE;
-	if (event == NETDEV_DOWN) {
+	if (event == NETDEV_DOWN || event == NETDEV_UNREGISTER) {
 		ros_remove_port(dev);
 		return NOTIFY_DONE;
 	}
 	if (event != NETDEV_UP ||
-	    of_property_read_string(dev->dev.of_node, "ros-name", &name) ||
-	    (strcmp(name, "ether1") && strcmp(name, "ether4")))
+	    of_property_read_string(node, "ros-name", &name) ||
+	    !str_has_prefix(name, "ether"))
 		return NOTIFY_DONE;
 
-	err = ros_add_port(dev, !strcmp(name, "ether1"));
+	/* GDM4 is the external Ethernet MAC. GDM2 serves the optical link. */
+	provider = of_device_is_compatible(node, "airoha,eth-mac") &&
+		   !of_property_read_u32(node, "reg", &id) && id == 4;
+	if (!provider && !dsa_user_dev_check(dev))
+		return NOTIFY_DONE;
+
+	err = ros_add_port(dev, provider);
 	if (err)
 		netdev_warn(dev, "flowtable attachment failed: %d\n", err);
 	return NOTIFY_DONE;
@@ -161,7 +176,7 @@ static int __init ros_flow_init(void)
 {
 	int err;
 
-	if (!ros_ppe || !of_machine_is_compatible("fiberhome,hg5585f-ct"))
+	if (!ros_ppe || !of_machine_is_compatible("airoha,en7581"))
 		return 0;
 
 	write_pnet(&ros_ft.data.net, &init_net);
