@@ -1988,6 +1988,8 @@ static void airoha_ppe_an7581_hw_init(struct airoha_eth *eth)
 	bool ppe2_was_enabled;
 	int i;
 
+	/* Let bursty 98K RX traffic borrow shared PSE buffers on port 7. */
+	airoha_fe_clear(eth, REG_FE_PSE_FC_CFG, PSE_FC_TDMA_SHARE_DIS);
 	airoha_fe_set(eth, REG_PPE_GLO_CFG(0), PPE_GLO_CFG_PSE_HASH_OFS_MASK);
 	airoha_ppe_fe_update_bits(eth, REG_PPE_TB_CFG(0),
 				  PPE_TB_CFG_ENTRY_CNT_CLR_MASK |
