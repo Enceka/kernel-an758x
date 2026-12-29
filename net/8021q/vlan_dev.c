@@ -119,7 +119,14 @@ static netdev_tx_t vlan_dev_hard_start_xmit(struct sk_buff *skb,
 	 */
 	if (READ_ONCE(vlan->flags) & VLAN_FLAG_REORDER_HDR ||
 	    veth->h_vlan_proto != vlan->vlan_proto) {
+		u16 l2mtu = vlan_lower_l2mtu(vlan->real_dev);
 		u16 vlan_tci;
+
+		if (l2mtu && !skb_is_gso(skb) && skb->len > ETH_HLEN + l2mtu) {
+			dev_kfree_skb_any(skb);
+			this_cpu_inc(vlan->vlan_pcpu_stats->tx_dropped);
+			return NETDEV_TX_OK;
+		}
 		vlan_tci = vlan->vlan_id;
 		vlan_tci |= vlan_dev_get_egress_qos_mask(dev, skb->priority);
 		__vlan_hwaccel_put_tag(skb, vlan->vlan_proto, vlan_tci);
@@ -183,6 +190,7 @@ static int vlan_dev_change_mtu(struct net_device *dev, int new_mtu)
 
 	if (netif_reduces_vlan_mtu(real_dev))
 		max_mtu -= VLAN_HLEN;
+	max_mtu = vlan_lower_l2mtu(real_dev) ?: max_mtu;
 	if (max_mtu < new_mtu)
 		return -ERANGE;
 
@@ -561,6 +569,11 @@ static int vlan_dev_init(struct net_device *dev)
 	struct vlan_dev_priv *vlan = vlan_dev_priv(dev);
 	struct net_device *real_dev = vlan->real_dev;
 
+#ifdef CONFIG_ROUTEROS_74_COMPAT
+	dev->ros_l2mtu = vlan_lower_l2mtu(real_dev);
+	if (dev->ros_l2mtu)
+		dev->mtu = min_t(unsigned int, dev->mtu, dev->ros_l2mtu);
+#endif
 	netif_carrier_off(dev);
 
 	/* IFF_BROADCAST|IFF_MULTICAST; ??? */

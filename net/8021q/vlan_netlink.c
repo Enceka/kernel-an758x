@@ -182,7 +182,7 @@ static int vlan_newlink(struct net_device *dev,
 						     real_dev->mtu;
 	if (!tb[IFLA_MTU])
 		dev->mtu = max_mtu;
-	else if (dev->mtu > max_mtu)
+	else if (dev->mtu > (vlan_lower_l2mtu(real_dev) ?: max_mtu))
 		return -EINVAL;
 
 	/* Note: If this initial vlan_changelink() fails, we need

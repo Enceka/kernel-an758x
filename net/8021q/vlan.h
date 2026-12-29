@@ -13,6 +13,17 @@
 #define VLAN_GROUP_ARRAY_SPLIT_PARTS  8
 #define VLAN_GROUP_ARRAY_PART_LEN     (VLAN_N_VID/VLAN_GROUP_ARRAY_SPLIT_PARTS)
 
+static inline u16 vlan_lower_l2mtu(const struct net_device *lower)
+{
+#ifdef CONFIG_ROUTEROS_74_COMPAT
+	u16 mtu = READ_ONCE(lower->ros_l2mtu);
+
+	if (mtu > VLAN_HLEN)
+		return mtu - VLAN_HLEN;
+#endif
+	return 0;
+}
+
 enum vlan_protos {
 	VLAN_PROTO_8021Q	= 0,
 	VLAN_PROTO_8021AD,

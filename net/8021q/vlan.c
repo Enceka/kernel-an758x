@@ -420,6 +420,19 @@ static int vlan_device_event(struct notifier_block *unused, unsigned long event,
 		}
 		break;
 
+#ifdef CONFIG_ROUTEROS_74_COMPAT
+	case NETDEV_CHANGEL2MTU:
+		vlan_group_for_each_dev(grp, i, vlandev) {
+			u16 mtu = vlan_lower_l2mtu(dev);
+
+			if (READ_ONCE(vlandev->ros_l2mtu) == mtu)
+				continue;
+			WRITE_ONCE(vlandev->ros_l2mtu, mtu);
+			if (vlandev->flags & IFF_UP)
+				call_netdevice_notifiers(NETDEV_CHANGEL2MTU, vlandev);
+		}
+		break;
+#endif
 	case NETDEV_CHANGEMTU:
 		vlan_group_for_each_dev(grp, i, vlandev) {
 			if (vlandev->mtu <= dev->mtu)

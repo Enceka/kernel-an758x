@@ -138,6 +138,8 @@ int vlan_proc_add_dev(struct net_device *vlandev)
 	struct vlan_dev_priv *vlan = vlan_dev_priv(vlandev);
 	struct vlan_net *vn = net_generic(dev_net(vlandev), vlan_net_id);
 
+	if (vlan->dent)
+		return 0;
 	if (!strcmp(vlandev->name, name_conf))
 		return -EINVAL;
 	vlan->dent = proc_create_single_data(vlandev->name, S_IFREG | 0600,
