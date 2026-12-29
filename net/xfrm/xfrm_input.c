@@ -8,6 +8,7 @@
  *
  */
 
+#include <linux/unaligned.h>
 #include <linux/bottom_half.h>
 #include <linux/cache.h>
 #include <linux/interrupt.h>
@@ -162,7 +163,7 @@ int xfrm_parse_spi(struct sk_buff *skb, u8 nexthdr, __be32 *spi, __be32 *seq)
 	case IPPROTO_COMP:
 		if (!pskb_may_pull(skb, sizeof(struct ip_comp_hdr)))
 			return -EINVAL;
-		*spi = htonl(ntohs(*(__be16 *)(skb_transport_header(skb) + 2)));
+		*spi = htonl(ntohs(get_unaligned((__be16 *)(skb_transport_header(skb) + 2))));
 		*seq = 0;
 		return 0;
 	default:
@@ -172,8 +173,8 @@ int xfrm_parse_spi(struct sk_buff *skb, u8 nexthdr, __be32 *spi, __be32 *seq)
 	if (!pskb_may_pull(skb, hlen))
 		return -EINVAL;
 
-	*spi = *(__be32 *)(skb_transport_header(skb) + offset);
-	*seq = *(__be32 *)(skb_transport_header(skb) + offset_seq);
+	*spi = get_unaligned((__be32 *)(skb_transport_header(skb) + offset));
+	*seq = get_unaligned((__be32 *)(skb_transport_header(skb) + offset_seq));
 	return 0;
 }
 EXPORT_SYMBOL(xfrm_parse_spi);
