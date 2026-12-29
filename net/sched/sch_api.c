@@ -1338,6 +1338,15 @@ static struct Qdisc *qdisc_create(struct net_device *dev,
 	struct qdisc_size_table *stab;
 
 	ops = qdisc_lookup_ops(kind);
+#ifdef CONFIG_ROUTEROS_74_COMPAT
+	/* Preserve the default multiqueue scheduler on backpressured ports. */
+	if (ops == &noqueue_qdisc_ops && dev->ros_needs_qdisc) {
+		module_put(ops->owner);
+		err = -EOPNOTSUPP;
+		NL_SET_ERR_MSG(extack, "Port requires a queueing discipline");
+		goto err_out;
+	}
+#endif
 	if (!ops) {
 		err = -ENOENT;
 		NL_SET_ERR_MSG(extack, "Specified qdisc kind is unknown");

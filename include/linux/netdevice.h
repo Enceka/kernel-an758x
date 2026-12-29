@@ -1947,6 +1947,7 @@ enum netdev_reg_state {
  *	@lower_level:		Maximum depth level of lower devices.
  *	@threaded:		napi threaded state.
  *	@neigh_priv_len:	Used in neigh_alloc()
+ *	@ros_needs_qdisc: Transmit path requires queue backpressure
  *	@ros_l2mtu: RouterOS L2 payload limit, zero if unspecified
  *	@ros_devid: RouterOS interface ID
  *	@ros_list_bitmap: RouterOS interface list membership
@@ -2344,6 +2345,7 @@ struct net_device {
 
 	unsigned short		neigh_priv_len;
 #ifdef CONFIG_ROUTEROS_74_COMPAT
+	bool			ros_needs_qdisc;
 	u16			ros_l2mtu;
 	u32			ros_devid;
 	u32			ros_list_bitmap[8];

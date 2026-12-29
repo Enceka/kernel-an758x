@@ -4409,6 +4409,10 @@ static int airoha_alloc_gdm_device(struct airoha_eth *eth,
 	    port->id == AIROHA_GDM1_IDX && !nbq && !of_property_present(np, "ros-name"))
 		snprintf(netdev->name, IFNAMSIZ, "gdm%u", port->id);
 
+#ifdef CONFIG_ROUTEROS_74_COMPAT
+	/* GDM4 uses BQL and may stop the queue before the next packet. */
+	netdev->ros_needs_qdisc = airoha_is_7581(eth) && port->id == AIROHA_GDM4_IDX;
+#endif
 	netdev->netdev_ops = &airoha_netdev_ops;
 	netdev->ethtool_ops = &airoha_ethtool_ops;
 	netdev->max_mtu = AIROHA_MAX_MTU;
