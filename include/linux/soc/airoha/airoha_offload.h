@@ -27,6 +27,10 @@ struct airoha_ppe_dev {
 };
 
 #if (IS_BUILTIN(CONFIG_NET_AIROHA) || IS_MODULE(CONFIG_NET_AIROHA))
+struct airoha_ppe_dev *airoha_ppe_bridge_start(struct net_device *dev);
+void airoha_ppe_bridge_flush(struct airoha_ppe_dev *dev);
+void airoha_ppe_bridge_learn(struct airoha_ppe_dev *dev, struct sk_buff *skb,
+			     struct net_device *out);
 struct airoha_ppe_dev *airoha_ppe_get_dev(struct device *dev);
 void airoha_ppe_put_dev(struct airoha_ppe_dev *dev);
 

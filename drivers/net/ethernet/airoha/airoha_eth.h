@@ -542,6 +542,7 @@ struct airoha_flow_table_entry {
 	struct hlist_node l2_subflow_node; /* PPE L2 subflow entry */
 	u32 hash;
 
+	unsigned long bridge_expires;
 	struct airoha_foe_stats64 stats;
 	enum airoha_flow_entry_type type;
 
@@ -746,6 +747,7 @@ struct airoha_ppe {
 		struct airoha_flow_table_entry *owner;
 		struct airoha_foe_stats64 baseline;
 	} ifc[32];
+	struct timer_list bridge_gc;
 	bool ifc_enabled;
 	bool cpu_init;
 	bool hw_initialized;

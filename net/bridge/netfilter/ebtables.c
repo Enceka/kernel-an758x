@@ -13,6 +13,7 @@
 #define pr_fmt(fmt) KBUILD_MODNAME ": " fmt
 #include <linux/kmod.h>
 #include <linux/module.h>
+#include <linux/netfilter/x_tables.h>
 #include <linux/vmalloc.h>
 #include <linux/netfilter/x_tables.h>
 #include <linux/netfilter_bridge/ebtables.h>
@@ -1072,6 +1073,7 @@ static int do_replace_finish(struct net *net, struct ebt_replace *repl,
 	t->private = newinfo;
 	write_unlock_bh(&t->lock);
 	mutex_unlock(&ebt_mutex);
+	ros_flow_filter_changed(net);
 	/* so, a user can change the chains while having messed up her counter
 	 * allocation. Only reason why this is done is because this way the lock
 	 * is held only once, while this doesn't bring the kernel into a

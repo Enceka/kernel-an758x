@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /* Opt-in RouterOS flow offload for AN7581 Ethernet ports. */
 #include <linux/init.h>
+#include <linux/if_bridge.h>
+#include <linux/netfilter_bridge.h>
+#include <linux/soc/airoha/airoha_offload.h>
+#include <net/switchdev.h>
 #include <linux/netdevice.h>
 #include <linux/netfilter/x_tables.h>
 #include <linux/netfilter_ipv4.h>
@@ -31,6 +35,73 @@ static struct nft_flowtable ros_ft = {
 	},
 };
 
+#if IS_BUILTIN(CONFIG_NET_AIROHA) && IS_BUILTIN(CONFIG_BRIDGE)
+static struct airoha_ppe_dev __rcu *ros_bridge_ppe;
+static bool ros_ppe_l2;
+
+static int __init ros_ppe_l2_setup(char *arg)
+{
+	return !kstrtobool(arg, &ros_ppe_l2);
+}
+__setup("ros_ppe_l2=", ros_ppe_l2_setup);
+
+static void ros_bridge_flush(void)
+{
+	rcu_read_lock();
+	airoha_ppe_bridge_flush(rcu_dereference(ros_bridge_ppe));
+	rcu_read_unlock();
+}
+
+static int ros_fdb_event(struct notifier_block *nb, unsigned long event, void *ptr)
+{
+	if (event == SWITCHDEV_FDB_DEL_TO_DEVICE)
+		ros_bridge_flush();
+	return NOTIFY_DONE;
+}
+
+static struct notifier_block ros_fdb_nb = {
+	.notifier_call = ros_fdb_event,
+};
+
+static bool ros_port_attached(const struct net_device *dev)
+{
+	const struct nft_hook *hook;
+
+	list_for_each_entry_rcu(hook, &ros_ft.hook_list, list)
+		if (nft_hook_find_ops_rcu(hook, dev))
+			return true;
+	return false;
+}
+
+static unsigned int ros_bridge_forward(void *priv, struct sk_buff *skb,
+				       const struct nf_hook_state *state)
+{
+	struct net_device *in = state->in, *out = state->out;
+	struct airoha_ppe_dev *ppe = rcu_dereference(ros_bridge_ppe);
+	struct net_device *br;
+	bool wifi_in, wifi_out;
+
+	if (!ppe || !READ_ONCE(ros_filter_gen) || !in || !out || in == out ||
+	    skb->mark || skb_nfct(skb) || !is_valid_ether_addr(eth_hdr(skb)->h_dest))
+		return NF_ACCEPT;
+	wifi_in = str_has_prefix(in->name, "wifi");
+	wifi_out = str_has_prefix(out->name, "wifi");
+	if (wifi_in == wifi_out || !ros_port_attached(in) || !ros_port_attached(out))
+		return NF_ACCEPT;
+	br = netdev_master_upper_dev_get_rcu(in);
+	if (!br || !netif_is_bridge_master(br) || br_vlan_enabled(br) ||
+	    br != netdev_master_upper_dev_get_rcu(out) ||
+	    br_port_flag_is_set(in, BR_ISOLATED) ||
+	    br_port_flag_is_set(out, BR_ISOLATED))
+		return NF_ACCEPT;
+
+	airoha_ppe_bridge_learn(ppe, skb, out);
+	return NF_ACCEPT;
+}
+#else
+static inline void ros_bridge_flush(void) { }
+#endif
+
 void ros_flow_filter_changed(struct net *net)
 {
 	u32 gen;
@@ -46,6 +117,7 @@ void ros_flow_filter_changed(struct net *net)
 		 */
 		WRITE_ONCE(ros_filter_gen, 0);
 		synchronize_net();
+		ros_bridge_flush();
 		nf_flow_table_gc_cleanup(&ros_ft.data, NULL);
 		/* GC skips flows with a pending hardware add or stats request.
 		 * Revisit them after the first pass has drained those workers.
@@ -99,6 +171,10 @@ static int ros_add_port(struct net_device *dev, bool provider)
 		goto free;
 	}
 
+#if IS_BUILTIN(CONFIG_NET_AIROHA) && IS_BUILTIN(CONFIG_BRIDGE)
+	if (provider && ros_ppe_l2)
+		rcu_assign_pointer(ros_bridge_ppe, airoha_ppe_bridge_start(dev));
+#endif
 	list_add(&port->ingress.list, &port->hook.ops_list);
 	list_add_rcu(&port->hook.list, &ros_ft.hook_list);
 	return 0;
@@ -115,6 +191,17 @@ static void ros_remove_port(struct net_device *dev)
 		if (port->ingress.dev != dev)
 			continue;
 
+#if IS_BUILTIN(CONFIG_NET_AIROHA) && IS_BUILTIN(CONFIG_BRIDGE)
+		if (port->provider) {
+			struct airoha_ppe_dev *ppe;
+
+			ppe = rcu_replace_pointer(ros_bridge_ppe, NULL, lockdep_rtnl_is_held());
+			synchronize_net();
+			airoha_ppe_bridge_flush(ppe);
+		} else {
+			ros_bridge_flush();
+		}
+#endif
 		list_del_rcu(&port->hook.list);
 		nf_unregister_net_hook(&init_net, &port->ingress);
 		synchronize_net();
@@ -137,6 +224,8 @@ static int ros_port_event(struct notifier_block *nb, unsigned long event, void *
 
 	if (!net_eq(dev_net(dev), &init_net))
 		return NOTIFY_DONE;
+	if (event == NETDEV_CHANGEUPPER || event == NETDEV_CHANGEADDR)
+		ros_bridge_flush();
 	if (event == NETDEV_DOWN || event == NETDEV_UNREGISTER) {
 		ros_remove_port(dev);
 		return NOTIFY_DONE;
@@ -236,6 +325,14 @@ static unsigned int ros_forward(void *priv, struct sk_buff *skb,
 }
 
 static const struct nf_hook_ops ros_forward_hooks[] = {
+#if IS_BUILTIN(CONFIG_NET_AIROHA) && IS_BUILTIN(CONFIG_BRIDGE)
+	{
+		.hook = ros_bridge_forward,
+		.pf = NFPROTO_BRIDGE,
+		.hooknum = NF_BR_FORWARD,
+		.priority = NF_BR_PRI_LAST,
+	},
+#endif
 	{
 		.hook = ros_forward,
 		.pf = NFPROTO_IPV4,
@@ -262,6 +359,10 @@ static int __init ros_flow_init(void)
 	if (err)
 		return err;
 
+#if IS_BUILTIN(CONFIG_NET_AIROHA) && IS_BUILTIN(CONFIG_BRIDGE)
+	if (ros_ppe_l2 && register_switchdev_notifier(&ros_fdb_nb))
+		ros_ppe_l2 = false;
+#endif
 	err = register_netdevice_notifier(&ros_port_nb);
 	if (err)
 		goto free;
@@ -275,6 +376,10 @@ static int __init ros_flow_init(void)
 
 	unregister_netdevice_notifier(&ros_port_nb);
 free:
+#if IS_BUILTIN(CONFIG_NET_AIROHA) && IS_BUILTIN(CONFIG_BRIDGE)
+	if (ros_ppe_l2)
+		unregister_switchdev_notifier(&ros_fdb_nb);
+#endif
 	nf_flow_table_free(&ros_ft.data);
 	return err;
 }
