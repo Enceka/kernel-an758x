@@ -1273,7 +1273,8 @@ void airoha_ppe_bridge_flush(struct airoha_ppe_dev *dev, bool peers_only)
  * layout stores an SMAC selector instead of a complete source address.
  */
 static bool airoha_bridge_prepare(struct airoha_ppe *ppe, struct sk_buff *skb,
-				  struct net_device *out, struct airoha_foe_entry *entry)
+				  struct net_device *out, bool wifi_peer,
+				  struct airoha_foe_entry *entry)
 {
 	struct airoha_flow_data data = { .eth = *eth_hdr(skb) };
 	const struct tcphdr *tcp;
@@ -1292,6 +1293,11 @@ static bool airoha_bridge_prepare(struct airoha_ppe *ppe, struct sk_buff *skb,
 		data.v4.src_addr = ip->saddr;
 		data.v4.dst_addr = ip->daddr;
 		tcp = (const void *)(ip + 1);
+		/* Keep pure ACKs and short control exchanges on the AP path.
+		 * Learn each IPv4 peer direction from bulk data independently.
+		 */
+		if (wifi_peer && ntohs(ip->tot_len) < sizeof(*ip) + tcp->doff * 4 + 256)
+			return false;
 	} else if (skb->protocol == htons(ETH_P_IPV6)) {
 		const struct ipv6hdr *ip = ipv6_hdr(skb);
 
@@ -1335,7 +1341,7 @@ void airoha_ppe_bridge_learn(struct airoha_ppe_dev *dev, struct sk_buff *skb,
 
 	/* Pair with publication of the initialized FOE table in offload setup. */
 	if (!smp_load_acquire(&ppe->hw_initialized) ||
-	    !airoha_bridge_prepare(ppe, skb, out, &entry))
+	    !airoha_bridge_prepare(ppe, skb, out, wifi_in && wifi_out, &entry))
 		return;
 	index = airoha_ppe_foe_get_entry_hash(ppe, &entry);
 
