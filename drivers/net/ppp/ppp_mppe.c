@@ -72,7 +72,15 @@ static const u8 sha_pad2[SHA1_PAD_SIZE] = { [0 ... SHA1_PAD_SIZE - 1] = 0xF2 };
 /*
  * State for an MPPE (de)compressor.
  */
+#define MPPE_RX_WINDOW (IS_ENABLED(CONFIG_SMP) ? 2048U : 256U)
+
+struct mppe_rx_window {
+	DECLARE_BITMAP(pending, MPPE_RX_WINDOW);
+	u8 keys[MPPE_RX_WINDOW][MPPE_MAX_KEY_LEN];
+};
+
 struct ppp_mppe_state {
+	struct mppe_rx_window *window;
 	struct arc4_ctx arc4;
 	unsigned char sha1_digest[SHA1_DIGEST_SIZE];
 	unsigned char master_key[MPPE_MAX_KEY_LEN];
@@ -183,6 +191,7 @@ static void mppe_free(void *arg)
 {
 	struct ppp_mppe_state *state = (struct ppp_mppe_state *) arg;
 
+	kfree_sensitive(state->window);
 	kfree_sensitive(state);
 }
 
@@ -210,8 +219,9 @@ mppe_init(void *arg, unsigned char *options, int optlen, int unit, int debug,
 		       unit);
 		return 0;
 	}
-	if (mppe_opts & MPPE_OPT_STATEFUL)
-		state->stateful = 1;
+	state->stateful = !!(mppe_opts & MPPE_OPT_STATEFUL);
+	state->discard = 0;
+	memcpy(state->session_key, state->master_key, sizeof(state->session_key));
 
 	/* Generate the initial session key. */
 	mppe_rekey(state, 1);
@@ -220,11 +230,6 @@ mppe_init(void *arg, unsigned char *options, int optlen, int unit, int debug,
 		printk(KERN_DEBUG "%s[%d]: initialized with %d-bit %s mode\n",
 		       debugstr, unit, (state->keylen == 16) ? 128 : 40,
 		       (state->stateful) ? "stateful" : "stateless");
-		printk(KERN_DEBUG
-		       "%s[%d]: keys: master: %*phN initial session: %*phN\n",
-		       debugstr, unit,
-		       (int)sizeof(state->master_key), state->master_key,
-		       (int)sizeof(state->session_key), state->session_key);
 	}
 
 	/*
@@ -357,8 +362,19 @@ static int
 mppe_decomp_init(void *arg, unsigned char *options, int optlen, int unit,
 		 int hdrlen, int mru, int debug)
 {
-	/* ARGSUSED */
-	return mppe_init(arg, options, optlen, unit, debug, "mppe_decomp_init");
+	struct ppp_mppe_state *state = arg;
+
+	if (!mppe_init(arg, options, optlen, unit, debug, "mppe_decomp_init"))
+		return 0;
+	if (state->window)
+		memzero_explicit(state->window, sizeof(*state->window));
+	if (IS_ENABLED(CONFIG_ROUTEROS_74_COMPAT) && !state->stateful &&
+	    !state->window) {
+		state->window = kzalloc(sizeof(*state->window), GFP_ATOMIC);
+		if (!state->window)
+			return 0;
+	}
+	return 1;
 }
 
 /*
@@ -379,7 +395,7 @@ mppe_decompress(void *arg, unsigned char *ibuf, int isize, unsigned char *obuf,
 {
 	struct ppp_mppe_state *state = (struct ppp_mppe_state *) arg;
 	unsigned ccount;
-	int flushed = MPPE_BITS(ibuf) & MPPE_BIT_FLUSHED;
+	int flushed;
 
 	if (isize <= PPP_HDRLEN + MPPE_OVHD) {
 		if (state->debug)
@@ -403,6 +419,7 @@ mppe_decompress(void *arg, unsigned char *ibuf, int isize, unsigned char *obuf,
 	}
 	osize = isize - MPPE_OVHD - 2;	/* assume no PFC */
 
+	flushed = MPPE_BITS(ibuf) & MPPE_BIT_FLUSHED;
 	ccount = MPPE_CCOUNT(ibuf);
 	if (state->debug >= 7)
 		printk(KERN_DEBUG "mppe_decompress[%d]: ccount %d\n",
@@ -434,17 +451,38 @@ mppe_decompress(void *arg, unsigned char *ibuf, int isize, unsigned char *obuf,
 	 */
 
 	if (!state->stateful) {
-		/* Discard late packet */
-		if ((ccount - state->ccount) % MPPE_CCOUNT_SPACE
-						> MPPE_CCOUNT_SPACE / 2) {
-			state->sanity_errors++;
-			goto sanity_error;
-		}
+		struct mppe_rx_window *window = state->window;
+		unsigned int delta = (ccount - state->ccount) % MPPE_CCOUNT_SPACE;
+		unsigned int slot = ccount % MPPE_RX_WINDOW;
 
-		/* RFC 3078, sec 8.1.  Rekey for every packet. */
-		while (state->ccount != ccount) {
-			mppe_rekey(state, 0);
-			state->ccount = (state->ccount + 1) % MPPE_CCOUNT_SPACE;
+		/* PPP serializes the decompressor. Keep only skipped packets,
+		 * consume each once and leave the forward key schedule intact.
+		 */
+		if (delta > MPPE_CCOUNT_SPACE / 2) {
+			if (delta <= MPPE_CCOUNT_SPACE - MPPE_RX_WINDOW || !window ||
+			    !test_and_clear_bit(slot, window->pending)) {
+				state->sanity_errors++;
+				goto sanity_error;
+			}
+			arc4_setkey(&state->arc4, window->keys[slot], state->keylen);
+			memzero_explicit(window->keys[slot], MPPE_MAX_KEY_LEN);
+		} else {
+			if (!delta)
+				return 0;
+			while (state->ccount != ccount) {
+				mppe_rekey(state, 0);
+				state->ccount = (state->ccount + 1) % MPPE_CCOUNT_SPACE;
+				if (!window)
+					continue;
+				slot = state->ccount % MPPE_RX_WINDOW;
+				if (state->ccount == ccount) {
+					__clear_bit(slot, window->pending);
+					memzero_explicit(window->keys[slot], MPPE_MAX_KEY_LEN);
+				} else {
+					memcpy(window->keys[slot], state->session_key, state->keylen);
+					__set_bit(slot, window->pending);
+				}
+			}
 		}
 	} else {
 		/* RFC 3078, sec 8.2. */
