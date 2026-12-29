@@ -3,6 +3,7 @@
  * Copyright (C) 2015-2019 Jason A. Donenfeld <Jason@zx2c4.com>. All Rights Reserved.
  */
 
+#include "netlink.h"
 #include "device.h"
 #include "peer.h"
 #include "socket.h"
@@ -385,6 +386,7 @@ retry:
 
 	ret = udp_sock_create(net, &port4, &new4);
 	if (ret < 0) {
+		wg_log_event(wg->dev, NULL, WGLOG_LEVEL_ERROR, "Could not create IPv4 socket");
 		pr_err("%s: Could not create IPv4 socket\n", wg->dev->name);
 		goto out;
 	}
@@ -399,6 +401,7 @@ retry:
 			udp_tunnel_sock_release(new4->sk);
 			if (ret == -EADDRINUSE && !port && retries++ < 100)
 				goto retry;
+			wg_log_event(wg->dev, NULL, WGLOG_LEVEL_ERROR, "Could not create IPv6 socket");
 			pr_err("%s: Could not create IPv6 socket\n",
 			       wg->dev->name);
 			goto out;

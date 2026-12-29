@@ -77,4 +77,23 @@ enum wg_cmd {
 };
 #define WG_CMD_MAX (__WG_CMD_MAX - 1)
 
+#define WGLOG_GENL_NAME "wglog"
+#define WGLOG_GENL_VERSION 1
+
+enum wglog_attribute {
+	WGLOG_A_UNSPEC,
+	WGLOG_A_MESSAGE,
+	WGLOG_A_DEV_IFNAME,
+	WGLOG_A_DEV_IFINDEX,
+	WGLOG_A_PEER_PUBLIC_KEY,
+	WGLOG_A_LEVEL,
+	__WGLOG_A_MAX,
+};
+#define WGLOG_A_MAX (__WGLOG_A_MAX - 1)
+
+enum wglog_level {
+	WGLOG_LEVEL_DEBUG,
+	WGLOG_LEVEL_ERROR,
+};
+
 #endif /* _UAPI_LINUX_WIREGUARD_H */

@@ -3,6 +3,7 @@
  * Copyright (C) 2015-2019 Jason A. Donenfeld <Jason@zx2c4.com>. All Rights Reserved.
  */
 
+#include "netlink.h"
 #include "queueing.h"
 #include "socket.h"
 #include "timers.h"
@@ -265,6 +266,7 @@ static void wg_destruct(struct net_device *dev)
 	kvfree(wg->peer_hashtable);
 	mutex_unlock(&wg->device_update_lock);
 
+	wg_log_event(dev, NULL, WGLOG_LEVEL_DEBUG, "Interface deleted");
 	pr_debug("%s: Interface destroyed\n", dev->name);
 	free_netdev(dev);
 }
@@ -380,6 +382,7 @@ static int wg_newlink(struct net_device *dev,
 	 */
 	dev->priv_destructor = wg_destruct;
 
+	wg_log_event(dev, NULL, WGLOG_LEVEL_DEBUG, "Interface created");
 	pr_debug("%s: Interface created\n", dev->name);
 	return ret;
 

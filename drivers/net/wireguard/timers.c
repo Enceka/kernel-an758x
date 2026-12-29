@@ -3,6 +3,7 @@
  * Copyright (C) 2015-2019 Jason A. Donenfeld <Jason@zx2c4.com>. All Rights Reserved.
  */
 
+#include "netlink.h"
 #include "timers.h"
 #include "device.h"
 #include "peer.h"
@@ -44,6 +45,7 @@ static void wg_expired_retransmit_handshake(struct timer_list *timer)
 						  timer_retransmit_handshake);
 
 	if (peer->timer_handshake_attempts > MAX_TIMER_HANDSHAKES) {
+		wg_log_event(peer->device->dev, peer, WGLOG_LEVEL_DEBUG, "Handshake failed");
 		pr_debug("%s: Handshake for peer %llu (%pISpfsc) did not complete after %d attempts, giving up\n",
 			 peer->device->dev->name, peer->internal_id,
 			 &peer->endpoint.addr, (int)MAX_TIMER_HANDSHAKES + 2);
@@ -62,6 +64,7 @@ static void wg_expired_retransmit_handshake(struct timer_list *timer)
 				       jiffies + REJECT_AFTER_TIME * 3 * HZ);
 	} else {
 		++peer->timer_handshake_attempts;
+		wg_log_event(peer->device->dev, peer, WGLOG_LEVEL_DEBUG, "Retrying handshake");
 		pr_debug("%s: Handshake for peer %llu (%pISpfsc) did not complete after %d seconds, retrying (try %d)\n",
 			 peer->device->dev->name, peer->internal_id,
 			 &peer->endpoint.addr, (int)REKEY_TIMEOUT,
@@ -94,6 +97,7 @@ static void wg_expired_new_handshake(struct timer_list *timer)
 	struct wg_peer *peer = timer_container_of(peer, timer,
 						  timer_new_handshake);
 
+	wg_log_event(peer->device->dev, peer, WGLOG_LEVEL_DEBUG, "Peer timed out");
 	pr_debug("%s: Retrying handshake with peer %llu (%pISpfsc) because we stopped hearing back after %d seconds\n",
 		 peer->device->dev->name, peer->internal_id,
 		 &peer->endpoint.addr, (int)(KEEPALIVE_TIMEOUT + REKEY_TIMEOUT));
@@ -127,6 +131,7 @@ static void wg_queued_expired_zero_key_material(struct work_struct *work)
 	struct wg_peer *peer = container_of(work, struct wg_peer,
 					    clear_peer_work);
 
+	wg_log_event(peer->device->dev, peer, WGLOG_LEVEL_DEBUG, "Peer key material expired");
 	pr_debug("%s: Zeroing out all keys for peer %llu (%pISpfsc), since we haven't received a new one in %d seconds\n",
 		 peer->device->dev->name, peer->internal_id,
 		 &peer->endpoint.addr, (int)REJECT_AFTER_TIME * 3);

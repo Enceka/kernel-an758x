@@ -37,22 +37,22 @@ static int __init wg_mod_init(void)
 	if (ret < 0)
 		goto err_peer;
 
-	ret = wg_device_init();
-	if (ret < 0)
-		goto err_device;
-
 	ret = wg_genetlink_init();
 	if (ret < 0)
 		goto err_netlink;
+
+	ret = wg_device_init();
+	if (ret < 0)
+		goto err_device;
 
 	pr_info("WireGuard " WIREGUARD_VERSION " loaded. See www.wireguard.com for information.\n");
 	pr_info("Copyright (C) 2015-2019 Jason A. Donenfeld <Jason@zx2c4.com>. All Rights Reserved.\n");
 
 	return 0;
 
-err_netlink:
-	wg_device_uninit();
 err_device:
+	wg_genetlink_uninit();
+err_netlink:
 	wg_peer_uninit();
 err_peer:
 	wg_allowedips_slab_uninit();
@@ -62,8 +62,8 @@ err_allowedips:
 
 static void __exit wg_mod_exit(void)
 {
-	wg_genetlink_uninit();
 	wg_device_uninit();
+	wg_genetlink_uninit();
 	wg_peer_uninit();
 	wg_allowedips_slab_uninit();
 }

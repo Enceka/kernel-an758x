@@ -603,6 +603,50 @@ static struct genl_family genl_family __ro_after_init = {
 	.netnsok = true
 };
 
+#ifdef CONFIG_ROUTEROS_74_COMPAT
+static const struct genl_multicast_group wglog_groups[] = {
+	{ .name = WGLOG_GENL_NAME, .flags = GENL_MCAST_CAP_NET_ADMIN },
+};
+
+static struct genl_family wglog_family __ro_after_init = {
+	.name = WGLOG_GENL_NAME,
+	.version = WGLOG_GENL_VERSION,
+	.maxattr = WGLOG_A_MAX,
+	.module = THIS_MODULE,
+	.netnsok = true,
+	.mcgrps = wglog_groups,
+	.n_mcgrps = ARRAY_SIZE(wglog_groups),
+};
+
+void wg_log_event(struct net_device *dev, const struct wg_peer *peer,
+		  enum wglog_level level, const char *message)
+{
+	struct net *net = dev_net(dev);
+	struct sk_buff *skb;
+	char name[IFNAMSIZ];
+	void *hdr;
+
+	if (!genl_has_listeners(&wglog_family, net, 0))
+		return;
+	skb = genlmsg_new(NLMSG_DEFAULT_SIZE, GFP_ATOMIC);
+	if (!skb)
+		return;
+	netdev_copy_name(dev, name);
+	hdr = genlmsg_put(skb, 0, 0, &wglog_family, 0, 0);
+	if (!hdr || nla_put_s32(skb, WGLOG_A_LEVEL, level) ||
+	    nla_put_string(skb, WGLOG_A_MESSAGE, message) ||
+	    nla_put_string(skb, WGLOG_A_DEV_IFNAME, name) ||
+	    nla_put_s32(skb, WGLOG_A_DEV_IFINDEX, dev->ifindex) ||
+	    (peer && nla_put(skb, WGLOG_A_PEER_PUBLIC_KEY, WG_KEY_LEN,
+			     peer->handshake.remote_static))) {
+		nlmsg_free(skb);
+		return;
+	}
+	genlmsg_end(skb, hdr);
+	genlmsg_multicast_netns(&wglog_family, net, skb, 0, 0, GFP_ATOMIC);
+}
+#endif
+
 int __init wg_genetlink_init(void)
 {
 	BUILD_BUG_ON(WG_KEY_LEN != NOISE_PUBLIC_KEY_LEN);
@@ -627,11 +671,25 @@ int __init wg_genetlink_init(void)
 		set->maxattr = ROS_WGDEVICE_ATTR;
 		genl_family.split_ops = ops;
 	}
-#endif
+	{
+		int err = genl_register_family(&wglog_family);
+
+		if (err)
+			return err;
+		err = genl_register_family(&genl_family);
+		if (err)
+			genl_unregister_family(&wglog_family);
+		return err;
+	}
+#else
 	return genl_register_family(&genl_family);
+#endif
 }
 
 void __exit wg_genetlink_uninit(void)
 {
 	genl_unregister_family(&genl_family);
+#ifdef CONFIG_ROUTEROS_74_COMPAT
+	genl_unregister_family(&wglog_family);
+#endif
 }
