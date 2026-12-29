@@ -1806,7 +1806,7 @@ out:
 
 int mt7915_mcu_wed_enable_rx_stats(struct mt7915_dev *dev)
 {
-#ifdef CONFIG_NET_MEDIATEK_SOC_WED
+#ifdef CONFIG_NET_MEDIATEK_WED_COMMON
 	struct mtk_wed_device *wed = &dev->mt76.mmio.wed;
 	struct {
 		__le32 args[2];

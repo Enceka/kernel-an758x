@@ -28,7 +28,7 @@ void mt76_wed_release_rx_buf(struct mtk_wed_device *wed)
 }
 EXPORT_SYMBOL_GPL(mt76_wed_release_rx_buf);
 
-#ifdef CONFIG_NET_MEDIATEK_SOC_WED
+#ifdef CONFIG_NET_MEDIATEK_WED_COMMON
 u32 mt76_wed_init_rx_buf(struct mtk_wed_device *wed, int size)
 {
 	struct mtk_wed_bm_desc *desc = wed->rx_buf_ring.desc;
@@ -165,7 +165,7 @@ int mt76_wed_dma_setup(struct mt76_dev *dev, struct mt76_queue *q, bool reset)
 	return ret;
 }
 EXPORT_SYMBOL_GPL(mt76_wed_dma_setup);
-#endif /*CONFIG_NET_MEDIATEK_SOC_WED */
+#endif /*CONFIG_NET_MEDIATEK_WED_COMMON */
 
 void mt76_wed_offload_disable(struct mtk_wed_device *wed)
 {

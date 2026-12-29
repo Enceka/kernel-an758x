@@ -20,6 +20,7 @@
 
 #include "airoha_regs.h"
 #include "airoha_eth.h"
+#include "airoha_wed.h"
 #include "airoha_pon_retire.h"
 
 u32 airoha_rr(void __iomem *base, u32 offset)
@@ -4722,6 +4723,17 @@ static int airoha_probe(struct platform_device *pdev)
 		}
 	}
 
+	for (i = 0; ; i++) {
+		struct device_node *wed_np;
+
+		wed_np = of_parse_phandle(pdev->dev.of_node, "airoha,wed", i);
+		if (!wed_np)
+			break;
+		err = airoha_wed_add_hw(eth, wed_np, i);
+		if (err)
+			goto error_napi_stop;
+	}
+
 	err = airoha_register_gdm_devices(eth);
 	if (err)
 		goto error_napi_stop;
@@ -4729,6 +4741,7 @@ static int airoha_probe(struct platform_device *pdev)
 	return 0;
 
 error_napi_stop:
+	airoha_wed_exit();
 	for (i = 0; i < ARRAY_SIZE(eth->qdma); i++) {
 		airoha_qdma_stop_napi(&eth->qdma[i]);
 		airoha_qdma_tx_cleanup(&eth->qdma[i]);
@@ -4793,6 +4806,7 @@ static void airoha_remove(struct platform_device *pdev)
 		}
 		airoha_metadata_dst_free(port);
 	}
+	airoha_wed_exit();
 	airoha_hw_cleanup(eth);
 
 	free_netdev(eth->napi_dev);

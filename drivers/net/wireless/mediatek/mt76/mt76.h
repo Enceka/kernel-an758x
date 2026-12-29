@@ -1252,7 +1252,7 @@ void mt76_wed_dma_reset(struct mt76_dev *dev);
 int mt76_wed_net_setup_tc(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 			  struct net_device *netdev, enum tc_setup_type type,
 			  void *type_data);
-#ifdef CONFIG_NET_MEDIATEK_SOC_WED
+#ifdef CONFIG_NET_MEDIATEK_WED_COMMON
 u32 mt76_wed_init_rx_buf(struct mtk_wed_device *wed, int size);
 int mt76_wed_offload_enable(struct mtk_wed_device *wed);
 int mt76_wed_dma_setup(struct mt76_dev *dev, struct mt76_queue *q, bool reset);
@@ -1272,7 +1272,7 @@ static inline int mt76_wed_dma_setup(struct mt76_dev *dev, struct mt76_queue *q,
 {
 	return 0;
 }
-#endif /* CONFIG_NET_MEDIATEK_SOC_WED */
+#endif /* CONFIG_NET_MEDIATEK_WED_COMMON */
 
 #define mt76xx_chip(dev) mt76_chip(&((dev)->mt76))
 #define mt76xx_rev(dev) mt76_rev(&((dev)->mt76))
@@ -1298,10 +1298,10 @@ static inline int mt76_wed_dma_setup(struct mt76_dev *dev, struct mt76_queue *q,
 
 static inline struct mt76_dev *mt76_wed_to_dev(struct mtk_wed_device *wed)
 {
-#ifdef CONFIG_NET_MEDIATEK_SOC_WED
+#ifdef CONFIG_NET_MEDIATEK_WED_COMMON
 	if (wed->wlan.hif2)
 		return container_of(wed, struct mt76_dev, mmio.wed_hif2);
-#endif /* CONFIG_NET_MEDIATEK_SOC_WED */
+#endif /* CONFIG_NET_MEDIATEK_WED_COMMON */
 	return container_of(wed, struct mt76_dev, mmio.wed);
 }
 

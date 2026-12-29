@@ -317,6 +317,10 @@ enum {
 #define AIROHA_FOE_MAC_WDMA_BAND	BIT(11)
 #define AIROHA_FOE_MAC_WDMA_WCID	GENMASK(10, 0)
 
+/* AN7581 WED v1 direct WDMA (fport=3) l2->etype layout */
+#define AIROHA_FOE_MAC_WED_WCID		GENMASK(13, 6)
+#define AIROHA_FOE_MAC_WED_BSS		GENMASK(5, 0)
+
 struct airoha_foe_mac_info_common {
 	u16 vlan1;
 	u16 etype;
@@ -728,6 +732,7 @@ struct airoha_ppe {
 	dma_addr_t foe_dma;
 
 	struct rhashtable l2_flows;
+	struct list_head wed_block_cb_list;
 
 	struct hlist_head *foe_flow;
 	u16 *foe_check_time;
@@ -864,6 +869,8 @@ bool airoha_ppe_is_enabled(struct airoha_eth *eth, int index);
 void airoha_ppe_check_skb(struct airoha_ppe_dev *dev, struct sk_buff *skb,
 			  u16 hash, bool rx_wlan);
 int airoha_ppe_setup_tc_block_cb(struct airoha_ppe_dev *dev, void *type_data);
+int airoha_ppe_setup_tc_wed(struct airoha_eth *eth, struct net_device *dev,
+			    enum tc_setup_type type, void *type_data);
 int airoha_ppe_init(struct airoha_eth *eth);
 void airoha_ppe_deinit(struct airoha_eth *eth);
 void airoha_ppe_init_upd_mem(struct airoha_gdm_dev *dev, const u8 *addr);
