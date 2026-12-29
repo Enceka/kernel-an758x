@@ -829,6 +829,13 @@ static int airoha_ppe_foe_commit_entry(struct airoha_ppe *ppe,
 		return -ENODEV;
 
 	memcpy(&hwe->d, &e->d, sizeof(*hwe) - sizeof(hwe->ib1));
+	/* On AN7581, bursts from 98K TDMA can stall the SRAM fast path
+	 * to LAN (PonWrt 6.18 patch 996). Use the normal QDMA path for
+	 * wireless IPv4 ingress only, preserving the wired template.
+	 */
+	if (rx_wlan && airoha_is_7581(eth) &&
+	    FIELD_GET(AIROHA_FOE_IB1_BIND_PACKET_TYPE, e->ib1) == PPE_PKT_TYPE_IPV4_HNAPT)
+		hwe->ipv4.ib2 &= ~AIROHA_FOE_IB2_FAST_PATH;
 	wmb();
 
 	e->ib1 &= ~AIROHA_FOE_IB1_BIND_TIMESTAMP;
