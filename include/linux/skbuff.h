@@ -828,6 +828,7 @@ enum skb_tstamp_type {
  *	@_sk_redir: socket redirection information for skmsg
  *	@_nfct: Associated connection, if any (with nfctinfo bits)
  *	@skb_iif: ifindex of device we arrived on
+ *	@ros_imq_oif: original output interface while traversing RouterOS queues
  *	@tc_depth: counter for packet duplication
  *	@tc_index: Traffic control index
  *	@hash: the packet hash
@@ -1052,6 +1053,9 @@ struct sk_buff {
 	};
 	__u32			priority;
 	int			skb_iif;
+#ifdef CONFIG_ROUTEROS_74_COMPAT
+	int			ros_imq_oif;
+#endif
 	__u32			hash;
 	union {
 		u32		vlan_all;

@@ -5020,6 +5020,12 @@ int __dev_queue_xmit(struct sk_buff *skb, struct net_device *sb_dev)
 	 */
 	rcu_read_lock_bh();
 
+#if defined(CONFIG_ROUTEROS_74_COMPAT) && IS_BUILTIN(CONFIG_IFB)
+	if (!sb_dev && !skb->ros_imq_oif && !skb_is_redirected(skb) &&
+	    net_eq(dev_net(dev), &init_net) &&
+	    (skb->protocol == htons(ETH_P_IP) || skb->protocol == htons(ETH_P_IPV6)))
+		dev = ros_imq_redirect(skb, 0);
+#endif
 	skb_update_prio(skb);
 
 	tcx_set_ingress(skb, false);
@@ -6252,6 +6258,10 @@ static int __netif_receive_skb_core(struct sk_buff **pskb, bool pfmemalloc,
 
 another_round:
 	skb->skb_iif = skb->dev->ifindex;
+#if defined(CONFIG_ROUTEROS_74_COMPAT) && IS_BUILTIN(CONFIG_IFB)
+	/* Stacked transmit devices share a pass. Receive starts a new one. */
+	skb->ros_imq_oif = 0;
+#endif
 
 	__this_cpu_inc(softnet_data.processed);
 

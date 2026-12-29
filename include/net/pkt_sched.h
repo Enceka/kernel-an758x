@@ -14,6 +14,8 @@
 #define STAB_SIZE_LOG_MAX	30
 #define QDISC_PKT_LEN_MAX	(1 << 20)	/* 1 MiB */
 
+struct net_device *ros_imq_redirect(struct sk_buff *skb, unsigned int start);
+
 struct qdisc_walker {
 	int	stop;
 	int	skip;

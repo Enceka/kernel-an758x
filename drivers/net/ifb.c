@@ -29,6 +29,7 @@
 #include <linux/netdevice.h>
 #include <linux/ethtool.h>
 #include <linux/etherdevice.h>
+#include <linux/if_arp.h>
 #include <linux/init.h>
 #include <linux/interrupt.h>
 #include <linux/moduleparam.h>
@@ -57,7 +58,48 @@ struct ifb_q_private {
 
 struct ifb_dev_private {
 	struct ifb_q_private *tx_private;
+	unsigned int imq_slot;	/* one-based, zero for a normal IFB */
 };
+
+#if defined(CONFIG_ROUTEROS_74_COMPAT) && IS_BUILTIN(CONFIG_IFB)
+/* RouterOS configures eight global and sixteen simple queue stages.
+ * Only enter stages with an installed root qdisc. The IFB tasklet
+ * breaks recursion between stages and preserves the ingress ifindex.
+ */
+static struct net_device *imq_devs[24] __ro_after_init;
+static unsigned long imq_up;
+
+struct net_device *ros_imq_redirect(struct sk_buff *skb, unsigned int start)
+{
+	unsigned long up = READ_ONCE(imq_up);
+	unsigned int i = start;
+
+	for_each_set_bit_from(i, &up, ARRAY_SIZE(imq_devs)) {
+		struct net_device *dev = imq_devs[i];
+		struct Qdisc *q = rcu_dereference_bh(dev->qdisc);
+
+		if (!q || !READ_ONCE(q->handle) || dev == skb->dev)
+			continue;
+		skb->ros_imq_oif = skb->dev->ifindex;
+		skb->dev = dev;
+		break;
+	}
+	return skb->dev;
+}
+
+static void ros_imq_resume(struct sk_buff *skb, unsigned int slot)
+{
+	rcu_read_lock_bh();
+	skb->dev = dev_get_by_index_rcu(&init_net, skb->ros_imq_oif);
+	if (skb->dev) {
+		ros_imq_redirect(skb, slot);
+		dev_queue_xmit(skb);
+	} else {
+		dev_kfree_skb(skb);
+	}
+	rcu_read_unlock_bh();
+}
+#endif
 
 /* For ethtools stats. */
 struct ifb_q_stats_desc {
@@ -102,6 +144,15 @@ static void ifb_ri_tasklet(struct tasklet_struct *t)
 	}
 
 	while ((skb = __skb_dequeue(&txp->tq)) != NULL) {
+#if defined(CONFIG_ROUTEROS_74_COMPAT) && IS_BUILTIN(CONFIG_IFB)
+		struct ifb_dev_private *dp = netdev_priv(txp->dev);
+
+		if (dp->imq_slot) {
+			ifb_update_q_stats(&txp->tx_stats, skb->len);
+			ros_imq_resume(skb, dp->imq_slot);
+			continue;
+		}
+#endif
 		/* Skip tc and netfilter to prevent redirection loop. */
 		skb->redirected = 0;
 #ifdef CONFIG_NET_CLS_ACT
@@ -339,10 +390,15 @@ static netdev_tx_t ifb_xmit(struct sk_buff *skb, struct net_device *dev)
 {
 	struct ifb_dev_private *dp = netdev_priv(dev);
 	struct ifb_q_private *txp = dp->tx_private + skb_get_queue_mapping(skb);
+	bool valid = skb->redirected && skb->skb_iif;
 
 	ifb_update_q_stats(&txp->rx_stats, skb->len);
 
-	if (!skb->redirected || !skb->skb_iif) {
+#if defined(CONFIG_ROUTEROS_74_COMPAT) && IS_BUILTIN(CONFIG_IFB)
+	if (dp->imq_slot)
+		valid = skb->ros_imq_oif;
+#endif
+	if (!valid) {
 		dev_kfree_skb(skb);
 		dev->stats.rx_dropped++;
 		return NETDEV_TX_OK;
@@ -362,12 +418,24 @@ static netdev_tx_t ifb_xmit(struct sk_buff *skb, struct net_device *dev)
 
 static int ifb_close(struct net_device *dev)
 {
+#if defined(CONFIG_ROUTEROS_74_COMPAT) && IS_BUILTIN(CONFIG_IFB)
+	struct ifb_dev_private *dp = netdev_priv(dev);
+
+	if (dp->imq_slot)
+		clear_bit(dp->imq_slot - 1, &imq_up);
+#endif
 	netif_tx_stop_all_queues(dev);
 	return 0;
 }
 
 static int ifb_open(struct net_device *dev)
 {
+#if defined(CONFIG_ROUTEROS_74_COMPAT) && IS_BUILTIN(CONFIG_IFB)
+	struct ifb_dev_private *dp = netdev_priv(dev);
+
+	if (dp->imq_slot)
+		set_bit(dp->imq_slot - 1, &imq_up);
+#endif
 	netif_tx_start_all_queues(dev);
 	return 0;
 }
@@ -395,7 +463,7 @@ static struct rtnl_link_ops ifb_link_ops __read_mostly = {
  * Note that these legacy devices have one queue.
  * Prefer something like : ip link add ifb10 numtxqueues 8 type ifb
  */
-static int numifbs = 2;
+static int numifbs = IS_ENABLED(CONFIG_ROUTEROS_74_COMPAT) ? 0 : 2;
 module_param(numifbs, int, 0);
 MODULE_PARM_DESC(numifbs, "Number of ifb devices");
 
@@ -422,6 +490,39 @@ err:
 	return err;
 }
 
+#if defined(CONFIG_ROUTEROS_74_COMPAT) && IS_BUILTIN(CONFIG_IFB)
+static int __init ros_imq_init(void)
+{
+	struct ifb_dev_private *dp;
+	struct net_device *dev;
+	int i, err;
+
+	for (i = 0; i < ARRAY_SIZE(imq_devs); i++) {
+		dev = alloc_netdev(sizeof(*dp), "imq%d", NET_NAME_ENUM, ifb_setup);
+		if (!dev) {
+			err = -ENOMEM;
+			goto unwind;
+		}
+		dp = netdev_priv(dev);
+		dp->imq_slot = i + 1;
+		dev->type = ARPHRD_VOID;
+		dev->netns_immutable = true;
+		err = register_netdevice(dev);
+		if (err) {
+			free_netdev(dev);
+			goto unwind;
+		}
+		imq_devs[i] = dev;
+	}
+	return 0;
+
+unwind:
+	while (i--)
+		unregister_netdevice(imq_devs[i]);
+	return err;
+}
+#endif
+
 static int __init ifb_init_module(void)
 {
 	int i, err;
@@ -437,6 +538,10 @@ static int __init ifb_init_module(void)
 		cond_resched();
 	}
 
+#if defined(CONFIG_ROUTEROS_74_COMPAT) && IS_BUILTIN(CONFIG_IFB)
+	if (!err)
+		err = ros_imq_init();
+#endif
 	rtnl_net_unlock(&init_net);
 
 	if (err)
