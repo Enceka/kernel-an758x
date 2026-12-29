@@ -45,6 +45,7 @@
 #include <linux/slab.h>
 #include <linux/file.h>
 #include <linux/unaligned.h>
+#include <linux/etherdevice.h>
 #include <net/gso.h>
 #include <net/netdev_lock.h>
 #include <net/slhc_vj.h>
@@ -66,7 +67,8 @@
 #define NP_AT	3		/* Appletalk protocol */
 #define NP_MPLS_UC 4		/* MPLS unicast */
 #define NP_MPLS_MC 5		/* MPLS multicast */
-#define NUM_NP	6		/* Number of NPs. */
+#define NP_BRIDGE 6
+#define NUM_NP	7		/* Number of NPs. */
 
 #define MPHDRLEN	6	/* multilink protocol header length */
 #define MPHDRLEN_SSN	4	/* ditto with short sequence numbers */
@@ -326,6 +328,8 @@ static inline int proto_to_npindex(int proto)
 		return NP_MPLS_UC;
 	case PPP_MPLS_MC:
 		return NP_MPLS_MC;
+	case PPP_BRIDGE:
+		return NP_BRIDGE;
 	}
 	return -EINVAL;
 }
@@ -338,6 +342,7 @@ static const int npindex_to_proto[NUM_NP] = {
 	PPP_AT,
 	PPP_MPLS_UC,
 	PPP_MPLS_MC,
+	PPP_BRIDGE,
 };
 
 /* Translates an ethertype into an NP index */
@@ -369,6 +374,7 @@ static const int npindex_to_ethertype[NUM_NP] = {
 	ETH_P_PPPTALK,
 	ETH_P_MPLS_UC,
 	ETH_P_MPLS_MC,
+	ETH_P_802_3,
 };
 
 /*
@@ -1267,7 +1273,8 @@ static int ppp_dev_configure(struct net *src_net, struct net_device *dev,
 	ppp->file.hdrlen = PPP_HDRLEN - 2; /* don't count proto bytes */
 
 	for (indx = 0; indx < NUM_NP; ++indx)
-		ppp->npmode[indx] = NPMODE_PASS;
+		ppp->npmode[indx] = IS_ENABLED(CONFIG_ROUTEROS_74_COMPAT) ||
+			indx == NP_BRIDGE ? NPMODE_DROP : NPMODE_PASS;
 	INIT_LIST_HEAD(&ppp->channels);
 	spin_lock_init(&ppp->rlock);
 	spin_lock_init(&ppp->wlock);
@@ -1472,6 +1479,15 @@ ppp_start_xmit(struct sk_buff *skb, struct net_device *dev)
 	unsigned char *pp;
 
 	npi = ethertype_to_npindex(ntohs(skb->protocol));
+	if (READ_ONCE(ppp->npmode[NP_BRIDGE]) == NPMODE_PASS &&
+	    (skb_network_offset(skb) > 0 || npi < 0 ||
+	     READ_ONCE(ppp->npmode[npi]) != NPMODE_PASS)) {
+		if (skb->len < ETH_HLEN || skb_cow_head(skb, PPP_HDRLEN + 2))
+			goto outf;
+		/* BCP flags = 0, LAN type = Ethernet. */
+		put_unaligned_be16(1, skb_push(skb, 2));
+		npi = NP_BRIDGE;
+	}
 	if (npi < 0)
 		goto outf;
 
@@ -2638,8 +2654,19 @@ ppp_receive_nonmp_frame(struct ppp *ppp, struct sk_buff *skb)
 			/* chop off protocol */
 			skb_pull_rcsum(skb, 2);
 			skb->dev = dev;
-			skb->protocol = htons(npindex_to_ethertype[npi]);
-			skb_reset_mac_header(skb);
+			if (npi == NP_BRIDGE) {
+				if (!pskb_may_pull(skb, 2 + ETH_HLEN) || skb->data[1] != 1)
+					goto err;
+				if ((skb->data[0] & 0x80) &&
+				    (skb->len < 2 + ETH_HLEN + ETH_FCS_LEN ||
+				     pskb_trim_rcsum(skb, skb->len - ETH_FCS_LEN)))
+					goto err;
+				skb_pull_rcsum(skb, 2);
+				skb->protocol = eth_type_trans(skb, dev);
+			} else {
+				skb->protocol = htons(npindex_to_ethertype[npi]);
+				skb_reset_mac_header(skb);
+			}
 			skb_scrub_packet(skb, !net_eq(ppp->ppp_net,
 						      dev_net(dev)));
 			netif_rx(skb);
