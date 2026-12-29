@@ -141,14 +141,23 @@ static unsigned int ros_forward(void *priv, struct sk_buff *skb,
 	struct nf_conn *ct;
 	u8 proto;
 
-	if (skb->mark || !netif_is_bridge_master(state->in))
+	if (skb->mark)
 		return NF_ACCEPT;
 
 	ct = nf_ct_get(skb, &info);
-	if (!ct || info != IP_CT_ESTABLISHED ||
+	if (!ct || (info != IP_CT_ESTABLISHED && info != IP_CT_ESTABLISHED_REPLY) ||
 	    ct->status & (IPS_DST_NAT | IPS_OFFLOAD | IPS_DYING) ||
 	    !test_bit(IPS_ASSURED_BIT, &ct->status))
 		return NF_ACCEPT;
+
+	/* A UDP download may become assured on the reply path only. */
+	if (info == IP_CT_ESTABLISHED_REPLY) {
+		if (nf_ct_protonum(ct) != IPPROTO_UDP ||
+		    !netif_is_bridge_master(state->out))
+			return NF_ACCEPT;
+	} else if (!netif_is_bridge_master(state->in)) {
+		return NF_ACCEPT;
+	}
 
 	nft_set_pktinfo(&pkt, skb, state);
 	if (state->pf == NFPROTO_IPV4) {
