@@ -1614,6 +1614,13 @@ static int airoha_ppe_flow_offload_replace(struct airoha_eth *eth,
 		return -ENOMEM;
 
 	e->cookie = f->cookie;
+	if (eth->ppe->ifc_enabled && odev && net_eq(dev_net(odev), &init_net)) {
+		struct flow_match_meta meta;
+
+		flow_rule_match_meta(rule, &meta);
+		e->ingress_ifindex = meta.key->ingress_ifindex;
+		e->egress_ifindex = odev->ifindex;
+	}
 	memcpy(&e->data, &hwe, sizeof(e->data));
 
 	err = airoha_ppe_foe_flow_commit_entry(eth->ppe, e);
@@ -1693,6 +1700,34 @@ void airoha_ppe_foe_entry_get_stats(struct airoha_ppe *ppe, u32 hash,
 	rcu_read_unlock();
 }
 
+/* WDMA bypasses mac80211's software counters. Charge only new IFC
+ * deltas consumed by flow stats, never observational debugfs reads.
+ */
+static void airoha_ppe_wifi_stats(int ifindex, bool rx, u64 packets, u64 bytes)
+{
+#if IS_ENABLED(CONFIG_CFG80211)
+	struct pcpu_sw_netstats *stats;
+	struct net_device *dev;
+
+	rcu_read_lock_bh();
+	dev = dev_get_by_index_rcu(&init_net, ifindex);
+	if (dev && dev->ieee80211_ptr &&
+	    dev->pcpu_stat_type == NETDEV_PCPU_STAT_TSTATS) {
+		stats = this_cpu_ptr(dev->tstats);
+		u64_stats_update_begin(&stats->syncp);
+		if (rx) {
+			u64_stats_add(&stats->rx_packets, packets);
+			u64_stats_add(&stats->rx_bytes, bytes);
+		} else {
+			u64_stats_add(&stats->tx_packets, packets);
+			u64_stats_add(&stats->tx_bytes, bytes);
+		}
+		u64_stats_update_end(&stats->syncp);
+	}
+	rcu_read_unlock_bh();
+#endif
+}
+
 static int airoha_ppe_flow_offload_stats(struct airoha_eth *eth,
 					 struct flow_cls_offload *f)
 {
@@ -1711,8 +1746,16 @@ static int airoha_ppe_flow_offload_stats(struct airoha_eth *eth,
 		struct airoha_foe_stats64 stats = {};
 
 		if (eth->ppe->ifc_enabled) {
+			u64 packets, bytes;
+
 			if (airoha_ifc_stats(eth->ppe, e->hash, &stats))
 				return 0;
+			packets = stats.packets - e->stats.packets;
+			bytes = stats.bytes - e->stats.bytes;
+			if (packets && e->egress_ifindex) {
+				airoha_ppe_wifi_stats(e->ingress_ifindex, true, packets, bytes);
+				airoha_ppe_wifi_stats(e->egress_ifindex, false, packets, bytes);
+			}
 		} else {
 			airoha_ppe_foe_entry_get_stats(eth->ppe, e->hash, &stats);
 		}

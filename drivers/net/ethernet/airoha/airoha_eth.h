@@ -543,6 +543,8 @@ struct airoha_flow_table_entry {
 	u32 hash;
 
 	unsigned long bridge_expires;
+	int ingress_ifindex;
+	int egress_ifindex;
 	struct airoha_foe_stats64 stats;
 	enum airoha_flow_entry_type type;
 
