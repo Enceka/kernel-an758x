@@ -351,6 +351,9 @@ static int bosa_probe(struct i2c_client *client)
 				     "failed to acquire TX_DISABLE GPIO\n");
 
 	calibration_ret = bosa_load_calibration(bosa);
+	if (calibration_ret == -EPROBE_DEFER)
+		return dev_err_probe(dev, calibration_ret,
+				     "waiting for calibration NVMEM\n");
 	if (!calibration_ret)
 		calibrated = bosa_chip_by_id(bosa->calibration_id);
 	configured = device_get_match_data(dev);
