@@ -1431,11 +1431,14 @@ static int an7581_phy_probe(struct phy_device *phydev)
 	struct mtk_socphy_priv *priv;
 	struct pinctrl *pinctrl;
 
-	/* Toggle pinctrl to enable PHY LED */
-	pinctrl = devm_pinctrl_get_select(&phydev->mdio.dev, "gbe-led");
-	if (IS_ERR(pinctrl))
-		dev_err(&phydev->mdio.bus->dev,
-			"Failed to setup PHY LED pinctrl\n");
+	/* Boards using GPIO LEDs leave the PHY LED mux undescribed. */
+	if (device_property_match_string(&phydev->mdio.dev, "pinctrl-names",
+					 "gbe-led") >= 0) {
+		pinctrl = devm_pinctrl_get_select(&phydev->mdio.dev, "gbe-led");
+		if (IS_ERR(pinctrl))
+			return dev_err_probe(&phydev->mdio.dev, PTR_ERR(pinctrl),
+					     "Failed to setup PHY LED pinctrl\n");
+	}
 
 	priv = devm_kzalloc_obj(&phydev->mdio.dev, *priv);
 	if (!priv)
