@@ -294,14 +294,17 @@ static unsigned int ros_forward(void *priv, struct sk_buff *skb,
 		return NF_ACCEPT;
 	if (netif_is_bridge_master(state->in) == netif_is_bridge_master(state->out))
 		return NF_ACCEPT;
-	if (netif_is_bridge_master(state->out) !=
+	/* With both translations the original direction can start on
+	 * either side. The flow table programs both tuple rewrites.
+	 */
+	if ((ct->status & IPS_NAT_MASK) != IPS_NAT_MASK &&
+	    netif_is_bridge_master(state->out) !=
 	    ((dir == IP_CT_DIR_REPLY) ^ !!(ct->status & IPS_DST_NAT)))
 		return NF_ACCEPT;
 
 	nft_set_pktinfo(&pkt, skb, state);
 	if (state->pf == NFPROTO_IPV4) {
 		if (!(ct->status & IPS_NAT_MASK) ||
-		    (ct->status & IPS_NAT_MASK) == IPS_NAT_MASK ||
 		    ip_is_fragment(ip_hdr(skb)))
 			return NF_ACCEPT;
 		proto = ip_hdr(skb)->protocol;
