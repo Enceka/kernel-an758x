@@ -3132,9 +3132,8 @@ static int rtm_to_nh_config(struct net *net, struct sk_buff *skb,
 	}
 #ifdef CONFIG_ROUTEROS_74_COMPAT
 	/* RouterOS bit 6 requests software forwarding, unlike RTNH_F_TRAP. */
-	if (nhm->nh_family == AF_INET && tb[NHA_OIF] &&
-	    (tb[NHA_GATEWAY] || (tb[NHA_RES_GROUP] &&
-				 !(tb[NHA_RES_GROUP]->nla_type & NLA_F_NESTED))))
+	if ((tb[NHA_RES_GROUP] && !(tb[NHA_RES_GROUP]->nla_type & NLA_F_NESTED)) ||
+	    (nhm->nh_family == AF_INET && tb[NHA_OIF] && tb[NHA_GATEWAY]))
 		flags &= ~BIT(6);
 #endif
 	if (flags & ~NEXTHOP_VALID_USER_FLAGS) {
