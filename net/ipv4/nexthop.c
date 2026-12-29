@@ -3132,7 +3132,9 @@ static int rtm_to_nh_config(struct net *net, struct sk_buff *skb,
 	}
 #ifdef CONFIG_ROUTEROS_74_COMPAT
 	/* RouterOS bit 6 requests software forwarding, unlike RTNH_F_TRAP. */
-	if (tb[NHA_RES_GROUP] && !(tb[NHA_RES_GROUP]->nla_type & NLA_F_NESTED))
+	if (nhm->nh_family == AF_INET && tb[NHA_OIF] &&
+	    (tb[NHA_GATEWAY] || (tb[NHA_RES_GROUP] &&
+				 !(tb[NHA_RES_GROUP]->nla_type & NLA_F_NESTED))))
 		flags &= ~BIT(6);
 #endif
 	if (flags & ~NEXTHOP_VALID_USER_FLAGS) {
@@ -3320,7 +3322,12 @@ static int rtm_to_nh_config_rtnl(struct net *net, struct nlattr **tb,
 			return -ENETDOWN;
 		}
 
-		if (!netif_carrier_ok(cfg->dev)) {
+		/* RouterOS installs IPv4 nexthops while bridge ports are
+		 * converging. fib_check_nh() records RTNH_F_LINKDOWN.
+		 */
+		if (!netif_carrier_ok(cfg->dev) &&
+		    !(IS_ENABLED(CONFIG_ROUTEROS_74_COMPAT) &&
+		      cfg->nh_family == AF_INET)) {
 			NL_SET_ERR_MSG(extack, "Carrier for nexthop device is down");
 			return -ENETDOWN;
 		}
