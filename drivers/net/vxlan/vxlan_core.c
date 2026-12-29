@@ -4533,7 +4533,12 @@ static int vxlan_nl2conf(struct nlattr *tb[], struct nlattr *data[],
 	if (data[IFLA_VXLAN_DF])
 		conf->df = nla_get_u8(data[IFLA_VXLAN_DF]);
 
-	if (data[IFLA_VXLAN_VNIFILTER]) {
+	/* RouterOS sends this slot on fixed-VNI links. Linux assigns it
+	 * to a filter that is only meaningful in metadata mode.
+	 */
+	if (data[IFLA_VXLAN_VNIFILTER] &&
+	    !(IS_ENABLED(CONFIG_ROUTEROS_74_COMPAT) && in_compat_syscall() &&
+	      data[IFLA_VXLAN_ID] && !(conf->flags & VXLAN_F_COLLECT_METADATA))) {
 		err = vxlan_nl2flag(conf, data, IFLA_VXLAN_VNIFILTER,
 				    VXLAN_F_VNIFILTER, changelink, false,
 				    extack);
