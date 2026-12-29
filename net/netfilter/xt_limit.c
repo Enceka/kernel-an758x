@@ -16,6 +16,10 @@
 struct xt_limit_priv {
 	unsigned long prev;
 	u32 credit;
+#ifdef CONFIG_ROUTEROS_74_COMPAT
+	spinlock_t lock;
+	u64 remainder;
+#endif
 };
 
 MODULE_LICENSE("GPL");
@@ -59,6 +63,53 @@ MODULE_ALIAS("ip6t_limit");
 
 #define CREDITS_PER_JIFFY POW2_BELOW32(MAX_CPJ)
 
+#ifdef CONFIG_ROUTEROS_74_COMPAT
+/*
+ * ARM RouterOS sends a 64-bit rate followed by seconds, burst and mode.
+ * The high word of supported rates is zero, invalid as a Linux burst.
+ * Keep the original fields for compat dumps and store live state privately.
+ */
+struct ros_limit {
+	u64 rate;
+	u32 seconds;
+	u32 burst;
+	u32 bits;
+};
+
+static bool ros_limit_match(const struct xt_rateinfo *r, unsigned int len)
+{
+	const struct ros_limit *rule = (const void *)r;
+	struct xt_limit_priv *priv = r->master;
+	u64 period = (u64)(rule->seconds ?: 1) * HZ;
+	u32 cost = rule->bits ? len : 1;
+	u32 capacity = rule->burst >> (rule->bits ? 3 : 0);
+	u32 rate = rule->rate >> (rule->bits ? 3 : 0);
+	unsigned long now, elapsed;
+	u64 earned;
+	bool match;
+
+	spin_lock_bh(&priv->lock);
+	now = jiffies;
+	elapsed = now - priv->prev;
+	priv->prev = now;
+	if (elapsed) {
+		if (check_mul_overflow((u64)elapsed, (u64)rate, &earned) ||
+		    check_add_overflow(earned, priv->remainder, &earned)) {
+			priv->credit = capacity;
+			priv->remainder = 0;
+		} else {
+			earned = div64_u64_rem(earned, period, &priv->remainder);
+			priv->credit += min_t(u64, earned, capacity - priv->credit);
+		}
+	}
+	match = priv->credit >= cost;
+	if (match)
+		priv->credit -= cost;
+	spin_unlock_bh(&priv->lock);
+	return match;
+}
+#endif
+
 static bool
 limit_mt(const struct sk_buff *skb, struct xt_action_param *par)
 {
@@ -67,6 +118,11 @@ limit_mt(const struct sk_buff *skb, struct xt_action_param *par)
 	unsigned long now;
 	u32 old_credit, new_credit, credit_increase = 0;
 	bool ret;
+
+#ifdef CONFIG_ROUTEROS_74_COMPAT
+	if (!r->burst)
+		return ros_limit_match(r, skb->len);
+#endif
 
 	/* fastpath if there is nothing to update */
 	if ((READ_ONCE(priv->credit) < r->cost) && (READ_ONCE(priv->prev) == jiffies))
@@ -106,6 +162,23 @@ static int limit_mt_check(const struct xt_mtchk_param *par)
 {
 	struct xt_rateinfo *r = par->matchinfo;
 	struct xt_limit_priv *priv;
+
+#ifdef CONFIG_ROUTEROS_74_COMPAT
+	if (!r->burst && in_compat_syscall()) {
+		const struct ros_limit *rule = (const void *)r;
+
+		if (rule->bits > 1 || !rule->burst)
+			return -ERANGE;
+		priv = kzalloc_obj(*priv, GFP_KERNEL_ACCOUNT);
+		if (!priv)
+			return -ENOMEM;
+		spin_lock_init(&priv->lock);
+		priv->prev = jiffies;
+		priv->credit = rule->burst >> (rule->bits ? 3 : 0);
+		r->master = priv;
+		return 0;
+	}
+#endif
 
 	/* Check for overflow. */
 	if (r->burst == 0
@@ -165,6 +238,13 @@ static void limit_mt_compat_from_user(void *dst, const void *src)
 		.credit_cap	= cm->credit_cap,
 		.cost		= cm->cost,
 	};
+#ifdef CONFIG_ROUTEROS_74_COMPAT
+	if (!cm->burst) {
+		memset(dst, 0, sizeof(m));
+		memcpy(dst, src, offsetofend(struct ros_limit, bits));
+		return;
+	}
+#endif
 	memcpy(dst, &m, sizeof(m));
 }
 
@@ -180,6 +260,17 @@ static int limit_mt_compat_to_user(void __user *dst, const void *src)
 		.cost		= m->cost,
 		.master		= m->prev >> 32,
 	};
+#ifdef CONFIG_ROUTEROS_74_COMPAT
+	if (!m->burst) {
+		struct ros_limit_dump {
+			struct ros_limit rule;
+			u64 reserved;
+		} dump = {};
+
+		memcpy(&dump.rule, src, offsetofend(struct ros_limit, bits));
+		return copy_to_user(dst, &dump, sizeof(dump)) ? -EFAULT : 0;
+	}
+#endif
 	return copy_to_user(dst, &cm, sizeof(cm)) ? -EFAULT : 0;
 }
 #endif /* CONFIG_NETFILTER_XTABLES_COMPAT */
