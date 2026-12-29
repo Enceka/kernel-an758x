@@ -347,6 +347,24 @@ static void airoha_ppe_foe_set_bridge_addrs(struct airoha_foe_bridge *br,
 	br->src_mac_lo = get_unaligned_be32(eh->h_source + 2);
 }
 
+static void airoha_ppe_set_smac(struct airoha_eth *eth, u8 id, const u8 *addr)
+{
+	u32 val;
+
+	val = (addr[2] << 24) | (addr[3] << 16) | (addr[4] << 8) | addr[5];
+	airoha_fe_wr(eth, REG_UPDMEM_DATA(0), val);
+	airoha_fe_wr(eth, REG_UPDMEM_CTRL(0),
+		     FIELD_PREP(PPE_UPDMEM_ADDR_MASK, id) |
+		     PPE_UPDMEM_WR_MASK | PPE_UPDMEM_REQ_MASK);
+
+	val = (addr[0] << 8) | addr[1];
+	airoha_fe_wr(eth, REG_UPDMEM_DATA(0), val);
+	airoha_fe_wr(eth, REG_UPDMEM_CTRL(0),
+		     FIELD_PREP(PPE_UPDMEM_ADDR_MASK, id) |
+		     FIELD_PREP(PPE_UPDMEM_OFFSET_MASK, 1) |
+		     PPE_UPDMEM_WR_MASK | PPE_UPDMEM_REQ_MASK);
+}
+
 static int airoha_ppe_foe_entry_prepare(struct airoha_eth *eth,
 					struct airoha_foe_entry *hwe,
 					struct net_device *netdev, int type,
@@ -357,6 +375,7 @@ static int airoha_ppe_foe_entry_prepare(struct airoha_eth *eth,
 	int wlan_etype = -EINVAL, dsa_port = airoha_get_dsa_port(&netdev);
 	struct airoha_foe_mac_info_common *l2;
 	u8 smac_id = 0xf;
+	u32 pon_tag = 0;
 
 	memset(hwe, 0, sizeof(*hwe));
 
@@ -381,6 +400,13 @@ static int airoha_ppe_foe_entry_prepare(struct airoha_eth *eth,
 				if (info.queue > 1 || info.wcid > 0xff ||
 				    info.bss > 0x3f)
 					return -EOPNOTSUPP;
+
+				/* IPv6 has a four-bit source address table. */
+				if (type == PPE_PKT_TYPE_IPV6_ROUTE_5T) {
+					if (info.bss > 10)
+						return -EOPNOTSUPP;
+					smac_id = 5 + info.bss;
+				}
 
 				nbq = ((info.idx & 0x1) << 1) |
 				      (info.queue & 0x1);
@@ -423,9 +449,31 @@ static int airoha_ppe_foe_entry_prepare(struct airoha_eth *eth,
 			if (!airoha_is_valid_gdm_dev(eth, dev))
 				return -EINVAL;
 
-			/* PON egress requires a bearer tag on every transmission. */
-			if (dev->pon)
-				return -EOPNOTSUPP;
+			if (dev->pon) {
+				u16 tci = data->vlan.hdr[0].id;
+				u16 vid = data->vlan.num ? tci & VLAN_VID_MASK :
+					  AIROHA_PON_VID_ANY;
+
+				if (!ros_ppe_pon_enabled() || type == PPE_PKT_TYPE_BRIDGE ||
+				    data->vlan.num > 1 || is_multicast_ether_addr(data->eth.h_dest))
+					return -EOPNOTSUPP;
+
+				rcu_read_lock();
+				if (!smp_load_acquire(&dev->pon->update_blocked))
+					pon_tag = airoha_pon_select_flow(dev, vid,
+								 tci >> VLAN_PRIO_SHIFT);
+				rcu_read_unlock();
+				if (!(pon_tag & AIROHA_PON_QDMA_VALID))
+					return -EOPNOTSUPP;
+
+				channel = FIELD_GET(AIROHA_PON_QDMA_TCONT_MASK, pon_tag);
+				val |= FIELD_PREP(AIROHA_FOE_IB2_PSE_PORT, FE_PSE_PORT_GDM2) |
+				       FIELD_PREP(AIROHA_FOE_IB2_NBQ, channel) |
+				       AIROHA_FOE_IB2_PSE_QOS | AIROHA_FOE_IB2_FAST_PATH;
+				qdata |= FIELD_PREP(AIROHA_FOE_CHANNEL, channel);
+				smac_id = dev->port->id;
+				goto encode;
+			}
 
 			port = dev->port;
 			if (dsa_port >= 0 || airoha_is_lan_gdm_dev(dev))
@@ -461,6 +509,7 @@ static int airoha_ppe_foe_entry_prepare(struct airoha_eth *eth,
 		}
 	}
 
+encode:
 	if (is_multicast_ether_addr(data->eth.h_dest))
 		val |= AIROHA_FOE_IB2_MULTICAST;
 
@@ -510,7 +559,11 @@ static int airoha_ppe_foe_entry_prepare(struct airoha_eth *eth,
 			l2->vlan2 = data->vlan.hdr[1].id;
 	}
 
-	if (wlan_etype >= 0) {
+	if (pon_tag) {
+		/* The session has its own field. GDM2 consumes etype as GEM. */
+		l2->etype = pon_tag & AIROHA_PON_QDMA_EPON ? 0 :
+			    FIELD_GET(AIROHA_PON_QDMA_GEM_MASK, pon_tag);
+	} else if (wlan_etype >= 0) {
 		l2->etype = wlan_etype;
 	} else if (dsa_port >= 0) {
 		l2->etype = BIT(dsa_port);
@@ -822,7 +875,8 @@ static int airoha_ppe_foe_commit_entry(struct airoha_ppe *ppe,
 	 * wireless IPv4 ingress only, preserving the wired template.
 	 */
 	if (rx_wlan && airoha_is_7581(eth) &&
-	    FIELD_GET(AIROHA_FOE_IB1_BIND_PACKET_TYPE, e->ib1) == PPE_PKT_TYPE_IPV4_HNAPT)
+	    FIELD_GET(AIROHA_FOE_IB1_BIND_PACKET_TYPE, e->ib1) == PPE_PKT_TYPE_IPV4_HNAPT &&
+	    FIELD_GET(AIROHA_FOE_IB2_PSE_PORT, hwe->ipv4.ib2) != FE_PSE_PORT_GDM2)
 		hwe->ipv4.ib2 &= ~AIROHA_FOE_IB2_FAST_PATH;
 	wmb();
 
@@ -1579,7 +1633,8 @@ static int airoha_ppe_flow_offload_replace(struct airoha_eth *eth,
 			    act->vlan.proto != htons(ETH_P_8021Q))
 				return -EOPNOTSUPP;
 
-			data.vlan.hdr[data.vlan.num].id = act->vlan.vid;
+			data.vlan.hdr[data.vlan.num].id = act->vlan.vid |
+				FIELD_PREP(VLAN_PRIO_MASK, act->vlan.prio);
 			data.vlan.hdr[data.vlan.num].proto = act->vlan.proto;
 			data.vlan.num++;
 			break;
@@ -1683,6 +1738,17 @@ static int airoha_ppe_flow_offload_replace(struct airoha_eth *eth,
 		e->egress_ifindex = odev->ifindex;
 	}
 	memcpy(&e->data, &hwe, sizeof(e->data));
+
+	if (offload_type == PPE_PKT_TYPE_IPV6_ROUTE_5T && eth->ppe->cpu_init) {
+		u8 id = FIELD_GET(AIROHA_FOE_MAC_SMAC_ID, hwe.ipv6.l2.src_mac_hi);
+
+		if (id != 0xf || FIELD_GET(AIROHA_FOE_IB2_PSE_PORT, hwe.ipv6.ib2) ==
+				 FE_PSE_PORT_GDM3) {
+			spin_lock_bh(&ppe_lock);
+			airoha_ppe_set_smac(eth, id, data.eth.h_source);
+			spin_unlock_bh(&ppe_lock);
+		}
+	}
 
 	err = airoha_ppe_foe_flow_commit_entry(eth->ppe, e);
 	if (err)
@@ -2172,8 +2238,13 @@ static void airoha_ppe_an7581_hw_init(struct airoha_eth *eth)
 	airoha_ppe_an7581_config_aging(eth);
 	airoha_ppe_an7581_config_global_enable(eth);
 
-	for (i = 0; i < eth->soc->num_ppe; i++)
+	for (i = 0; i < eth->soc->num_ppe; i++) {
 		airoha_fe_wr(eth, REG_PPE_DFT_CPORT_BASE(i), 0x00000500);
+		airoha_fe_rmw(eth, REG_PPE_DFT_CPORT(i, FE_PSE_PORT_GDM2),
+			      DFT_CPORT_MASK(FE_PSE_PORT_GDM2),
+			      FIELD_PREP(DFT_CPORT_MASK(FE_PSE_PORT_GDM2),
+					 FE_PSE_PORT_CDM2));
+	}
 }
 
 static void airoha_ppe_an7581_hw_deinit(struct airoha_eth *eth)
@@ -2426,22 +2497,9 @@ void airoha_ppe_check_skb(struct airoha_ppe_dev *dev, struct sk_buff *skb,
 
 void airoha_ppe_init_upd_mem(struct airoha_gdm_dev *dev, const u8 *addr)
 {
-	struct airoha_gdm_port *port = dev->port;
-	struct airoha_eth *eth = dev->eth;
-	u32 val;
-
-	val = (addr[2] << 24) | (addr[3] << 16) | (addr[4] << 8) | addr[5];
-	airoha_fe_wr(eth, REG_UPDMEM_DATA(0), val);
-	airoha_fe_wr(eth, REG_UPDMEM_CTRL(0),
-		     FIELD_PREP(PPE_UPDMEM_ADDR_MASK, port->id) |
-		     PPE_UPDMEM_WR_MASK | PPE_UPDMEM_REQ_MASK);
-
-	val = (addr[0] << 8) | addr[1];
-	airoha_fe_wr(eth, REG_UPDMEM_DATA(0), val);
-	airoha_fe_wr(eth, REG_UPDMEM_CTRL(0),
-		     FIELD_PREP(PPE_UPDMEM_ADDR_MASK, port->id) |
-		     FIELD_PREP(PPE_UPDMEM_OFFSET_MASK, 1) |
-		     PPE_UPDMEM_WR_MASK | PPE_UPDMEM_REQ_MASK);
+	spin_lock_bh(&ppe_lock);
+	airoha_ppe_set_smac(dev->eth, dev->port->id, addr);
+	spin_unlock_bh(&ppe_lock);
 }
 
 struct airoha_ppe_dev *airoha_ppe_get_dev(struct device *dev)

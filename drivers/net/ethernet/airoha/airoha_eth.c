@@ -2380,6 +2380,14 @@ static int airoha_dev_open(struct net_device *netdev)
 		airoha_dev_set_xmit_frame_size(netdev);
 		airoha_set_gdm_port_fwd_cfg(dev->eth, REG_GDM_FWD_CFG(port->id),
 					    FE_PSE_PORT_CDM2);
+		/* Only addressed unicast goes to PPE2. Keep discovery,
+		 * multicast and unknown frames on the control RX queue.
+		 */
+		if (ros_ppe_pon_enabled() && airoha_ppe_bridge_start(netdev) &&
+		    airoha_ppe_is_enabled(dev->eth, 1))
+			airoha_fe_rmw(dev->eth, REG_GDM_FWD_CFG(port->id),
+				      GDM_UCFQ_MASK,
+				      FIELD_PREP(GDM_UCFQ_MASK, FE_PSE_PORT_PPE2));
 		err = ops->start(dev->pon->link_priv);
 		if (err)
 			airoha_set_gdm_port_fwd_cfg(dev->eth, REG_GDM_FWD_CFG(port->id),

@@ -19,9 +19,13 @@ enum {
 bool ros_ppe_debugfs_init(struct dentry *dir);
 void ros_ppe_config_show(struct seq_file *m);
 bool ros_ppe_wifi_enabled(void);
+bool ros_ppe_pon_enabled(void);
+void ros_ppe_pon_gate(struct net_device *dev, bool blocked);
 #else
 static inline bool ros_ppe_debugfs_init(struct dentry *dir) { return false; }
 static inline void ros_ppe_config_show(struct seq_file *m) { }
+static inline bool ros_ppe_pon_enabled(void) { return false; }
+static inline void ros_ppe_pon_gate(struct net_device *dev, bool blocked) { }
 static inline bool ros_ppe_wifi_enabled(void) { return true; }
 #endif
 

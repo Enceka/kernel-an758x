@@ -59,6 +59,7 @@ int airoha_eth_pon_update_begin(struct net_device *netdev, u32 channel_mask)
 	 * Drain pre-existing readers before waiting on descriptor completions.
 	 */
 	netif_tx_disable(netdev);
+	ros_ppe_pon_gate(netdev, true);
 	synchronize_net();
 	err = -ETIMEDOUT;
 	if (!wait_event_timeout(dev->pon->tx_wait, !atomic_read(&dev->pon->tx_pending),
@@ -120,6 +121,7 @@ int airoha_eth_pon_update_end(struct net_device *netdev)
 	dev->pon->update_ready = false;
 	/* Mapping writes precede release of the gate. TX readers use RCU. */
 	smp_store_release(&dev->pon->update_blocked, false);
+	ros_ppe_pon_gate(netdev, false);
 	smp_mb(); /* Order the gate change before checking stopped queues. */
 	if (netif_running(netdev) && netif_carrier_ok(netdev))
 		netif_tx_wake_all_queues(netdev);

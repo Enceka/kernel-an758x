@@ -4,6 +4,7 @@
 #include <linux/etherdevice.h>
 #include <linux/init.h>
 #include <linux/if_bridge.h>
+#include <linux/if_arp.h>
 #include <linux/netfilter_bridge.h>
 #include <linux/soc/airoha/airoha_offload.h>
 #include <net/switchdev.h>
@@ -20,6 +21,7 @@
 #include <net/netfilter/nf_tables_ipv6.h>
 
 static bool ros_ppe;
+static bool ros_pon_blocked;
 static bool ros_enabled = true;
 static DEFINE_MUTEX(ros_filter_lock);
 static u32 ros_filter_gen;
@@ -162,6 +164,15 @@ static unsigned int ros_bridge_forward(void *priv, struct sk_buff *skb,
 static inline void ros_bridge_flush(bool peers_only) { }
 #endif
 
+static void ros_drain_flows(struct net_device *dev)
+{
+	/* GC skips pending hardware operations. Revisit those flows
+	 * after the first pass has drained the workers.
+	 */
+	nf_flow_table_gc_cleanup(&ros_ft.data, dev);
+	nf_flow_table_gc_cleanup(&ros_ft.data, dev);
+}
+
 static void ros_invalidate(void)
 {
 	u32 gen = ros_filter_gen;
@@ -174,11 +185,7 @@ static void ros_invalidate(void)
 		WRITE_ONCE(ros_filter_gen, 0);
 		synchronize_net();
 		ros_bridge_flush(false);
-		nf_flow_table_gc_cleanup(&ros_ft.data, NULL);
-		/* GC skips flows with a pending hardware add or stats request.
-		 * Revisit them after the first pass has drained those workers.
-		 */
-		nf_flow_table_gc_cleanup(&ros_ft.data, NULL);
+		ros_drain_flows(NULL);
 		WRITE_ONCE(ros_filter_gen, gen + 1 ?: 1);
 	}
 }
@@ -195,6 +202,26 @@ void ros_flow_filter_changed(struct net *net)
 EXPORT_SYMBOL_GPL(ros_flow_filter_changed);
 
 #if IS_BUILTIN(CONFIG_NET_AIROHA) && IS_BUILTIN(CONFIG_BRIDGE)
+bool ros_ppe_pon_enabled(void)
+{
+	return ros_ppe;
+}
+
+/* The single GDM2 can sit below both PPP and VLAN devices. Quiesce
+ * admission while the physical ifindex is being retired, including
+ * hardware additions already queued by the previous mapping.
+ */
+void ros_ppe_pon_gate(struct net_device *dev, bool blocked)
+{
+	mutex_lock(&ros_filter_lock);
+	WRITE_ONCE(ros_pon_blocked, blocked);
+	if (blocked && ros_filter_gen) {
+		synchronize_net();
+		ros_drain_flows(dev);
+	}
+	mutex_unlock(&ros_filter_lock);
+}
+
 bool ros_ppe_wifi_enabled(void)
 {
 	return READ_ONCE(ros_wifi);
@@ -362,6 +389,11 @@ static int ros_port_event(struct notifier_block *nb, unsigned long event, void *
 	if (event == NETDEV_CHANGEUPPER || event == NETDEV_CHANGEADDR ||
 	    event == NETDEV_CHANGENAME)
 		ros_bridge_flush(false);
+	/* PPP session IDs belong to the physical flow tuple. Tear down
+	 * shortcuts before a redial can reuse the same IP endpoints.
+	 */
+	if (event == NETDEV_DOWN && dev->type == ARPHRD_PPP)
+		ros_flow_filter_changed(dev_net(dev));
 	if (event == NETDEV_DOWN || event == NETDEV_UNREGISTER) {
 		ros_remove_port(dev);
 		return NOTIFY_DONE;
@@ -369,9 +401,10 @@ static int ros_port_event(struct notifier_block *nb, unsigned long event, void *
 	if (event != NETDEV_UP)
 		return NOTIFY_DONE;
 
-	/* The GDM4 flow block also handles WDMA redirects. */
-	if (str_has_prefix(dev->name, "wifi") &&
-	    dev->netdev_ops->ndo_fill_forward_path) {
+	/* Share the Ethernet provider for PON and WDMA redirects. */
+	if (of_property_read_bool(node, "airoha,pon-data-path") ||
+	    (str_has_prefix(dev->name, "wifi") &&
+	     dev->netdev_ops->ndo_fill_forward_path)) {
 		provider = false;
 		goto attach;
 	}
@@ -412,7 +445,8 @@ static unsigned int ros_forward(void *priv, struct sk_buff *skb,
 	enum ip_conntrack_dir dir;
 	u8 proto;
 
-	if (!gen || !READ_ONCE(ros_enabled) || skb->mark)
+	if (!gen || !READ_ONCE(ros_enabled) || READ_ONCE(ros_pon_blocked) ||
+	    skb->mark)
 		return NF_ACCEPT;
 
 	ct = nf_ct_get(skb, &info);
