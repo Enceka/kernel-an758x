@@ -6855,6 +6855,10 @@ static int virtnet_probe(struct virtio_device *vdev)
 	dev->priv_flags |= IFF_UNICAST_FLT | IFF_LIVE_ADDR_CHANGE |
 			   IFF_TX_SKB_NO_LINEAR;
 	dev->netdev_ops = &virtnet_netdev;
+#ifdef CONFIG_ROUTEROS_74_COMPAT
+	/* A full virtqueue stops TX until descriptors are reclaimed. */
+	dev->ros_needs_qdisc = true;
+#endif
 	dev->stat_ops = &virtnet_stat_ops;
 	dev->features = NETIF_F_HIGHDMA;
 
