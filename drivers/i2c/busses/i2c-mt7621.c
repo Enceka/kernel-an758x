@@ -65,6 +65,7 @@ struct mtk_i2c {
 	u32 clk_div;
 	u32 flags;
 	struct clk *clk;
+	struct reset_control *rst;
 };
 
 static int mtk_i2c_wait_idle(struct mtk_i2c *i2c)
@@ -85,9 +86,17 @@ static void mtk_i2c_reset(struct mtk_i2c *i2c)
 {
 	int ret;
 
-	ret = device_reset(i2c->adap.dev.parent);
+	ret = reset_control_reset(i2c->rst);
+	/* EN7581 exposes level controls only. */
+	if (ret == -ENOTSUPP) {
+		ret = reset_control_assert(i2c->rst);
+		if (!ret) {
+			udelay(10);
+			ret = reset_control_deassert(i2c->rst);
+		}
+	}
 	if (ret)
-		dev_err(i2c->dev, "I2C reset failed!\n");
+		dev_err(i2c->dev, "I2C reset failed: %d\n", ret);
 
 	/*
 	 * Don't set SM0CTL0_ODRAIN as its bit meaning is inverted. To
@@ -281,6 +290,11 @@ static int mtk_i2c_probe(struct platform_device *pdev)
 	i2c->base = devm_platform_get_and_ioremap_resource(pdev, 0, NULL);
 	if (IS_ERR(i2c->base))
 		return PTR_ERR(i2c->base);
+
+	i2c->rst = devm_reset_control_get_optional_exclusive(&pdev->dev, NULL);
+	if (IS_ERR(i2c->rst))
+		return dev_err_probe(&pdev->dev, PTR_ERR(i2c->rst),
+				     "failed to get reset control\n");
 
 	i2c->clk = devm_clk_get_enabled(&pdev->dev, NULL);
 	if (IS_ERR(i2c->clk)) {
