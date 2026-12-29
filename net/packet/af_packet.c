@@ -2479,6 +2479,10 @@ static int tpacket_rcv(struct sk_buff *skb, struct net_device *dev,
 			h.h2->tp_vlan_tci = 0;
 			h.h2->tp_vlan_tpid = 0;
 		}
+		h.h2->tp_cpuid = raw_smp_processor_id();
+		h.h2->tp_port_ifindex = 0;
+		if (orig_dev != dev && netdev_master_upper_dev_get_rcu(orig_dev) == dev)
+			h.h2->tp_port_ifindex = orig_dev->ifindex;
 		memset(h.h2->tp_padding, 0, sizeof(h.h2->tp_padding));
 		hdrlen = sizeof(*h.h2);
 		break;
