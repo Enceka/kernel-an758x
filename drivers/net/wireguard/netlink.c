@@ -686,7 +686,7 @@ int __init wg_genetlink_init(void)
 #endif
 }
 
-void __exit wg_genetlink_uninit(void)
+void wg_genetlink_uninit(void)
 {
 	genl_unregister_family(&genl_family);
 #ifdef CONFIG_ROUTEROS_74_COMPAT
