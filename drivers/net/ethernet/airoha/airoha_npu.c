@@ -738,6 +738,52 @@ static const struct regmap_config regmap_config = {
 	.disable_locking	= true,
 };
 
+/* Keep the DMA mappings alive while the 98K cores own the rings. */
+static void airoha_npu_free_pages(void *data)
+{
+	struct airoha_npu *npu = data;
+	int i;
+
+	for (i = 0; i < AIROHA_NPU_HOSTADPT_NUM_RINGS * NPU_RX0_DESC_NUM; i++) {
+		struct airoha_npu_rx_page *rx = &npu->rx_pages[i];
+
+		if (!rx->page)
+			break;
+		dma_unmap_page(npu->dev, rx->dma, AIROHA_NPU_HOSTADPT_BUF_SIZE,
+			       DMA_FROM_DEVICE);
+		__free_page(rx->page);
+	}
+}
+
+static int airoha_npu_alloc_pages(struct airoha_npu *npu)
+{
+	int count = AIROHA_NPU_HOSTADPT_NUM_RINGS * NPU_RX0_DESC_NUM;
+	int i, err;
+
+	npu->rx_pages = devm_kcalloc(npu->dev, count, sizeof(*npu->rx_pages),
+				     GFP_KERNEL);
+	if (!npu->rx_pages)
+		return -ENOMEM;
+	err = devm_add_action_or_reset(npu->dev, airoha_npu_free_pages, npu);
+	if (err)
+		return err;
+	for (i = 0; i < count; i++) {
+		struct airoha_npu_rx_page *rx = &npu->rx_pages[i];
+		struct page *page = alloc_page(GFP_KERNEL | GFP_DMA32);
+
+		if (!page)
+			return -ENOMEM;
+		rx->dma = dma_map_page(npu->dev, page, 0,
+				       AIROHA_NPU_HOSTADPT_BUF_SIZE, DMA_FROM_DEVICE);
+		if (dma_mapping_error(npu->dev, rx->dma)) {
+			__free_page(page);
+			return -ENOMEM;
+		}
+		rx->page = page;
+	}
+	return 0;
+}
+
 static int airoha_npu_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
@@ -829,6 +875,17 @@ static int airoha_npu_probe(struct platform_device *pdev)
 					    &npu->mbox_dma, GFP_KERNEL);
 	if (!npu->mbox_buf)
 		return -ENOMEM;
+
+	if (of_property_read_bool(dev->of_node, "airoha,npu-mt7916-rx")) {
+		npu->hostadpt_desc = dmam_alloc_coherent(dev,
+				AIROHA_NPU_HOSTADPT_TOTAL_BYTES,
+				&npu->hostadpt_desc_dma, GFP_KERNEL);
+		if (!npu->hostadpt_desc)
+			return -ENOMEM;
+		err = airoha_npu_alloc_pages(npu);
+		if (err)
+			return err;
+	}
 
 	err = airoha_npu_run_firmware(dev, base, &res);
 	if (err)

@@ -163,6 +163,13 @@ enum airoha_npu_wlan_get_cmd {
 	WLAN_FUNC_GET_WAIT_NPU_VERSION,
 };
 
+#define AIROHA_NPU_HOSTADPT_NUM_RINGS	2
+#define AIROHA_NPU_HOSTADPT_BUF_SIZE	4096
+#define AIROHA_NPU_HOSTADPT_RING_BYTES	\
+	(NPU_RX0_DESC_NUM * sizeof(struct airoha_npu_rx_dma_desc))
+#define AIROHA_NPU_HOSTADPT_TOTAL_BYTES	\
+	(AIROHA_NPU_HOSTADPT_NUM_RINGS * AIROHA_NPU_HOSTADPT_RING_BYTES)
+
 struct airoha_npu {
 #if (IS_BUILTIN(CONFIG_NET_AIROHA_NPU) || IS_MODULE(CONFIG_NET_AIROHA_NPU))
 	struct device *dev;
@@ -179,6 +186,12 @@ struct airoha_npu {
 	} cores[NPU_NUM_CORES];
 
 	int irqs[NPU_NUM_IRQ];
+	void *hostadpt_desc;
+	dma_addr_t hostadpt_desc_dma;
+	struct airoha_npu_rx_page {
+		struct page *page;
+		dma_addr_t dma;
+	} *rx_pages;
 
 	struct airoha_foe_stats __iomem *stats;
 
