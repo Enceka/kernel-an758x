@@ -106,6 +106,10 @@ struct nf_conn {
 	/* all members below initialized via memset */
 	struct { } __nfct_init_offset;
 
+#ifdef CONFIG_ROS_FLOW_OFFLOAD
+	u32 ros_forward_gen[IP_CT_DIR_MAX];
+#endif
+
 #ifdef CONFIG_NETFILTER_XT_TARGET_EINAT
 	struct ein_flow *ein;
 #endif

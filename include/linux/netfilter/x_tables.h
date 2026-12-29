@@ -324,6 +324,12 @@ struct xt_table *xt_register_table(struct net *net,
 void xt_unregister_table_pre_exit(struct net *net, u8 af, const char *name);
 struct xt_table *xt_unregister_table_exit(struct net *net, u8 af, const char *name);
 
+#ifdef CONFIG_ROS_FLOW_OFFLOAD
+void ros_flow_filter_changed(struct net *net);
+#else
+static inline void ros_flow_filter_changed(struct net *net) { }
+#endif
+
 struct xt_table_info *xt_replace_table(struct xt_table *table,
 				       unsigned int num_counters,
 				       struct xt_table_info *newinfo,

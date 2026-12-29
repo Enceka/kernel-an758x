@@ -508,6 +508,10 @@ config NFT_FLOW_OFFLOAD
 	  This option adds the "flow_offload" expression that you can use to
 	  choose what flows are placed into the hardware.
 
+config ROS_FLOW_OFFLOAD
+	def_bool y
+	depends on ROUTEROS_74_COMPAT && NFT_FLOW_OFFLOAD=y && NF_FLOW_TABLE_INET=y
+
 config NFT_CONNLIMIT
 	tristate "Netfilter nf_tables connlimit module"
 	depends on NF_CONNTRACK

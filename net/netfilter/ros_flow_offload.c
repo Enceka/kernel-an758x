@@ -2,6 +2,7 @@
 /* Opt-in RouterOS flow offload for AN7581 Ethernet ports. */
 #include <linux/init.h>
 #include <linux/netdevice.h>
+#include <linux/netfilter/x_tables.h>
 #include <linux/netfilter_ipv4.h>
 #include <linux/of.h>
 #include <net/dsa.h>
@@ -13,6 +14,8 @@
 #include <net/netfilter/nf_tables_ipv6.h>
 
 static bool ros_ppe __initdata;
+static DEFINE_MUTEX(ros_filter_lock);
+static u32 ros_filter_gen;
 
 static int __init ros_ppe_setup(char *arg)
 {
@@ -27,6 +30,32 @@ static struct nft_flowtable ros_ft = {
 		.flags = NF_FLOWTABLE_HW_OFFLOAD | NF_FLOWTABLE_COUNTER,
 	},
 };
+
+void ros_flow_filter_changed(struct net *net)
+{
+	u32 gen;
+
+	if (!net_eq(net, &init_net))
+		return;
+
+	mutex_lock(&ros_filter_lock);
+	gen = ros_filter_gen;
+	if (gen) {
+		/* Drain packets that passed the previous FORWARD policy before
+		 * invalidating both ingress shortcuts and their PPE entries.
+		 */
+		WRITE_ONCE(ros_filter_gen, 0);
+		synchronize_net();
+		nf_flow_table_gc_cleanup(&ros_ft.data, NULL);
+		/* GC skips flows with a pending hardware add or stats request.
+		 * Revisit them after the first pass has drained those workers.
+		 */
+		nf_flow_table_gc_cleanup(&ros_ft.data, NULL);
+		WRITE_ONCE(ros_filter_gen, gen + 1 ?: 1);
+	}
+	mutex_unlock(&ros_filter_lock);
+}
+EXPORT_SYMBOL_GPL(ros_flow_filter_changed);
 
 struct ros_port {
 	struct nft_hook hook;
@@ -139,14 +168,24 @@ static unsigned int ros_forward(void *priv, struct sk_buff *skb,
 	enum ip_conntrack_info info;
 	struct nft_pktinfo pkt;
 	struct nf_conn *ct;
+	u32 gen = READ_ONCE(ros_filter_gen);
+	enum ip_conntrack_dir dir;
 	u8 proto;
 
-	if (skb->mark)
+	if (!gen || skb->mark)
 		return NF_ACCEPT;
 
 	ct = nf_ct_get(skb, &info);
-	if (!ct || (info != IP_CT_ESTABLISHED && info != IP_CT_ESTABLISHED_REPLY) ||
-	    ct->status & (IPS_DST_NAT | IPS_OFFLOAD | IPS_DYING) ||
+	if (!ct || ct->status & (IPS_DST_NAT | IPS_OFFLOAD | IPS_DYING))
+		return NF_ACCEPT;
+
+	/* An assured conntrack can outlive a rule change. An accepted reply
+	 * alone must never reinstall a blocked original direction.
+	 */
+	dir = CTINFO2DIR(info);
+	WRITE_ONCE(ct->ros_forward_gen[dir], gen);
+	if (READ_ONCE(ct->ros_forward_gen[!dir]) != gen ||
+	    (info != IP_CT_ESTABLISHED && info != IP_CT_ESTABLISHED_REPLY) ||
 	    !test_bit(IPS_ASSURED_BIT, &ct->status))
 		return NF_ACCEPT;
 
@@ -216,8 +255,10 @@ static int __init ros_flow_init(void)
 
 	err = nf_register_net_hooks(&init_net, ros_forward_hooks,
 				    ARRAY_SIZE(ros_forward_hooks));
-	if (!err)
+	if (!err) {
+		WRITE_ONCE(ros_filter_gen, 1);
 		return 0;
+	}
 
 	unregister_netdevice_notifier(&ros_port_nb);
 free:

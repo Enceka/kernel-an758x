@@ -1096,6 +1096,9 @@ __do_replace(struct net *net, const char *name, unsigned int valid_hooks,
 
 	xt_table_unlock(t);
 
+	if (IS_ENABLED(CONFIG_ROS_FLOW_OFFLOAD) && !strcmp(name, "filter"))
+		ros_flow_filter_changed(net);
+
 	get_old_counters(oldinfo, counters);
 
 	/* Decrease module usage counts and free resource */
