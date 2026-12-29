@@ -116,6 +116,17 @@ static int airoha_set_macaddr(struct airoha_gdm_dev *dev, const u8 *addr)
 			    netdev->addr_assign_type == NET_ADDR_RANDOM)
 				continue;
 
+			/* A cloned address can be outside the shared FE range.
+			 * Check every sibling before extending either limit.
+			 */
+			if (IS_ENABLED(CONFIG_ROUTEROS_74_COMPAT) &&
+			    memcmp(netdev->dev_addr, addr, 3)) {
+				dev_warn_once(eth->dev,
+					      "%s: MAC prefix differs from %s, keeping FE range\n",
+					      netdev_from_priv(dev)->name, netdev->name);
+				return 0;
+			}
+
 			ether_addr_copy(ref_addr, netdev->dev_addr);
 			val = (netdev->dev_addr[3] << 16) |
 			      (netdev->dev_addr[4] << 8) | netdev->dev_addr[5];
