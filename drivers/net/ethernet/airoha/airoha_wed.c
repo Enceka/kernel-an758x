@@ -132,7 +132,8 @@ wlan_w32(struct mtk_wed_device *dev, u32 phys, u32 val)
 static u32
 mtk_wed_wlan_irq_mask(struct mtk_wed_device *dev, u32 mask)
 {
-	return mask | BIT(dev->wlan.rx_tbit[0]);
+	/* WED v1 owns TX completions. The 98K handles data RX separately. */
+	return mask | BIT(dev->wlan.txfree_tbit);
 }
 
 static u32
