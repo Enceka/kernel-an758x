@@ -657,6 +657,9 @@ static struct clk_hw *en7523_register_pcie_clk(struct device *dev,
 	return &cg->hw;
 }
 
+/* PERSTOUT and REFCLK share the same word across both root ports. */
+static DEFINE_SPINLOCK(en7581_scu_lock);
+
 static int en7581_pci_is_enabled(struct clk_hw *hw)
 {
 	struct en_clk_gate *cg = container_of(hw, struct en_clk_gate, hw);
@@ -669,26 +672,32 @@ static int en7581_pci_is_enabled(struct clk_hw *hw)
 
 static int en7581_pci_enable(struct clk_hw *hw)
 {
+	unsigned long flags;
 	struct en_clk_gate *cg = container_of(hw, struct en_clk_gate, hw);
 	void __iomem *np_base = cg->base;
 	u32 val, mask;
 
 	mask = REG_PCI_CONTROL_REFCLK_EN0 | REG_PCI_CONTROL_REFCLK_EN1;
+	spin_lock_irqsave(&en7581_scu_lock, flags);
 	val = readl(np_base + REG_PCI_CONTROL);
 	writel(val | mask, np_base + REG_PCI_CONTROL);
+	spin_unlock_irqrestore(&en7581_scu_lock, flags);
 
 	return 0;
 }
 
 static void en7581_pci_disable(struct clk_hw *hw)
 {
+	unsigned long flags;
 	struct en_clk_gate *cg = container_of(hw, struct en_clk_gate, hw);
 	void __iomem *np_base = cg->base;
 	u32 val, mask;
 
 	mask = REG_PCI_CONTROL_REFCLK_EN0 | REG_PCI_CONTROL_REFCLK_EN1;
+	spin_lock_irqsave(&en7581_scu_lock, flags);
 	val = readl(np_base + REG_PCI_CONTROL);
 	writel(val & ~mask, np_base + REG_PCI_CONTROL);
+	spin_unlock_irqrestore(&en7581_scu_lock, flags);
 	/* The clock core holds the enable spinlock across .disable(). */
 	mdelay(1);
 }
@@ -788,6 +797,7 @@ static void en7581_register_clocks(struct device *dev, struct clk_hw_onecell_dat
 static int en7523_reset_update(struct reset_controller_dev *rcdev,
 			       unsigned long id, bool assert)
 {
+	unsigned long flags;
 	struct en_rst_data *rst_data = container_of(rcdev, struct en_rst_data, rcdev);
 	u32 offset = rst_data->bank_ofs[id / RST_NR_PER_BANK];
 	void __iomem *addr = rst_data->base + offset;
@@ -798,12 +808,14 @@ static int en7523_reset_update(struct reset_controller_dev *rcdev,
 	if (offset == REG_NP_SCU_PCIC)
 		inverted = true;
 
+	spin_lock_irqsave(&en7581_scu_lock, flags);
 	val = readl(addr);
 	if (assert ^ inverted)
 		val |= BIT(id % RST_NR_PER_BANK);
 	else
 		val &= ~BIT(id % RST_NR_PER_BANK);
 	writel(val, addr);
+	spin_unlock_irqrestore(&en7581_scu_lock, flags);
 
 	return 0;
 }
