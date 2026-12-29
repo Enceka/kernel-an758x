@@ -47,12 +47,9 @@ static void flow_offload_ct_tcp(struct nf_conn *ct)
 	spin_unlock_bh(&ct->lock);
 }
 
-static void nft_flow_offload_eval(const struct nft_expr *expr,
-				  struct nft_regs *regs,
-				  const struct nft_pktinfo *pkt)
+bool nft_flow_offload_add(struct nft_flowtable *ft, const struct nft_pktinfo *pkt)
 {
-	struct nft_flow_offload *priv = nft_expr_priv(expr);
-	struct nf_flowtable *flowtable = &priv->flowtable->data;
+	struct nf_flowtable *flowtable = &ft->data;
 	struct tcphdr _tcph, *tcph = NULL;
 	struct nf_flow_route route = {};
 	enum ip_conntrack_info ctinfo;
@@ -106,7 +103,7 @@ static void nft_flow_offload_eval(const struct nft_expr *expr,
 		goto out;
 
 	dir = CTINFO2DIR(ctinfo);
-	if (nft_flow_route(pkt, ct, &route, dir, priv->flowtable) < 0)
+	if (nft_flow_route(pkt, ct, &route, dir, ft) < 0)
 		goto err_flow_route;
 
 	flow = flow_offload_alloc(ct);
@@ -122,7 +119,7 @@ static void nft_flow_offload_eval(const struct nft_expr *expr,
 	if (ret < 0)
 		goto err_flow_add;
 
-	return;
+	return true;
 
 err_flow_add:
 	flow_offload_free(flow);
@@ -132,7 +129,17 @@ err_flow_alloc:
 err_flow_route:
 	clear_bit(IPS_OFFLOAD_BIT, &ct->status);
 out:
-	regs->verdict.code = NFT_BREAK;
+	return false;
+}
+
+static void nft_flow_offload_eval(const struct nft_expr *expr,
+				  struct nft_regs *regs,
+				  const struct nft_pktinfo *pkt)
+{
+	struct nft_flow_offload *priv = nft_expr_priv(expr);
+
+	if (!nft_flow_offload_add(priv->flowtable, pkt))
+		regs->verdict.code = NFT_BREAK;
 }
 
 static int nft_flow_offload_validate(const struct nft_ctx *ctx,

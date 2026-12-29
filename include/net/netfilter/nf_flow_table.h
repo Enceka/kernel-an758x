@@ -246,6 +246,7 @@ void flow_offload_free(struct flow_offload *flow);
 
 struct nft_flowtable;
 struct nft_pktinfo;
+bool nft_flow_offload_add(struct nft_flowtable *ft, const struct nft_pktinfo *pkt);
 int nft_flow_route(const struct nft_pktinfo *pkt, const struct nf_conn *ct,
 		   struct nf_flow_route *route, enum ip_conntrack_dir dir,
 		   struct nft_flowtable *ft);
