@@ -211,7 +211,8 @@ out_vid_del:
 /*  Attach a VLAN device to a mac address (ie Ethernet Card).
  *  Returns 0 if the device was created or a negative error code otherwise.
  */
-static int register_vlan_device(struct net_device *real_dev, u16 vlan_id)
+static int register_vlan_device(struct net_device *real_dev, u16 vlan_id,
+				__be16 proto)
 {
 	struct net_device *new_dev;
 	struct vlan_dev_priv *vlan;
@@ -223,8 +224,12 @@ static int register_vlan_device(struct net_device *real_dev, u16 vlan_id)
 	if (vlan_id >= VLAN_VID_MASK)
 		return -ERANGE;
 
-	err = vlan_check_real_dev(real_dev, htons(ETH_P_8021Q), vlan_id,
-				  NULL);
+	if (!IS_ENABLED(CONFIG_ROUTEROS_74_COMPAT) || !proto)
+		proto = htons(ETH_P_8021Q);
+	if (!eth_type_vlan(proto))
+		return -EPROTONOSUPPORT;
+
+	err = vlan_check_real_dev(real_dev, proto, vlan_id, NULL);
 	if (err < 0)
 		return err;
 
@@ -267,7 +272,7 @@ static int register_vlan_device(struct net_device *real_dev, u16 vlan_id)
 	new_dev->mtu = real_dev->mtu;
 
 	vlan = vlan_dev_priv(new_dev);
-	vlan->vlan_proto = htons(ETH_P_8021Q);
+	vlan->vlan_proto = proto;
 	vlan->vlan_id = vlan_id;
 	vlan->real_dev = real_dev;
 	vlan->dent = NULL;
@@ -582,7 +587,8 @@ static int vlan_ioctl_handler(struct net *net, void __user *arg)
 		err = -EPERM;
 		if (!ns_capable(net->user_ns, CAP_NET_ADMIN))
 			break;
-		err = register_vlan_device(dev, args.u.VID);
+		err = register_vlan_device(dev, args.u.VID,
+					   (__force __be16)args.vlan_proto);
 		break;
 
 	case DEL_VLAN_CMD:
