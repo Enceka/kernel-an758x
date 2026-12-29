@@ -2299,7 +2299,7 @@ static int tpacket_rcv(struct sk_buff *skb, struct net_device *dev,
 	 * We may add members to them until current aligned size without forcing
 	 * userspace to call getsockopt(..., PACKET_HDRLEN, ...).
 	 */
-	BUILD_BUG_ON(TPACKET_ALIGN(sizeof(*h.h2)) != 32);
+	BUILD_BUG_ON(TPACKET_ALIGN(sizeof(*h.h2)) != 48);
 	BUILD_BUG_ON(TPACKET_ALIGN(sizeof(*h.h3)) != 48);
 
 	if (skb->pkt_type == PACKET_LOOPBACK)
@@ -2781,6 +2781,17 @@ static int tpacket_parse_header(struct packet_sock *po, void *frame,
 	return tp_len;
 }
 
+static unsigned int packet_tx_mtu(const struct net_device *dev)
+{
+#ifdef CONFIG_ROUTEROS_74_COMPAT
+	u16 l2mtu = READ_ONCE(dev->ros_l2mtu);
+
+	if (l2mtu)
+		return l2mtu;
+#endif
+	return READ_ONCE(dev->mtu);
+}
+
 static int tpacket_snd(struct packet_sock *po, struct msghdr *msg)
 {
 	struct sk_buff *skb = NULL;
@@ -2856,8 +2867,8 @@ static int tpacket_snd(struct packet_sock *po, struct msghdr *msg)
 	size_max = po->tx_ring.frame_size
 		- (po->tp_hdrlen - sizeof(struct sockaddr_ll));
 
-	if ((size_max > dev->mtu + reserve + VLAN_HLEN) && !vnet_hdr_sz)
-		size_max = dev->mtu + reserve + VLAN_HLEN;
+	if ((size_max > packet_tx_mtu(dev) + reserve + VLAN_HLEN) && !vnet_hdr_sz)
+		size_max = packet_tx_mtu(dev) + reserve + VLAN_HLEN;
 
 	timeo = sock_sndtimeo(&po->sk, msg->msg_flags & MSG_DONTWAIT);
 	reinit_completion(&po->skb_completion);
@@ -2926,7 +2937,7 @@ static int tpacket_snd(struct packet_sock *po, struct msghdr *msg)
 					  addr, hlen, copylen, hard_header_len,
 					  &sockc);
 		if (likely(tp_len >= 0) &&
-		    tp_len > dev->mtu + reserve &&
+		    tp_len > packet_tx_mtu(dev) + reserve &&
 		    !vnet_hdr_sz &&
 		    !packet_extra_vlan_len_allowed(dev, skb))
 			tp_len = -EMSGSIZE;
@@ -3112,7 +3123,7 @@ static int packet_snd(struct socket *sock, struct msghdr *msg, size_t len)
 
 	err = -EMSGSIZE;
 	if (!vnet_hdr.gso_type &&
-	    (len > dev->mtu + reserve + VLAN_HLEN + extra_len))
+	    (len > packet_tx_mtu(dev) + reserve + VLAN_HLEN + extra_len))
 		goto out_unlock;
 
 	err = -ENOBUFS;
@@ -3152,7 +3163,7 @@ static int packet_snd(struct socket *sock, struct msghdr *msg, size_t len)
 
 	skb_setup_tx_timestamp(skb, &sockc);
 
-	if (!vnet_hdr.gso_type && (len > dev->mtu + reserve + extra_len) &&
+	if (!vnet_hdr.gso_type && (len > packet_tx_mtu(dev) + reserve + extra_len) &&
 	    !packet_extra_vlan_len_allowed(dev, skb)) {
 		err = -EMSGSIZE;
 		goto out_free;
