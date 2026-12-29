@@ -19,33 +19,6 @@
 	};
 };
 
-&ubi_factory {
-	nvmem-layout {
-		compatible = "fixed-layout";
-		#address-cells = <1>;
-		#size-cells = <1>;
-
-		ct_eeprom: eeprom@1000 {
-			reg = <0x1000 0x1000>;
-		};
-
-		lan_mac: mac-address@2000 {
-			compatible = "mac-base";
-			reg = <0x2000 0x6>;
-			#nvmem-cell-cells = <1>;
-		};
-	};
-};
-
-&mt7916 {
-	nvmem-cells = <&ct_eeprom>;
-};
-
-&gdm1 {
-	nvmem-cells = <&lan_mac 5>;
-	nvmem-cell-names = "mac-address";
-};
-
 &gdm4 {
 	nvmem-cells = <&lan_mac 1>;
 	nvmem-cell-names = "mac-address";
@@ -53,19 +26,4 @@
 	phy-mode = "2500base-x";
 	ros-name = "ether1";
 	status = "okay";
-};
-
-&gsw_port2 {
-	nvmem-cells = <&lan_mac 2>;
-	nvmem-cell-names = "mac-address";
-};
-
-&gsw_port3 {
-	nvmem-cells = <&lan_mac 3>;
-	nvmem-cell-names = "mac-address";
-};
-
-&gsw_port4 {
-	nvmem-cells = <&lan_mac 4>;
-	nvmem-cell-names = "mac-address";
 };

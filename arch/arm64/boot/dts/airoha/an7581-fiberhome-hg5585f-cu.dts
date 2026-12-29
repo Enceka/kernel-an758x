@@ -17,6 +17,8 @@
 };
 
 &gsw_port1 {
+	nvmem-cells = <&lan_mac 1>;
+	nvmem-cell-names = "mac-address";
 	label = "lan1";
 	ros-name = "ether1";
 	status = "okay";

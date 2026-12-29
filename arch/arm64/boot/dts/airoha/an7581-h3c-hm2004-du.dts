@@ -28,38 +28,44 @@
 
 /* Compact H3C-1MiB factory volume. */
 &ubi_factory {
-	base_mac: base-mac@10 {
-		compatible = "mac-base";
-		#nvmem-cell-cells = <1>;
-		reg = <0x10 0x6>;
-	};
+	nvmem-layout {
+		compatible = "fixed-layout";
+		#address-cells = <1>;
+		#size-cells = <1>;
 
-	mac_eth0: mac-eth0@20 {
-		reg = <0x20 0x6>;
-	};
+		base_mac: base-mac@10 {
+			compatible = "mac-base";
+			#nvmem-cell-cells = <1>;
+			reg = <0x10 0x6>;
+		};
 
-	mac_pon0: mac-pon0@30 {
-		reg = <0x30 0x6>;
-	};
+		mac_eth0: mac-eth0@20 {
+			reg = <0x20 0x6>;
+		};
 
-	mac_5g: mac-5g@40 {
-		reg = <0x40 0x6>;
-	};
+		mac_pon0: mac-pon0@30 {
+			reg = <0x30 0x6>;
+		};
 
-	mac_24g: mac-24g@50 {
-		reg = <0x50 0x6>;
-	};
+		mac_5g: mac-5g@40 {
+			reg = <0x40 0x6>;
+		};
 
-	pon_serial: pon-serial@60 {
-		reg = <0x60 0xc>;
-	};
+		mac_24g: mac-24g@50 {
+			reg = <0x50 0x6>;
+		};
 
-	wifi_eeprom: eeprom@1000 {
-		reg = <0x1000 0x1000>;
-	};
+		pon_serial: pon-serial@60 {
+			reg = <0x60 0xc>;
+		};
 
-	pon_calibration: calibration@2000 {
-		reg = <0x2000 0x200>;
+		wifi_eeprom: eeprom@1000 {
+			reg = <0x1000 0x1000>;
+		};
+
+		pon_calibration: calibration@2000 {
+			reg = <0x2000 0x200>;
+		};
 	};
 };
 

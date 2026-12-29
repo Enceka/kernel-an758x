@@ -191,25 +191,36 @@
 	status = "okay";
 };
 
+&gdm1 {
+	nvmem-cells = <&lan_mac 5>;
+	nvmem-cell-names = "mac-address";
+};
+
 &gdm2 {
 	ros-name = "pon1";
-	nvmem-cells = <&fiberhome_base_mac>;
+	nvmem-cells = <&lan_mac 0>;
 	nvmem-cell-names = "mac-address";
 	airoha,pon-data-path;
 	status = "okay";
 };
 
 &gsw_port2 {
+	nvmem-cells = <&lan_mac 2>;
+	nvmem-cell-names = "mac-address";
 	label = "lan2";
 	ros-name = "ether2";
 };
 
 &gsw_port3 {
+	nvmem-cells = <&lan_mac 3>;
+	nvmem-cell-names = "mac-address";
 	label = "lan3";
 	ros-name = "ether3";
 };
 
 &gsw_port4 {
+	nvmem-cells = <&lan_mac 4>;
+	nvmem-cell-names = "mac-address";
 	label = "lan4";
 	ros-name = "ether4";
 };
@@ -246,23 +257,28 @@
 				volumes {
 					ubi_factory: ubi-volume-factory {
 						volname = "factory";
-						#address-cells = <1>;
-						#size-cells = <1>;
+						nvmem-layout {
+							compatible = "fixed-layout";
+							#address-cells = <1>;
+							#size-cells = <1>;
 
-						pon_calibration: calibration@0 {
-							reg = <0x0 0x800>;
-						};
+							pon_calibration: calibration@0 {
+								reg = <0x0 0x800>;
+							};
 
-						fiberhome_base_mac: mac-address@2000 {
-							reg = <0x2000 0x6>;
-						};
+							wifi_eeprom: eeprom@1000 {
+								reg = <0x1000 0x1000>;
+							};
 
-						fiberhome_pon_serial: pon-serial@2010 {
-							reg = <0x2010 0x8>;
-						};
+							lan_mac: mac-address@2000 {
+								compatible = "mac-base";
+								reg = <0x2000 0x6>;
+								#nvmem-cell-cells = <1>;
+							};
 
-						wifi_eeprom: eeprom@1000 {
-							reg = <0x1000 0x1000>;
+							fiberhome_pon_serial: pon-serial@2010 {
+								reg = <0x2010 0x8>;
+							};
 						};
 					};
 				};

@@ -44,18 +44,24 @@
 };
 
 &ubi_factory {
-	macaddr_factory: mac-address@141024 {
-		compatible = "mac-base";
-		#nvmem-cell-cells = <1>;
-		reg = <0x141024 0xc>;
-	};
+	nvmem-layout {
+		compatible = "fixed-layout";
+		#address-cells = <1>;
+		#size-cells = <1>;
 
-	pon_serial: pon-serial@141063 {
-		reg = <0x141063 0xc>;
-	};
+		macaddr_factory: mac-address@141024 {
+			compatible = "mac-base";
+			#nvmem-cell-cells = <1>;
+			reg = <0x141024 0xc>;
+		};
 
-	pon_calibration: calibration@1c0400 {
-		reg = <0x1c0400 0x200>;
+		pon_serial: pon-serial@141063 {
+			reg = <0x141063 0xc>;
+		};
+
+		pon_calibration: calibration@1c0400 {
+			reg = <0x1c0400 0x200>;
+		};
 	};
 };
 
@@ -89,6 +95,7 @@
 	nvmem-cell-names = "mac-address";
 };
 
+/* Use the firmware EEPROM template with the on-chip OTP calibration. */
 &mt7916 {
 	band@0 {
 		reg = <0>;
