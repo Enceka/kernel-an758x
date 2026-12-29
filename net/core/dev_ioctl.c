@@ -13,6 +13,8 @@
 #include <net/dsa_stubs.h>
 #include <net/netdev_lock.h>
 #include <net/ip_tunnels.h>
+#include <net/ip6_tunnel.h>
+#include <net/rtnetlink.h>
 #include <net/wext.h>
 
 #include "dev.h"
@@ -562,12 +564,21 @@ static int dev_ifsioc(struct net *net, struct ifreq *ifr, void __user *data,
 	case SIOCSIFMTU:	/* Set the MTU of a device */
 #if defined(CONFIG_ROUTEROS_74_COMPAT) && IS_BUILTIN(CONFIG_NET_IP_TUNNEL)
 		/* Zero selects the path MTU computed by the tunnel ioctl. */
-		if (!ifr->ifr_mtu && in_compat_syscall() &&
-		    ops->ndo_change_mtu == ip_tunnel_change_mtu) {
-			struct ip_tunnel *t = netdev_priv(dev);
+		if (!ifr->ifr_mtu && in_compat_syscall() && dev->rtnl_link_ops) {
+			const char *kind = dev->rtnl_link_ops->kind;
 
-			if (t->ros_managed)
-				return 0;
+			if (!strcmp(kind, "ip6gre") || !strcmp(kind, "ip6tnl")) {
+				struct ip6_tnl *t = netdev_priv(dev);
+
+				if (t->ros_managed)
+					return 0;
+			} else if (!strcmp(kind, "sit") ||
+				   ops->ndo_change_mtu == ip_tunnel_change_mtu) {
+				struct ip_tunnel *t = netdev_priv(dev);
+
+				if (t->ros_managed)
+					return 0;
+			}
 		}
 #endif
 		return dev_set_mtu(dev, ifr->ifr_mtu);

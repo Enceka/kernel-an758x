@@ -198,6 +198,10 @@ static struct ip6_tnl *ip6gre_tunnel_lookup(struct net_device *dev,
 
 	head = &ign->tunnels_wc[h1];
 	hlist_for_each_entry_rcu(t, head, hash_node) {
+#ifdef CONFIG_ROUTEROS_74_COMPAT
+		if (t->ros_managed)
+			continue;
+#endif
 		if (t->parms.i_key != key ||
 		    !(t->dev->flags & IFF_UP))
 			continue;
@@ -2016,7 +2020,8 @@ static int ip6gre_newlink(struct net_device *dev,
 		if (rtnl_dereference(ign->collect_md_tun))
 			err = -EEXIST;
 	} else {
-		if (ip6gre_tunnel_find(net, &nt->parms, dev->type))
+		if (!ip6_tnl_ros_pending(nt) &&
+		    ip6gre_tunnel_find(net, &nt->parms, dev->type))
 			err = -EEXIST;
 	}
 	if (err)

@@ -167,6 +167,10 @@ ip6_tnl_lookup(struct net *net, int link,
 		return t;
 
 	t = rcu_dereference(ip6n->tnls_wc[0]);
+#ifdef CONFIG_ROUTEROS_74_COMPAT
+	while (t && t->ros_managed)
+		t = rcu_dereference(t->next);
+#endif
 	if (t && (t->dev->flags & IFF_UP))
 		return t;
 
@@ -2094,7 +2098,7 @@ static int ip6_tnl_newlink(struct net_device *dev,
 	if (nt->parms.collect_md) {
 		if (rtnl_dereference(ip6n->collect_md_tun))
 			return -EEXIST;
-	} else {
+	} else if (!ip6_tnl_ros_pending(nt)) {
 		t = ip6_tnl_locate(net, &nt->parms, 0);
 		if (!IS_ERR(t))
 			return -EEXIST;

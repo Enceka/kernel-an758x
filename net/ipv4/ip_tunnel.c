@@ -33,6 +33,7 @@
 #include <net/icmp.h>
 #include <net/protocol.h>
 #include <net/ip_tunnels.h>
+#include <net/ip6_tunnel.h>
 #include <net/arp.h>
 #include <net/checksum.h>
 #include <net/dsfield.h>
@@ -931,7 +932,10 @@ static void __ip_tunnel_dellink(struct net *net, struct net_device *dev,
 enum ros_tunnel_type {
 	ROS_EOIP = 0,
 	ROS_GRE = 1,
+	ROS_GRE6 = 3,
 	ROS_IPIP = 4,
+	ROS_IPIP6 = 5,
+	ROS_SIT = 6,
 };
 
 struct ros_tunnel_req {
@@ -944,7 +948,121 @@ struct ros_tunnel_req {
 	__be16 id;
 };
 
-/* RouterOS uses one control name for three link types. ADD reserves
+static bool *ros_managed_flag(struct net_device *dev, bool sit)
+{
+	struct ip_tunnel *t = netdev_priv(dev);
+	struct ip6_tnl *t6 = netdev_priv(dev);
+
+	return sit ? &t->ros_managed : &t6->ros_managed;
+}
+
+/* Use the native link operations so each driver owns its lookup tables,
+ * encapsulation state and teardown. ADD initially reserves an unbound link.
+ */
+static int ros_tunnel6_ioctl(struct net *net, struct ros_tunnel_req *req,
+			     unsigned int cmd)
+{
+	struct nlattr *data[IFLA_GRE_MAX + 1] = {};
+	struct nlattr *tb[IFLA_MAX + 1] = {};
+	struct rtnl_newlink_params params = {
+		.src_net = net, .tb = tb, .data = data,
+	};
+	bool gre = req->type == ROS_GRE6, sit = req->type == ROS_SIT;
+	const char *fallback = gre ? "ip6gre0" : sit ? "sit0" : "ip6tnl0";
+	const char *kind = gre ? "ip6gre" : sit ? "sit" : "ip6tnl";
+	const struct rtnl_link_ops *ops;
+	struct net_device *fb, *dev;
+	int len = sit ? sizeof(__be32) : sizeof(struct in6_addr);
+	struct {
+		struct nlattr attr;
+		__be32 addr[4];
+	} local = { .attr = { nla_attr_size(len), gre ? IFLA_GRE_LOCAL : IFLA_IPTUN_LOCAL } },
+	  remote = { .attr = { nla_attr_size(len), gre ? IFLA_GRE_REMOTE : IFLA_IPTUN_REMOTE } };
+	struct {
+		struct nlattr attr;
+		u32 value;
+	} mtu = { { nla_attr_size(sizeof(u32)), IFLA_MTU }, req->mtu },
+	  flags = { { nla_attr_size(sizeof(u32)), gre ? IFLA_GRE_FLAGS : IFLA_IPTUN_FLAGS },
+		    IP6_TNL_F_IGN_ENCAP_LIMIT };
+	struct {
+		struct nlattr attr;
+		u8 value;
+	} proto = { { nla_attr_size(sizeof(u8)), IFLA_IPTUN_PROTO }, IPPROTO_IPIP };
+	int err = -ENODEV;
+
+	BUILD_BUG_ON((int)IFLA_GRE_MAX < (int)IFLA_IPTUN_MAX);
+	if (sit && ipv4_is_multicast(req->remote[0]))
+		return -EINVAL;
+	memcpy(local.addr, req->local, len);
+	memcpy(remote.addr, req->remote, len);
+	data[local.attr.nla_type] = &local.attr;
+	data[remote.attr.nla_type] = &remote.attr;
+	if (!sit)
+		data[flags.attr.nla_type] = &flags.attr;
+	if (req->type == ROS_IPIP6)
+		data[IFLA_IPTUN_PROTO] = &proto.attr;
+
+	rtnl_net_lock(net);
+	fb = __dev_get_by_name(net, fallback);
+	if (!fb || !fb->rtnl_link_ops || strcmp(fb->rtnl_link_ops->kind, kind))
+		goto out;
+	ops = fb->rtnl_link_ops;
+	dev = __dev_get_by_name(net, req->name);
+	if (cmd == SIOCADDTUNNEL) {
+		err = -EEXIST;
+		if (dev)
+			goto out;
+		dev = rtnl_create_link(net, req->name, NET_NAME_USER, ops, tb, NULL);
+		if (IS_ERR(dev)) {
+			err = PTR_ERR(dev);
+			goto out;
+		}
+		*ros_managed_flag(dev, sit) = true;
+		err = ops->newlink(dev, &params, NULL);
+		if (err) {
+			free_netdev(dev);
+			goto out;
+		}
+		err = rtnl_configure_link(dev, NULL, 0, NULL);
+		if (!err && req->mtu)
+			err = dev_set_mtu(dev, req->mtu);
+		if (err) {
+			rtnl_delete_link(dev, 0, NULL);
+			goto out;
+		}
+	} else {
+		int old_mtu;
+
+		if (!dev || dev->rtnl_link_ops != ops || !*ros_managed_flag(dev, sit))
+			goto out;
+		if (cmd == SIOCDELTUNNEL) {
+			err = rtnl_delete_link(dev, 0, NULL);
+			goto out;
+		}
+		old_mtu = dev->mtu;
+		if (req->mtu) {
+			err = dev_set_mtu(dev, req->mtu);
+			if (err)
+				goto out;
+			tb[IFLA_MTU] = &mtu.attr;
+		}
+		err = ops->changelink(dev, tb, data, NULL);
+		if (err) {
+			if (req->mtu)
+				dev_set_mtu(dev, old_mtu);
+			goto out;
+		}
+	}
+	if (memchr_inv(req->remote, 0, len))
+		netif_carrier_on(dev);
+	else
+		netif_carrier_off(dev);
+out:
+	rtnl_net_unlock(net);
+	return err;
+}
+
+/* RouterOS uses one control name for multiple link types. ADD reserves
  * the name, then CHANGE supplies the resolved remote address.
  */
 int ros_tunnel_ioctl(struct net *net, void __user *data, unsigned int cmd)
@@ -964,7 +1082,11 @@ int ros_tunnel_ioctl(struct net *net, void __user *data, unsigned int cmd)
 	if (copy_from_user(&req, data, sizeof(req)))
 		return -EFAULT;
 	if (strscpy(p.name, req.name) < 0 || !dev_valid_name(p.name) ||
-	    strchr(p.name, '%') || ipv4_is_multicast(req.remote[0]))
+	    strchr(p.name, '%'))
+		return -EINVAL;
+	if (req.type == ROS_GRE6 || req.type == ROS_IPIP6 || req.type == ROS_SIT)
+		return ros_tunnel6_ioctl(net, &req, cmd);
+	if (ipv4_is_multicast(req.remote[0]))
 		return -EINVAL;
 	p.iph.saddr = req.local[0];
 	p.iph.daddr = req.remote[0];

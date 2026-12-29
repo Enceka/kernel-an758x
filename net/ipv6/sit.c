@@ -139,6 +139,10 @@ static struct ip_tunnel *ipip6_tunnel_lookup(struct net *net,
 			return t;
 	}
 	t = rcu_dereference(sitn->tunnels_wc[0]);
+#ifdef CONFIG_ROUTEROS_74_COMPAT
+	while (t && t->ros_managed)
+		t = rcu_dereference(t->next);
+#endif
 	if (t && (t->dev->flags & IFF_UP))
 		return t;
 	return NULL;
@@ -1251,6 +1255,14 @@ static int ipip6_tunnel_update(struct ip_tunnel *t,
 		memcpy(t->dev->broadcast, &p->iph.daddr, 4);
 		ipip6_tunnel_link(sitn, t);
 	}
+#ifdef CONFIG_ROUTEROS_74_COMPAT
+	if (move && t->ros_managed) {
+		if (p->iph.daddr)
+			t->dev->flags |= IFF_POINTOPOINT;
+		else
+			t->dev->flags &= ~IFF_POINTOPOINT;
+	}
+#endif
 	if (old_p->link != p->link || t->fwmark != fwmark) {
 		WRITE_ONCE(t->fwmark, fwmark);
 		ipip6_tunnel_bind_dev(t->dev);
@@ -1686,6 +1698,15 @@ static bool ipip6_netlink_6rd_parms(struct nlattr *data[],
 }
 #endif
 
+static bool sit_ros_managed(const struct ip_tunnel *t)
+{
+#ifdef CONFIG_ROUTEROS_74_COMPAT
+	return t->ros_managed;
+#else
+	return false;
+#endif
+}
+
 static int ipip6_newlink(struct net_device *dev,
 			 struct rtnl_newlink_params *params,
 			 struct netlink_ext_ack *extack)
@@ -1714,7 +1735,8 @@ static int ipip6_newlink(struct net_device *dev,
 
 	ipip6_netlink_parms(data, &p, &nt->fwmark);
 
-	if (ipip6_tunnel_locate(net, &p, 0))
+	if ((!sit_ros_managed(nt) || p.iph.daddr) &&
+	    ipip6_tunnel_locate(net, &p, 0))
 		return -EEXIST;
 
 	nt_parms = kmalloc_obj(*nt_parms);
@@ -1777,8 +1799,8 @@ static int ipip6_changelink(struct net_device *dev, struct nlattr *tb[],
 
 	ipip6_netlink_parms(data, &p, &fwmark);
 
-	if (((dev->flags & IFF_POINTOPOINT) && !p.iph.daddr) ||
-	    (!(dev->flags & IFF_POINTOPOINT) && p.iph.daddr))
+	if (!sit_ros_managed(t) &&
+	    !!(dev->flags & IFF_POINTOPOINT) != !!p.iph.daddr)
 		return -EINVAL;
 
 	t = ipip6_tunnel_locate(net, &p, 0);
