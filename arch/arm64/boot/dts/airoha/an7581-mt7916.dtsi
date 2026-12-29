@@ -3,6 +3,9 @@
 &pcie0 {
 	status = "okay";
 	max-link-speed = <2>;
+	resets = <&scuclk EN7581_PCIE0_RST>,
+		 <&scuclk EN7581_PCIC_PERSTOUT0_RST>;
+	reset-names = "phy-lane0", "perstout";
 	pinctrl-names = "default";
 	pinctrl-0 = <&pcie0_rst_pins>;
 
@@ -23,6 +26,9 @@
 &pcie1 {
 	status = "okay";
 	max-link-speed = <2>;
+	resets = <&scuclk EN7581_PCIE1_RST>,
+		 <&scuclk EN7581_PCIC_PERSTOUT1_RST>;
+	reset-names = "phy-lane1", "perstout";
 	pinctrl-names = "default";
 	pinctrl-0 = <&pcie1_rst_pins>;
 
