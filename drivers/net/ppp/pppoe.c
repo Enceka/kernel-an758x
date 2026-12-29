@@ -925,6 +925,7 @@ static int pppoe_fill_forward_path(struct net_device_path_ctx *ctx,
 
 static const struct ppp_channel_ops pppoe_chan_ops = {
 	.start_xmit = pppoe_xmit,
+	.lockless = true,
 	.fill_forward_path = pppoe_fill_forward_path,
 };
 

@@ -780,7 +780,7 @@ static long ppp_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 			err = -ENOTTY;
 			if (chan) {
 				if (!chan->mtu || val < chan->mtu)
-					chan->mtu = val;
+					WRITE_ONCE(chan->mtu, val);
 				err = 0;
 			}
 			spin_unlock_bh(&pch->downl);
@@ -1957,8 +1957,12 @@ ppp_push(struct ppp *ppp, struct sk_buff *skb)
 		list = list->next;
 		pch = list_entry(list, struct channel, clist);
 
-		spin_lock(&pch->downl);
+		/* The unit transmit lock pins attached channels until disconnect. */
 		chan = pch->chan;
+		if (chan->direct_xmit && chan->ops->lockless)
+			return chan->ops->start_xmit(chan, skb);
+
+		spin_lock(&pch->downl);
 		if (unlikely(!chan->direct_xmit && skb_linearize(skb))) {
 			/* channel requires a linear skb but linearization
 			 * failed
@@ -3656,7 +3660,6 @@ ppp_connect_channel(struct channel *pch, int unit)
 		dev->priv_flags |= IFF_NO_QUEUE;
 	else
 		dev->priv_flags &= ~IFF_NO_QUEUE;
-	spin_unlock_bh(&pch->downl);
 	if (pch->file.hdrlen > ppp->file.hdrlen)
 		ppp->file.hdrlen = pch->file.hdrlen;
 	hdrlen = pch->file.hdrlen + 2;	/* for protocol bytes */
@@ -3666,6 +3669,9 @@ ppp_connect_channel(struct channel *pch, int unit)
 	++ppp->n_channels;
 	rcu_assign_pointer(pch->ppp, ppp);
 	refcount_inc(&ppp->file.refcnt);
+	if (pch->chan->ops->attached)
+		pch->chan->ops->attached(pch->chan);
+	spin_unlock_bh(&pch->downl);
 	ppp_unlock(ppp);
 	ret = 0;
 
