@@ -752,8 +752,12 @@ struct airoha_ppe {
 	struct {
 		struct airoha_flow_table_entry *owner;
 		struct airoha_foe_stats64 baseline;
+		struct airoha_foe_stats64 total;
+		bool active;
 	} ifc[32];
-	/* IPv6 leases have no IPv4 IFC owner. Track both families here. */
+	u64 hw_bytes;
+	u64 hw_packets;
+	/* Bridge leases can outlive their IFC assignment. */
 	struct airoha_flow_table_entry *bridge[16];
 	struct timer_list bridge_gc;
 	u32 bind_id;

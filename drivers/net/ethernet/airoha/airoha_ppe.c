@@ -949,6 +949,51 @@ static int airoha_ifc_read(struct airoha_ppe *ppe, int group,
 	return 0;
 }
 
+/* IFC reads are cumulative. Advance one cursor for all readers while
+ * keeping the flow's lifetime totals independent of the TC stats cursor.
+ */
+static int airoha_ifc_poll(struct airoha_ppe *ppe, int group)
+{
+	struct airoha_foe_stats64 *prev = &ppe->ifc[group].baseline;
+	struct airoha_foe_stats64 raw;
+	u64 bytes, packets;
+	int err;
+
+	lockdep_assert_held(&ppe_lock);
+	if (!ppe->ifc[group].active)
+		return -ENOENT;
+
+	err = airoha_ifc_read(ppe, group, &raw);
+	if (err) {
+		ppe->offload_errs++;
+		return err;
+	}
+
+	bytes = raw.bytes - prev->bytes;
+	packets = (raw.packets - prev->packets) & GENMASK_ULL(55, 0);
+	*prev = raw;
+	ppe->ifc[group].total.bytes += bytes;
+	ppe->ifc[group].total.packets += packets;
+	ppe->hw_bytes += bytes;
+	ppe->hw_packets += packets;
+
+	return 0;
+}
+
+static void airoha_ifc_unbind(struct airoha_ppe *ppe,
+			      struct airoha_flow_table_entry *e)
+{
+	int i;
+
+	for (i = 0; i < ARRAY_SIZE(ppe->ifc); i++) {
+		if (ppe->ifc[i].owner != e)
+			continue;
+		airoha_ifc_poll(ppe, i);
+		ppe->ifc[i].active = false;
+		return;
+	}
+}
+
 static void airoha_ifc_release(struct airoha_ppe *ppe,
 			       struct airoha_flow_table_entry *e)
 {
@@ -960,36 +1005,51 @@ static void airoha_ifc_release(struct airoha_ppe *ppe,
 		return;
 
 	for (i = 0; i < ARRAY_SIZE(ppe->ifc); i++) {
+		int err;
+
 		if (ppe->ifc[i].owner != e)
 			continue;
 
+		/* Disable the terminal action before its IPv6 qualifier. */
+		err = airoha_ifc_page(ppe->eth, 2, 2 * i + 1, 2, true, &zero, 1);
+		if (!err)
+			err = airoha_ifc_page(ppe->eth, 2, 2 * i, 2, true, &zero, 1);
+		airoha_ifc_poll(ppe, i);
+		ppe->ifc[i].active = false;
 		/* Quarantine a slot if hardware failed to disable the rule. */
-		if (airoha_ifc_page(ppe->eth, 2, i, 2, true, &zero, 1))
-			ppe->ifc[i].owner = ERR_PTR(-ETIMEDOUT);
-		else
-			ppe->ifc[i].owner = NULL;
+		ppe->ifc[i].owner = err ? ERR_PTR(err) : NULL;
 		return;
 	}
+}
+
+static int airoha_ifc_rule(struct airoha_ppe *ppe, int row, u32 key[][2],
+			   u32 action)
+{
+	u32 zero[3] = {};
+	int i;
+
+	for (i = 0; i < 9; i++)
+		if (airoha_ifc_page(ppe->eth, 0, row, i, true, key[i], 2))
+			return -EIO;
+	if (airoha_ifc_page(ppe->eth, 2, row, 0, true, zero, 2) ||
+	    airoha_ifc_page(ppe->eth, 2, row, 1, true, zero, 3) ||
+	    airoha_ifc_page(ppe->eth, 2, row, 2, true, &action, 1))
+		return -EIO;
+	return 0;
 }
 
 static int airoha_ifc_bind(struct airoha_ppe *ppe,
 			    struct airoha_flow_table_entry *e)
 {
 	struct airoha_foe_entry *entry = &e->data;
-	struct airoha_foe_ipv4_tuple *t = &entry->ipv4.orig_tuple;
-	u32 key[9][2] = {
-		[1] = { entry->ib1 & AIROHA_FOE_IB1_BIND_UDP ? IPPROTO_UDP : IPPROTO_TCP, 0xff },
-		[2] = { t->dest_ip, U32_MAX },
-		[3] = { t->src_ip, U32_MAX },
-		[6] = { t->ports, U32_MAX },
-		[8] = { 0x42, 0xc2 },
-	};
-	u32 zero[3] = {}, action;
+	u32 type = FIELD_GET(AIROHA_FOE_IB1_BIND_PACKET_TYPE, entry->ib1);
+	bool ipv6 = type == PPE_PKT_TYPE_IPV6_ROUTE_5T;
+	u32 proto = entry->ib1 & AIROHA_FOE_IB1_BIND_UDP ? IPPROTO_UDP : IPPROTO_TCP;
+	u32 key[9][2] = {};
 	int i, group;
 
 	lockdep_assert_held(&ppe_lock);
-	if (!ppe->cpu_init ||
-	    FIELD_GET(AIROHA_FOE_IB1_BIND_PACKET_TYPE, entry->ib1) != PPE_PKT_TYPE_IPV4_HNAPT)
+	if (!ppe->cpu_init || (!ipv6 && type != PPE_PKT_TYPE_IPV4_HNAPT))
 		return 0;
 	if (!ppe->ifc_enabled)
 		return -EOPNOTSUPP;
@@ -1001,13 +1061,39 @@ static int airoha_ifc_bind(struct airoha_ppe *ppe,
 		return -ENOSPC;
 
 	ppe->ifc[group].owner = e;
-	for (i = 0; i < ARRAY_SIZE(key); i++)
-		if (airoha_ifc_page(ppe->eth, 0, group, i, true, key[i], 2))
+	/* Pair the 64 TCAM rows by counter group. IPv6 needs a type 2
+	 * address qualifier (low words first) chained to the type 1
+	 * next-header/ports row. Only the last row ends the rule and counts.
+	 */
+	if (ipv6) {
+		u32 addr[9][2] = { [8] = { 0x80, 0xc0 } };
+
+		for (i = 0; i < 4; i++) {
+			addr[i][0] = entry->ipv6.dest_ip[3 - i];
+			addr[i + 4][0] = entry->ipv6.src_ip[3 - i];
+			addr[i][1] = addr[i + 4][1] = U32_MAX;
+		}
+		if (airoha_ifc_rule(ppe, 2 * group, addr, BIT(31)))
 			goto fail;
-	action = 0xc8000000 | (group << 16);
-	if (airoha_ifc_page(ppe->eth, 2, group, 0, true, zero, 2) ||
-	    airoha_ifc_page(ppe->eth, 2, group, 1, true, zero, 3) ||
-	    airoha_ifc_page(ppe->eth, 2, group, 2, true, &action, 1))
+
+		key[1][0] = proto << 24;
+		key[1][1] = GENMASK(31, 24);
+		key[6][0] = entry->ipv6.ports;
+		key[8][0] = 0x41;
+	} else {
+		struct airoha_foe_ipv4_tuple *t = &entry->ipv4.orig_tuple;
+
+		key[1][0] = proto;
+		key[1][1] = 0xff;
+		key[2][0] = t->dest_ip;
+		key[3][0] = t->src_ip;
+		key[2][1] = key[3][1] = U32_MAX;
+		key[6][0] = t->ports;
+		key[8][0] = 0x42;
+	}
+	key[6][1] = U32_MAX;
+	key[8][1] = ipv6 ? 0xc1 : 0xc2;
+	if (airoha_ifc_rule(ppe, 2 * group + 1, key, 0xc8000000 | (group << 16)))
 		goto fail;
 	return 0;
 fail:
@@ -1017,17 +1103,23 @@ fail:
 
 /* Exclude traffic already counted by the software path before BIND. */
 static int airoha_ifc_snapshot(struct airoha_ppe *ppe,
-			       struct airoha_flow_table_entry *e)
+			       struct airoha_flow_table_entry *e, bool **active)
 {
-	int i;
+	int i, err;
 
 	if (!ppe->ifc_enabled || e->hash != 0xffff)
 		return 0;
 
-	for (i = 0; i < ARRAY_SIZE(ppe->ifc); i++)
-		if (ppe->ifc[i].owner == e)
-			return airoha_ifc_read(ppe, i, &ppe->ifc[i].baseline);
-
+	for (i = 0; i < ARRAY_SIZE(ppe->ifc); i++) {
+		if (ppe->ifc[i].owner != e)
+			continue;
+		err = airoha_ifc_read(ppe, i, &ppe->ifc[i].baseline);
+		if (err)
+			return err;
+		ppe->ifc[i].total = (struct airoha_foe_stats64){};
+		*active = &ppe->ifc[i].active;
+		break;
+	}
 	return 0;
 }
 
@@ -1035,25 +1127,18 @@ static int airoha_ifc_stats_locked(struct airoha_ppe *ppe,
 				   struct airoha_flow_table_entry *owner,
 				   struct airoha_foe_stats64 *stats)
 {
-	int i, err = -ENOENT;
+	int i, err;
 
 	lockdep_assert_held(&ppe_lock);
 	for (i = 0; i < ARRAY_SIZE(ppe->ifc); i++) {
-		struct airoha_flow_table_entry *e = ppe->ifc[i].owner;
-
-		if (e != owner || owner->hash == 0xffff)
+		if (ppe->ifc[i].owner != owner)
 			continue;
-		err = airoha_ifc_read(ppe, i, stats);
-		if (!err) {
-			stats->bytes -= ppe->ifc[i].baseline.bytes;
-			stats->packets -= ppe->ifc[i].baseline.packets;
-			stats->packets &= GENMASK_ULL(55, 0);
-		}
-		break;
+		err = airoha_ifc_poll(ppe, i);
+		if (!err)
+			*stats = ppe->ifc[i].total;
+		return err;
 	}
-	if (err && err != -ENOENT)
-		ppe->offload_errs++;
-	return err;
+	return -ENOENT;
 }
 
 static void airoha_ppe_foe_remove_flow(struct airoha_ppe *ppe,
@@ -1192,6 +1277,8 @@ static void airoha_ppe_foe_insert_entry(struct airoha_ppe *ppe,
 
 	index = airoha_ppe_foe_get_entry_hash(ppe, hwe);
 	hlist_for_each_entry_safe(e, n, &ppe->foe_flow[index], list) {
+		bool *active = NULL;
+
 		if (e->type == FLOW_TYPE_L2_SUBFLOW) {
 			state = FIELD_GET(AIROHA_FOE_IB1_BIND_STATE, hwe->ib1);
 			if (state != AIROHA_FOE_STATE_BIND) {
@@ -1214,22 +1301,24 @@ static void airoha_ppe_foe_insert_entry(struct airoha_ppe *ppe,
 			continue;
 		/* Reserve a bridge counter only once the PPE reports a hot tuple.
 		 * Bridge leases have no conntrack owner and can run uncounted
-		 * when all IFC groups are busy, just like IPv6 bridge flows.
+		 * when all IFC groups are busy.
 		 */
 		if (e->bridge_expires && e->hash == 0xffff) {
 			int err = airoha_ifc_bind(ppe, e);
 
-			if (err && err != -ENOSPC) {
+			if (err && err != -ENOSPC && err != -EOPNOTSUPP) {
 				ppe->offload_errs++;
 				continue;
 			}
 		}
-		if (airoha_ifc_snapshot(ppe, e) ||
+		if (airoha_ifc_snapshot(ppe, e, &active) ||
 		    airoha_ppe_foe_commit_entry(ppe, &e->data, hash, rx_wlan)) {
 			if (e->bridge_expires && e->hash == 0xffff)
 				airoha_ifc_release(ppe, e);
 			continue;
 		}
+		if (active)
+			*active = true;
 		commit_done = true;
 		ppe->offload_adds++;
 		e->bind_id = ++ppe->bind_id;
@@ -1443,8 +1532,11 @@ static int airoha_ppe_foe_flow_commit_entry(struct airoha_ppe *ppe,
 	e->hash = 0xffff;
 
 	spin_lock_bh(&ppe_lock);
-	/* Leave excess flows to software accounting when IFC is full. */
+	/* Preserve unmetered IPv6 forwarding when counters are unavailable. */
 	err = airoha_ifc_bind(ppe, e);
+	if (type == PPE_PKT_TYPE_IPV6_ROUTE_5T &&
+	    (err == -ENOSPC || err == -EOPNOTSUPP))
+		err = 0;
 	if (!err)
 		hlist_add_head(&e->list, &ppe->foe_flow[hash]);
 	else
@@ -1532,8 +1624,10 @@ static void airoha_ppe_foe_flow_entry_update(struct airoha_ppe *ppe,
 	memcpy(&hwe, hwe_p, sizeof(*hwe_p));
 	if (!airoha_ppe_foe_compare_entry(e, &hwe)) {
 		e->hash = 0xffff;
-		if (ppe->ifc_enabled)
+		if (ppe->ifc_enabled) {
+			airoha_ifc_unbind(ppe, e);
 			memset(&e->stats, 0, sizeof(e->stats));
+		}
 		goto unlock;
 	}
 
@@ -1878,7 +1972,7 @@ int airoha_ppe_stats_show(struct seq_file *m, void *unused)
 	u32 total = airoha_ppe_get_total_num_entries(ppe);
 	u32 wifi = 0, l2 = 0, peer = 0, v6 = 0, missing = 0;
 	u32 states[4] = {}, used = 0, failed = 0, i;
-	u64 adds, dels, errors;
+	u64 adds, dels, errors, hw_bytes, hw_packets;
 
 	for (i = 0; i < total; i++) {
 		struct airoha_foe_sample sample = {};
@@ -1901,12 +1995,17 @@ int airoha_ppe_stats_show(struct seq_file *m, void *unused)
 		      PPE_PKT_TYPE_IPV6_ROUTE_3T;
 	}
 	spin_lock_bh(&ppe_lock);
-	for (i = 0; i < ARRAY_SIZE(ppe->ifc); i++)
+	for (i = 0; i < ARRAY_SIZE(ppe->ifc); i++) {
 		used += !IS_ERR_OR_NULL(ppe->ifc[i].owner);
+		airoha_ifc_poll(ppe, i);
+	}
+	hw_bytes = ppe->hw_bytes;
+	hw_packets = ppe->hw_packets;
 	adds = ppe->offload_adds;
 	dels = ppe->offload_dels;
 	errors = ppe->offload_errs;
 	spin_unlock_bh(&ppe_lock);
+	seq_printf(m, "hw_bytes %llu\nhw_packets %llu\n", hw_bytes, hw_packets);
 	seq_printf(m, "bound_flows %u\nunbound_flows %u\ninvalid_flows %u\nfin_flows %u\n",
 		   states[AIROHA_FOE_STATE_BIND], states[AIROHA_FOE_STATE_UNBIND],
 		   states[AIROHA_FOE_STATE_INVALID], states[AIROHA_FOE_STATE_FIN]);
