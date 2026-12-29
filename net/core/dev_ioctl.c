@@ -12,6 +12,7 @@
 #include <net/bonding.h>
 #include <net/dsa_stubs.h>
 #include <net/netdev_lock.h>
+#include <net/ip_tunnels.h>
 #include <net/wext.h>
 
 #include "dev.h"
@@ -559,6 +560,16 @@ static int dev_ifsioc(struct net *net, struct ifreq *ifr, void __user *data,
 		return -EOPNOTSUPP;
 
 	case SIOCSIFMTU:	/* Set the MTU of a device */
+#if defined(CONFIG_ROUTEROS_74_COMPAT) && IS_BUILTIN(CONFIG_NET_IP_TUNNEL)
+		/* Zero selects the path MTU computed by the tunnel ioctl. */
+		if (!ifr->ifr_mtu && in_compat_syscall() &&
+		    ops->ndo_change_mtu == ip_tunnel_change_mtu) {
+			struct ip_tunnel *t = netdev_priv(dev);
+
+			if (t->ros_managed)
+				return 0;
+		}
+#endif
 		return dev_set_mtu(dev, ifr->ifr_mtu);
 
 	case SIOCSIFHWADDR:
@@ -761,6 +772,12 @@ int dev_ioctl(struct net *net, unsigned int cmd, struct ifreq *ifr,
 		return dev_ifname(net, ifr);
 
 	ifr->ifr_name[IFNAMSIZ-1] = 0;
+
+	if (IS_ENABLED(CONFIG_ROUTEROS_74_COMPAT) &&
+	    IS_BUILTIN(CONFIG_NET_IP_TUNNEL) && in_compat_syscall() &&
+	    cmd >= SIOCADDTUNNEL && cmd <= SIOCCHGTUNNEL &&
+	    !strcmp(ifr->ifr_name, "tunnel") && net_eq(net, &init_net))
+		return ros_tunnel_ioctl(net, data, cmd);
 
 	colon = strchr(ifr->ifr_name, ':');
 	if (colon)

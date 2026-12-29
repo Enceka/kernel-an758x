@@ -10,6 +10,18 @@ struct gre_base_hdr {
 	__be16 protocol;
 } __packed;
 
+struct eoip_header {
+	struct gre_base_hdr base;
+	__be16 length;
+	__le16 id;
+} __packed;
+
+static inline bool gre_is_eoip(const struct gre_base_hdr *hdr)
+{
+	return IS_ENABLED(CONFIG_ROUTEROS_74_COMPAT) &&
+	       hdr->flags == htons(0x2001) && hdr->protocol == htons(0x6400);
+}
+
 struct gre_full_hdr {
 	struct gre_base_hdr fixed_header;
 	__be16 csum;

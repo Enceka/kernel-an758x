@@ -153,6 +153,8 @@ static int gre_rcv(struct sk_buff *skb)
 		goto drop;
 
 	ver = skb->data[1]&0x7f;
+	if (gre_is_eoip((const struct gre_base_hdr *)skb->data))
+		ver = GREPROTO_CISCO;
 	if (ver >= GREPROTO_MAX)
 		goto drop;
 

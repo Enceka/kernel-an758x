@@ -124,6 +124,11 @@ struct ip_tunnel *ip_tunnel_lookup(struct ip_tunnel_net *itn,
 	head = &itn->tunnels[hash];
 
 	hlist_for_each_entry_rcu(t, head, hash_node) {
+#ifdef CONFIG_ROUTEROS_74_COMPAT
+		/* ADD reserves a name. A pending peer is never a wildcard. */
+		if (t->ros_managed)
+			continue;
+#endif
 		if ((local != t->parms.iph.saddr || t->parms.iph.daddr != 0) &&
 		    (local != t->parms.iph.daddr || !ipv4_is_multicast(local)))
 			continue;
@@ -141,6 +146,10 @@ struct ip_tunnel *ip_tunnel_lookup(struct ip_tunnel_net *itn,
 	}
 
 	hlist_for_each_entry_rcu(t, head, hash_node) {
+#ifdef CONFIG_ROUTEROS_74_COMPAT
+		if (t->ros_managed)
+			continue;
+#endif
 		if ((!test_bit(IP_TUNNEL_NO_KEY_BIT, flags) &&
 		     t->parms.i_key != key) ||
 		    t->parms.iph.saddr != 0 ||
@@ -238,7 +247,8 @@ static struct ip_tunnel *ip_tunnel_find(struct ip_tunnel_net *itn,
 
 static struct net_device *__ip_tunnel_create(struct net *net,
 					     const struct rtnl_link_ops *ops,
-					     struct ip_tunnel_parm_kern *parms)
+					     struct ip_tunnel_parm_kern *parms,
+					     bool ros)
 {
 	int err;
 	struct ip_tunnel *tunnel;
@@ -270,6 +280,11 @@ static struct net_device *__ip_tunnel_create(struct net *net,
 	tunnel = netdev_priv(dev);
 	tunnel->parms = *parms;
 	tunnel->net = net;
+#ifdef CONFIG_ROUTEROS_74_COMPAT
+	tunnel->ros_managed = ros;
+	if (ros)
+		dev->netns_immutable = true;
+#endif
 
 	err = register_netdevice(dev);
 	if (err)
@@ -334,7 +349,8 @@ static int ip_tunnel_bind_dev(struct net_device *dev)
 
 static struct ip_tunnel *ip_tunnel_create(struct net *net,
 					  struct ip_tunnel_net *itn,
-					  struct ip_tunnel_parm_kern *parms)
+					  struct ip_tunnel_parm_kern *parms,
+					  bool ros)
 {
 	struct ip_tunnel *nt;
 	struct net_device *dev;
@@ -342,7 +358,7 @@ static struct ip_tunnel *ip_tunnel_create(struct net *net,
 	int mtu;
 	int err;
 
-	dev = __ip_tunnel_create(net, itn->rtnl_link_ops, parms);
+	dev = __ip_tunnel_create(net, itn->rtnl_link_ops, parms, ros);
 	if (IS_ERR(dev))
 		return ERR_CAST(dev);
 
@@ -911,6 +927,138 @@ static void __ip_tunnel_dellink(struct net *net, struct net_device *dev,
 	unregister_netdevice_queue_net(net, dev, head);
 }
 
+#ifdef CONFIG_ROUTEROS_74_COMPAT
+enum ros_tunnel_type {
+	ROS_EOIP = 0,
+	ROS_GRE = 1,
+	ROS_IPIP = 4,
+};
+
+struct ros_tunnel_req {
+	u32 type;
+	char name[IFNAMSIZ];
+	u32 mtu;
+	__be32 local[4];
+	__be32 remote[4];
+	u8 options[8];
+	__be16 id;
+};
+
+/* RouterOS uses one control name for three link types. ADD reserves
+ * the name, then CHANGE supplies the resolved remote address.
+ */
+int ros_tunnel_ioctl(struct net *net, void __user *data, unsigned int cmd)
+{
+	struct ip_tunnel_parm_kern p = {}, old;
+	struct net_device *fb, *dev;
+	struct ip_tunnel_net *itn;
+	struct ros_tunnel_req req;
+	const char *fallback, *kind;
+	struct ip_tunnel *t, *dup;
+	LIST_HEAD(kill);
+	int err = 0;
+
+	static_assert(sizeof(req) == 68);
+	if (!ns_capable(net->user_ns, CAP_NET_ADMIN))
+		return -EPERM;
+	if (copy_from_user(&req, data, sizeof(req)))
+		return -EFAULT;
+	if (strscpy(p.name, req.name) < 0 || !dev_valid_name(p.name) ||
+	    strchr(p.name, '%') || ipv4_is_multicast(req.remote[0]))
+		return -EINVAL;
+	p.iph.saddr = req.local[0];
+	p.iph.daddr = req.remote[0];
+	p.iph.protocol = IPPROTO_GRE;
+	switch (req.type) {
+	case ROS_EOIP:
+		fallback = "gretap0";
+		kind = "gretap";
+		__set_bit(IP_TUNNEL_KEY_BIT, p.i_flags);
+		__set_bit(IP_TUNNEL_KEY_BIT, p.o_flags);
+		p.i_key = htonl(ntohs(req.id));
+		p.o_key = p.i_key;
+		break;
+	case ROS_GRE:
+		fallback = "gre0";
+		kind = "gre";
+		break;
+	case ROS_IPIP:
+		fallback = "tunl0";
+		kind = "ipip";
+		p.iph.protocol = IPPROTO_IPIP;
+		break;
+	default:
+		return -EOPNOTSUPP;
+	}
+
+	rtnl_net_lock(net);
+	fb = __dev_get_by_name(net, fallback);
+	if (!fb || !fb->rtnl_link_ops || strcmp(fb->rtnl_link_ops->kind, kind)) {
+		err = -ENODEV;
+		goto out;
+	}
+	t = netdev_priv(fb);
+	itn = net_generic(net, t->ip_tnl_net_id);
+	dev = __dev_get_by_name(net, p.name);
+	mutex_lock(&itn->tunnels_lock);
+	if (cmd == SIOCADDTUNNEL) {
+		if (dev || (p.iph.daddr && ip_tunnel_find(itn, &p, fb->type))) {
+			err = -EEXIST;
+			goto unlock;
+		}
+		t = ip_tunnel_create(net, itn, &p, true);
+		if (IS_ERR(t)) {
+			err = PTR_ERR(t);
+			goto unlock;
+		}
+		dev = t->dev;
+		if (req.type == ROS_EOIP)
+			eth_hw_addr_random(dev);
+	} else {
+		if (!dev || dev->rtnl_link_ops != fb->rtnl_link_ops) {
+			err = -ENODEV;
+			goto unlock;
+		}
+		t = netdev_priv(dev);
+		if (!t->ros_managed || ip_tunnel_unregistering(t)) {
+			err = -ENODEV;
+			goto unlock;
+		}
+		if (cmd == SIOCDELTUNNEL) {
+			__ip_tunnel_dellink(net, dev, &kill);
+			goto unlock;
+		}
+		dup = ip_tunnel_find(itn, &p, dev->type);
+		if (p.iph.daddr && dup && dup != t) {
+			err = -EEXIST;
+			goto unlock;
+		}
+		old = t->parms;
+		ip_tunnel_update(itn, t, dev, &p, false, 0);
+	}
+	err = dev_set_mtu(dev, req.mtu ?: ip_tunnel_bind_dev(dev));
+	if (err) {
+		if (cmd == SIOCADDTUNNEL) {
+			__ip_tunnel_dellink(net, dev, &kill);
+		} else {
+			ip_tunnel_update(itn, t, dev, &old, false, 0);
+			ip_tunnel_bind_dev(dev);
+		}
+		goto unlock;
+	}
+	if (p.iph.daddr)
+		netif_carrier_on(dev);
+	else
+		netif_carrier_off(dev);
+unlock:
+	mutex_unlock(&itn->tunnels_lock);
+	unregister_netdevice_many(&kill);
+out:
+	rtnl_net_unlock(net);
+	return err;
+}
+#endif
+
 int ip_tunnel_ctl(struct net_device *dev, struct ip_tunnel_parm_kern *p,
 		  int cmd)
 {
@@ -960,7 +1108,7 @@ int ip_tunnel_ctl(struct net_device *dev, struct ip_tunnel_parm_kern *p,
 
 		if (cmd == SIOCADDTUNNEL) {
 			if (!t) {
-				t = ip_tunnel_create(net, itn, p);
+				t = ip_tunnel_create(net, itn, p, false);
 				err = PTR_ERR_OR_ZERO(t);
 				break;
 			}
@@ -1175,7 +1323,7 @@ int ip_tunnel_init_net(struct net *net, unsigned int ip_tnl_net_id,
 		strscpy(parms.name, devname, IFNAMSIZ);
 
 	rtnl_lock();
-	itn->fb_tunnel_dev = __ip_tunnel_create(net, ops, &parms);
+	itn->fb_tunnel_dev = __ip_tunnel_create(net, ops, &parms, false);
 	/* FB netdevice is special: we have one, and only one per netns.
 	 * Allowing to move it to another netns is clearly unsafe.
 	 */

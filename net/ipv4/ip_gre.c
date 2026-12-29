@@ -377,6 +377,12 @@ static int __ipgre_rcv(struct sk_buff *skb, const struct tnl_ptk_info *tpi,
 	if (tunnel) {
 		const struct iphdr *tnl_params;
 
+#ifdef CONFIG_ROUTEROS_74_COMPAT
+		if (tpi->proto == htons(ETH_P_TEB) &&
+		    gre_is_eoip((const struct gre_base_hdr *)skb->data) !=
+		    (tunnel->ros_managed && tunnel->dev->type == ARPHRD_ETHER))
+			return PACKET_NEXT;
+#endif
 		if (__iptunnel_pull_header(skb, hdr_len, tpi->proto,
 					   raw_proto, false))
 			goto drop;
@@ -451,6 +457,22 @@ static int gre_rcv(struct sk_buff *skb)
 	}
 #endif
 
+	/* The GRE demultiplexer has pulled the first twelve bytes. */
+	if (gre_is_eoip((const struct gre_base_hdr *)skb->data)) {
+		const struct eoip_header *hdr = (const void *)skb->data;
+
+		if (ntohs(hdr->length) != skb->len - sizeof(*hdr) ||
+		    ntohs(hdr->length) < ETH_HLEN)
+			goto drop;
+		memset(&tpi, 0, sizeof(tpi));
+		__set_bit(IP_TUNNEL_KEY_BIT, tpi.flags);
+		tpi.key = htonl(le16_to_cpu(hdr->id));
+		tpi.proto = htons(ETH_P_TEB);
+		tpi.hdr_len = sizeof(*hdr);
+		if (ipgre_rcv(skb, &tpi, sizeof(*hdr)) == PACKET_RCVD)
+			return 0;
+		goto drop;
+	}
 	hdr_len = gre_parse_header(skb, &tpi, &csum_err, htons(ETH_P_IP), 0);
 	if (hdr_len < 0)
 		goto drop;
@@ -780,6 +802,18 @@ static netdev_tx_t gre_tap_xmit(struct sk_buff *skb,
 	if (skb_cow_head(skb, dev->needed_headroom))
 		goto free_skb;
 
+#ifdef CONFIG_ROUTEROS_74_COMPAT
+	if (tunnel->ros_managed) {
+		struct eoip_header *hdr = skb_push(skb, sizeof(*hdr));
+
+		hdr->base.flags = GRE_KEY | GRE_VERSION_1;
+		hdr->base.protocol = htons(0x6400);
+		hdr->length = htons(skb->len - sizeof(*hdr));
+		hdr->id = cpu_to_le16(ntohl(tunnel->parms.o_key));
+		ip_tunnel_xmit(skb, dev, &tunnel->parms.iph, IPPROTO_GRE);
+		return NETDEV_TX_OK;
+	}
+#endif
 	__gre_xmit(skb, dev, &tunnel->parms.iph, htons(ETH_P_TEB), flags);
 	return NETDEV_TX_OK;
 
@@ -1052,6 +1086,10 @@ static int ipgre_tunnel_init(struct net_device *dev)
 	netif_keep_dst(dev);
 	dev->addr_len		= 4;
 
+#ifdef CONFIG_ROUTEROS_74_COMPAT
+	if (tunnel->ros_managed)
+		return ip_tunnel_init(dev);
+#endif
 	if (iph->daddr && !tunnel->collect_md) {
 #ifdef CONFIG_NET_IPGRE_BROADCAST
 		if (ipv4_is_multicast(iph->daddr)) {
@@ -1334,6 +1372,13 @@ static bool ipgre_netlink_encap_parms(struct nlattr *data[],
 static int gre_tap_init(struct net_device *dev)
 {
 	__gre_tunnel_init(dev);
+#ifdef CONFIG_ROUTEROS_74_COMPAT
+	/* EoIP carries the length of each individual Ethernet frame. */
+	if (((struct ip_tunnel *)netdev_priv(dev))->ros_managed) {
+		dev->features &= ~NETIF_F_GSO_SOFTWARE;
+		dev->hw_features &= ~NETIF_F_GSO_SOFTWARE;
+	}
+#endif
 	dev->priv_flags |= IFF_LIVE_ADDR_CHANGE;
 	netif_keep_dst(dev);
 

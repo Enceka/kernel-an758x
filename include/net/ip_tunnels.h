@@ -179,6 +179,9 @@ struct ip_tunnel {
 	struct dst_cache dst_cache;
 
 	struct ip_tunnel_parm_kern parms;
+#ifdef CONFIG_ROUTEROS_74_COMPAT
+	bool ros_managed;
+#endif
 
 	int		mlink;
 	int		encap_hlen;	/* Encap header length (FOU,GUE) */
@@ -408,6 +411,7 @@ void ip_tunnel_xmit(struct sk_buff *skb, struct net_device *dev,
 		    const struct iphdr *tnl_params, const u8 protocol);
 void ip_md_tunnel_xmit(struct sk_buff *skb, struct net_device *dev,
 		       const u8 proto, int tunnel_hlen);
+int ros_tunnel_ioctl(struct net *net, void __user *data, unsigned int cmd);
 int ip_tunnel_ctl(struct net_device *dev, struct ip_tunnel_parm_kern *p,
 		  int cmd);
 bool ip_tunnel_parm_from_user(struct ip_tunnel_parm_kern *kp,
