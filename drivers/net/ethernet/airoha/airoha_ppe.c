@@ -2049,8 +2049,17 @@ static int airoha_ppe_offload_setup(struct airoha_eth *eth)
 		airoha_ppe_an7581_hw_init(eth);
 		airoha_ppe_hw_init(ppe);
 		ppe->ifc_enabled = airoha_ifc_available(eth);
-		if (ppe->ifc_enabled)
+		if (ppe->ifc_enabled) {
+			/* TDMA reinjection and both AN7581 PCIe sources bypass
+			 * the wired GDM ingress classifiers.
+			 */
+			u32 ports = BIT(FE_PSE_PORT_CDM4) | XSI_PCIE0_VIP_PORT_MASK |
+				    XSI_PCIE1_VIP_PORT_MASK;
+
+			ppe->ifc_added_ports = ports & ~airoha_fe_rr(eth, REG_FE_IFC_PORT_EN);
+			airoha_fe_set(eth, REG_FE_IFC_PORT_EN, ports);
 			airoha_fe_set(eth, REG_FE_CSR_IFC_CFG, FE_IFC_EN_MASK);
+		}
 		smp_store_release(&ppe->hw_initialized, true);
 		dev_info(eth->dev, "PPE direct setup: %u FOE entries, IFC %s\n",
 			 airoha_ppe_get_total_num_entries(ppe),
@@ -2393,8 +2402,10 @@ void airoha_ppe_deinit(struct airoha_eth *eth)
 		npu->ops.ppe_deinit(npu);
 		airoha_npu_put(npu);
 	} else if (was_initialized && ppe->cpu_init) {
-		if (ppe->ifc_enabled)
+		if (ppe->ifc_enabled) {
 			airoha_fe_clear(eth, REG_FE_CSR_IFC_CFG, FE_IFC_EN_MASK);
+			airoha_fe_clear(eth, REG_FE_IFC_PORT_EN, ppe->ifc_added_ports);
+		}
 		airoha_ppe_an7581_hw_deinit(eth);
 	}
 

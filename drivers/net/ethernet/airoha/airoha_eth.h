@@ -749,6 +749,7 @@ struct airoha_ppe {
 	} ifc[32];
 	struct timer_list bridge_gc;
 	bool ifc_enabled;
+	u32 ifc_added_ports;
 	bool cpu_init;
 	bool hw_initialized;
 };
