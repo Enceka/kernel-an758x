@@ -15297,10 +15297,40 @@ static int nl80211_tx_mgmt_locked(struct cfg80211_registered_device *rdev,
 	return cfg80211_mlme_mgmt_tx(rdev, wdev, params, cookie);
 }
 
+/* RouterOS matches an association response to the cookie in the unicast
+ * reply. A fast driver can report completion before mgmt_tx returns.
+ * Keep only that early notification until the reply has been queued.
+ */
+struct nl80211_pending_tx {
+	struct list_head list;
+	struct cfg80211_registered_device *rdev;
+	u64 cookie;
+	struct sk_buff *status;
+};
+
+static LIST_HEAD(nl80211_pending_txs);
+static DEFINE_SPINLOCK(nl80211_pending_lock);
+
+static bool nl80211_hold_tx_status(struct cfg80211_registered_device *rdev,
+				   u64 cookie, struct sk_buff *msg)
+{
+	struct nl80211_pending_tx *tx;
+
+	guard(spinlock_bh)(&nl80211_pending_lock);
+	list_for_each_entry(tx, &nl80211_pending_txs, list) {
+		if (tx->rdev == rdev && tx->cookie == cookie && !tx->status) {
+			tx->status = msg;
+			return true;
+		}
+	}
+	return false;
+}
+
 static int nl80211_tx_mgmt(struct sk_buff *skb, struct genl_info *info)
 {
 	struct cfg80211_registered_device *rdev = info->user_ptr[0];
 	struct wireless_dev *wdev = info->user_ptr[1];
+	struct nl80211_pending_tx tx = { .rdev = rdev };
 	struct cfg80211_chan_def chandef;
 	int err;
 	void *hdr = NULL;
@@ -15421,6 +15451,13 @@ static int nl80211_tx_mgmt(struct sk_buff *skb, struct genl_info *info)
 	params.chan = chandef.chan;
 	cookie = cfg80211_assign_cookie(rdev);
 
+	if (IS_ENABLED(CONFIG_ROUTEROS_74_COMPAT) && msg &&
+	    wdev->iftype == NL80211_IFTYPE_AP) {
+		guard(spinlock_bh)(&nl80211_pending_lock);
+		tx.cookie = cookie;
+		list_add(&tx.list, &nl80211_pending_txs);
+	}
+
 	/* pre_doit didn't lock the wiphy mutex, try without */
 	err = cfg80211_mlme_mgmt_tx_unlocked(rdev, wdev, &params, cookie);
 	if (err == -EAGAIN) {
@@ -15442,7 +15479,8 @@ static int nl80211_tx_mgmt(struct sk_buff *skb, struct genl_info *info)
 			goto nla_put_failure;
 
 		genlmsg_end(msg, hdr);
-		return genlmsg_reply(msg, info);
+		err = genlmsg_reply(msg, info);
+		goto out;
 	}
 
 	return 0;
@@ -15451,6 +15489,16 @@ static int nl80211_tx_mgmt(struct sk_buff *skb, struct genl_info *info)
 	err = -ENOBUFS;
  free_msg:
 	nlmsg_free(msg);
+out:
+	if (IS_ENABLED(CONFIG_ROUTEROS_74_COMPAT) && tx.cookie) {
+		spin_lock_bh(&nl80211_pending_lock);
+		list_del(&tx.list);
+		spin_unlock_bh(&nl80211_pending_lock);
+		if (tx.status)
+			genlmsg_multicast_netns(&nl80211_fam, wiphy_net(&rdev->wiphy),
+						tx.status, 0, NL80211_MCGRP_MLME,
+						GFP_KERNEL);
+	}
 	return err;
 }
 
@@ -22851,6 +22899,11 @@ static void nl80211_frame_tx_status(struct wireless_dev *wdev,
 		goto nla_put_failure;
 
 	genlmsg_end(msg, hdr);
+
+	if (IS_ENABLED(CONFIG_ROUTEROS_74_COMPAT) &&
+	    command == NL80211_CMD_FRAME_TX_STATUS &&
+	    nl80211_hold_tx_status(rdev, status->cookie, msg))
+		return;
 
 	genlmsg_multicast_netns(&nl80211_fam, wiphy_net(&rdev->wiphy), msg, 0,
 				NL80211_MCGRP_MLME, gfp);
