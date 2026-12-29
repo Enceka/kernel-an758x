@@ -652,6 +652,9 @@ static int airoha_fe_init(struct airoha_eth *eth)
 
 	airoha_fe_set(eth, REG_GDM_FWD_CFG(AIROHA_GDM3_IDX), GDM_PAD_EN_MASK);
 	airoha_fe_set(eth, REG_GDM_FWD_CFG(AIROHA_GDM4_IDX), GDM_PAD_EN_MASK);
+	if (IS_ENABLED(CONFIG_ROUTEROS_74_COMPAT) && airoha_is_7581(eth))
+		airoha_fe_set(eth, REG_GDM_FWD_CFG(AIROHA_GDM4_IDX),
+			      GDM_STRIP_CRC_MASK);
 
 	/* Enable split for MIB counters for GDM3 and GDM4 */
 	airoha_fe_set(eth, REG_FE_GDM_MIB_CFG(AIROHA_GDM3_IDX),
