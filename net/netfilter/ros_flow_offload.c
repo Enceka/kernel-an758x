@@ -1,0 +1,185 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/* Opt-in IPv4 masquerade offload for the HG5585F-CT RAMBoot profile. */
+#include <linux/init.h>
+#include <linux/netdevice.h>
+#include <linux/netfilter_ipv4.h>
+#include <linux/of.h>
+#include <net/ip.h>
+#include <net/netfilter/nf_conntrack.h>
+#include <net/netfilter/nf_flow_table.h>
+#include <net/netfilter/nf_tables.h>
+#include <net/netfilter/nf_tables_ipv4.h>
+
+static bool ros_ppe __initdata;
+
+static int __init ros_ppe_setup(char *arg)
+{
+	return !kstrtobool(arg, &ros_ppe);
+}
+__setup("ros_ppe=", ros_ppe_setup);
+
+static const struct nf_flowtable_type ros_ipv4 = {
+	.family = NFPROTO_IPV4,
+	.action = nf_flow_rule_route_ipv4,
+	.hook = nf_flow_offload_ip_hook,
+};
+
+static struct nft_flowtable ros_ft = {
+	.hook_list = LIST_HEAD_INIT(ros_ft.hook_list),
+	.data = {
+		.type = &ros_ipv4,
+		.flags = NF_FLOWTABLE_HW_OFFLOAD | NF_FLOWTABLE_COUNTER,
+	},
+};
+
+struct ros_port {
+	struct nft_hook hook;
+	struct nf_hook_ops ingress;
+	bool provider;
+};
+
+static int ros_add_port(struct net_device *dev, bool provider)
+{
+	struct ros_port *port;
+	int err;
+
+	port = kzalloc_obj(*port);
+	if (!port)
+		return -ENOMEM;
+
+	INIT_LIST_HEAD(&port->hook.ops_list);
+	port->provider = provider;
+	port->ingress.dev = dev;
+	port->ingress.pf = NFPROTO_NETDEV;
+	port->ingress.hooknum = NF_NETDEV_INGRESS;
+	port->ingress.hook = ros_ipv4.hook;
+	port->ingress.priv = &ros_ft.data;
+
+	/* One GDM callback serves both directions, including DSA redirects. */
+	if (provider) {
+		err = nf_flow_table_offload_setup(&ros_ft.data, dev, FLOW_BLOCK_BIND);
+		if (err)
+			goto free;
+	}
+
+	err = nf_register_net_hook(&init_net, &port->ingress);
+	if (err) {
+		if (provider)
+			nf_flow_table_offload_setup(&ros_ft.data, dev, FLOW_BLOCK_UNBIND);
+		goto free;
+	}
+
+	list_add(&port->ingress.list, &port->hook.ops_list);
+	list_add_rcu(&port->hook.list, &ros_ft.hook_list);
+	return 0;
+free:
+	kfree(port);
+	return err;
+}
+
+static void ros_remove_port(struct net_device *dev)
+{
+	struct ros_port *port;
+
+	list_for_each_entry(port, &ros_ft.hook_list, hook.list) {
+		if (port->ingress.dev != dev)
+			continue;
+
+		list_del_rcu(&port->hook.list);
+		nf_unregister_net_hook(&init_net, &port->ingress);
+		synchronize_net();
+		nf_flow_table_cleanup(dev);
+		if (port->provider)
+			nf_flow_table_offload_setup(&ros_ft.data, dev, FLOW_BLOCK_UNBIND);
+		kfree(port);
+		return;
+	}
+}
+
+static int ros_port_event(struct notifier_block *nb, unsigned long event, void *ptr)
+{
+	struct net_device *dev = netdev_notifier_info_to_dev(ptr);
+	const char *name;
+	int err;
+
+	if (!net_eq(dev_net(dev), &init_net))
+		return NOTIFY_DONE;
+	if (event == NETDEV_DOWN) {
+		ros_remove_port(dev);
+		return NOTIFY_DONE;
+	}
+	if (event != NETDEV_UP ||
+	    of_property_read_string(dev->dev.of_node, "ros-name", &name) ||
+	    (strcmp(name, "ether1") && strcmp(name, "ether4")))
+		return NOTIFY_DONE;
+
+	err = ros_add_port(dev, !strcmp(name, "ether1"));
+	if (err)
+		netdev_warn(dev, "flowtable attachment failed: %d\n", err);
+	return NOTIFY_DONE;
+}
+
+static struct notifier_block ros_port_nb = {
+	.notifier_call = ros_port_event,
+};
+
+static unsigned int ros_forward(void *priv, struct sk_buff *skb,
+				const struct nf_hook_state *state)
+{
+	enum ip_conntrack_info info;
+	struct nft_pktinfo pkt;
+	struct nf_conn *ct;
+
+	if (skb->mark || !netif_is_bridge_master(state->in) ||
+	    ip_hdr(skb)->protocol != IPPROTO_TCP || ip_is_fragment(ip_hdr(skb)))
+		return NF_ACCEPT;
+
+	ct = nf_ct_get(skb, &info);
+	if (!ct || info != IP_CT_ESTABLISHED || !(ct->status & IPS_SRC_NAT) ||
+	    ct->status & (IPS_DST_NAT | IPS_OFFLOAD | IPS_DYING) ||
+	    !test_bit(IPS_ASSURED_BIT, &ct->status))
+		return NF_ACCEPT;
+#ifdef CONFIG_NF_CONNTRACK_MARK
+	if (READ_ONCE(ct->mark))
+		return NF_ACCEPT;
+#endif
+
+	nft_set_pktinfo(&pkt, skb, state);
+	nft_set_pktinfo_ipv4(&pkt);
+	nft_flow_offload_add(&ros_ft, &pkt);
+	return NF_ACCEPT;
+}
+
+static const struct nf_hook_ops ros_forward_hook = {
+	.hook = ros_forward,
+	.pf = NFPROTO_IPV4,
+	.hooknum = NF_INET_FORWARD,
+	.priority = NF_IP_PRI_LAST,
+};
+
+static int __init ros_flow_init(void)
+{
+	int err;
+
+	if (!ros_ppe || !of_machine_is_compatible("fiberhome,hg5585f-ct"))
+		return 0;
+
+	write_pnet(&ros_ft.data.net, &init_net);
+	err = nf_flow_table_init(&ros_ft.data);
+	if (err)
+		return err;
+
+	err = register_netdevice_notifier(&ros_port_nb);
+	if (err)
+		goto free;
+
+	err = nf_register_net_hook(&init_net, &ros_forward_hook);
+	if (!err)
+		return 0;
+
+	unregister_netdevice_notifier(&ros_port_nb);
+free:
+	nf_flow_table_free(&ros_ft.data);
+	return err;
+}
+late_initcall_sync(ros_flow_init);
