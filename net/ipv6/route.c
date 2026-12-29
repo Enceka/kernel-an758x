@@ -5661,6 +5661,11 @@ static int ip6_route_multipath_del(struct fib6_config *cfg,
 	return last_err;
 }
 
+static int fib6_clean_static(struct fib6_info *rt, void *arg)
+{
+	return rt->fib6_protocol == RTPROT_STATIC ? -1 : 0;
+}
+
 static int inet6_rtm_delroute(struct sk_buff *skb, struct nlmsghdr *nlh,
 			      struct netlink_ext_ack *extack)
 {
@@ -5670,6 +5675,12 @@ static int inet6_rtm_delroute(struct sk_buff *skb, struct nlmsghdr *nlh,
 	err = rtm_to_fib6_config(skb, nlh, &cfg, extack);
 	if (err < 0)
 		return err;
+
+	if (IS_ENABLED(CONFIG_ROUTEROS_74_COMPAT) && in_compat_syscall() &&
+	    cfg.fc_dst_len == 253) {
+		fib6_clean_all(sock_net(skb->sk), fib6_clean_static, NULL);
+		return 0;
+	}
 
 	if (cfg.fc_nh_id) {
 		rcu_read_lock();

@@ -856,6 +856,10 @@ static int rtm_to_fib_config(struct net *net, struct sk_buff *skb,
 		}
 	}
 
+	if (IS_ENABLED(CONFIG_ROUTEROS_74_COMPAT) && in_compat_syscall() &&
+	    nlh->nlmsg_type == RTM_DELROUTE && cfg->fc_dst_len == 253)
+		return 0;
+
 	if (cfg->fc_dst_len > 32) {
 		NL_SET_ERR_MSG(extack, "Invalid prefix length");
 		err = -EINVAL;
@@ -893,6 +897,21 @@ errout:
 	return err;
 }
 
+/* RouterOS RTM_DELROUTE with prefix length 253 removes a protocol
+ * across all tables of the requesting network namespace.
+ */
+static void fib_flush_protocol(struct net *net, u8 protocol)
+{
+	struct fib_info *fi;
+	unsigned int i;
+
+	for (i = 0; i < BIT(net->ipv4.fib_info_hash_bits); i++)
+		hlist_for_each_entry(fi, &net->ipv4.fib_info_hash[i], fib_hash)
+			if (fi->fib_protocol == protocol)
+				WRITE_ONCE(fi->fib_flags, fi->fib_flags | RTNH_F_DEAD);
+	fib_flush(net);
+}
+
 static int inet_rtm_delroute(struct sk_buff *skb, struct nlmsghdr *nlh,
 			     struct netlink_ext_ack *extack)
 {
@@ -906,6 +925,11 @@ static int inet_rtm_delroute(struct sk_buff *skb, struct nlmsghdr *nlh,
 		goto errout;
 
 	rtnl_net_lock(net);
+
+	if (IS_ENABLED(CONFIG_ROUTEROS_74_COMPAT) && cfg.fc_dst_len == 253) {
+		fib_flush_protocol(net, cfg.fc_protocol);
+		goto unlock;
+	}
 
 	if (cfg.fc_nh_id && !nexthop_find_by_id(net, cfg.fc_nh_id)) {
 		NL_SET_ERR_MSG(extack, "Nexthop id does not exist");
