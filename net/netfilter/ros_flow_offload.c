@@ -37,6 +37,15 @@ static struct nft_flowtable ros_ft = {
 	},
 };
 
+/* RouterOS exposes etherN while the Linux netdev can be named ethN. */
+static bool ros_ether_port(const struct device_node *node)
+{
+	const char *name;
+
+	return !of_property_read_string(node, "ros-name", &name) &&
+	       str_has_prefix(name, "ether");
+}
+
 #if IS_BUILTIN(CONFIG_NET_AIROHA) && IS_BUILTIN(CONFIG_BRIDGE)
 static struct airoha_ppe_dev __rcu *ros_bridge_ppe;
 static bool ros_ppe_l2;
@@ -106,8 +115,8 @@ static unsigned int ros_bridge_forward(void *priv, struct sk_buff *skb,
 		return NF_ACCEPT;
 	if (in == out && (!wifi_in || !br_port_flag_is_set(in, BR_HAIRPIN_MODE)))
 		return NF_ACCEPT;
-	if ((!wifi_in && !str_has_prefix(in->name, "ether")) ||
-	    (!wifi_out && !str_has_prefix(out->name, "ether")) ||
+	if ((!wifi_in && !ros_ether_port(in->dev.of_node)) ||
+	    (!wifi_out && !ros_ether_port(out->dev.of_node)) ||
 	    !ros_port_attached(in) || !ros_port_attached(out))
 		return NF_ACCEPT;
 	br = netdev_master_upper_dev_get_rcu(in);
@@ -317,7 +326,6 @@ static int ros_port_event(struct notifier_block *nb, unsigned long event, void *
 {
 	struct net_device *dev = netdev_notifier_info_to_dev(ptr);
 	struct device_node *node = dev->dev.of_node;
-	const char *name;
 	bool provider;
 	u32 id;
 	int err;
@@ -347,8 +355,7 @@ static int ros_port_event(struct notifier_block *nb, unsigned long event, void *
 		provider = true;
 		goto attach;
 	}
-	if (of_property_read_string(node, "ros-name", &name) ||
-	    !str_has_prefix(name, "ether"))
+	if (!ros_ether_port(node))
 		return NOTIFY_DONE;
 
 	/* GDM4 is the external Ethernet MAC. GDM2 serves the optical link. */
