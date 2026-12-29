@@ -13,12 +13,15 @@
 
 #include <uapi/linux/wireguard.h>
 
+#include <linux/compat.h>
 #include <linux/if.h>
 #include <net/genetlink.h>
 #include <net/sock.h>
 #include <crypto/utils.h>
 
 static struct genl_family genl_family;
+
+#define ROS_WGDEVICE_ATTR 9
 
 static struct wg_device *lookup_interface(struct nlattr **attrs,
 					  struct sk_buff *skb)
@@ -481,6 +484,13 @@ int wg_set_device_doit(struct sk_buff *skb, struct genl_info *info)
 		goto out_nodev;
 	}
 
+	if (IS_ENABLED(CONFIG_ROUTEROS_74_COMPAT) &&
+	    info->attrs[ROS_WGDEVICE_ATTR] && !in_compat_syscall()) {
+		dev_put(wg->dev);
+		ret = -EINVAL;
+		goto out_nodev;
+	}
+
 	rtnl_lock();
 	mutex_lock(&wg->device_update_lock);
 
@@ -598,6 +608,26 @@ int __init wg_genetlink_init(void)
 	BUILD_BUG_ON(WG_KEY_LEN != NOISE_PUBLIC_KEY_LEN);
 	BUILD_BUG_ON(WG_KEY_LEN != NOISE_SYMMETRIC_KEY_LEN);
 
+#ifdef CONFIG_ROUTEROS_74_COMPAT
+	/* RouterOS appends a one-byte option to SET_DEVICE. Keep the
+	 * generated policy for all standard attributes and nested peers.
+	 */
+	{
+		static struct genl_split_ops ops[ARRAY_SIZE(wireguard_nl_ops)] __ro_after_init;
+		static struct nla_policy policy[ROS_WGDEVICE_ATTR + 1] __ro_after_init;
+		struct genl_split_ops *set = &ops[WG_CMD_SET_DEVICE];
+
+		BUILD_BUG_ON(WGDEVICE_A_MAX + 1 != ROS_WGDEVICE_ATTR);
+		memcpy(ops, wireguard_nl_ops, sizeof(ops));
+		if (set->cmd != WG_CMD_SET_DEVICE || set->maxattr != WGDEVICE_A_MAX)
+			return -EINVAL;
+		memcpy(policy, set->policy, sizeof(*policy) * ROS_WGDEVICE_ATTR);
+		policy[ROS_WGDEVICE_ATTR].type = NLA_U8;
+		set->policy = policy;
+		set->maxattr = ROS_WGDEVICE_ATTR;
+		genl_family.split_ops = ops;
+	}
+#endif
 	return genl_register_family(&genl_family);
 }
 
