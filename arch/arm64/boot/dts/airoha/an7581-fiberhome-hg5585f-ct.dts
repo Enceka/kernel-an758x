@@ -25,12 +25,20 @@
 		#address-cells = <1>;
 		#size-cells = <1>;
 
+		ct_eeprom: eeprom@1000 {
+			reg = <0x1000 0x1000>;
+		};
+
 		lan_mac: mac-address@2000 {
 			compatible = "mac-base";
 			reg = <0x2000 0x6>;
 			#nvmem-cell-cells = <1>;
 		};
 	};
+};
+
+&mt7916 {
+	nvmem-cells = <&ct_eeprom>;
 };
 
 &gdm1 {
