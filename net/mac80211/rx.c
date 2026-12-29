@@ -15,6 +15,7 @@
 #include <linux/skbuff.h>
 #include <linux/netdevice.h>
 #include <linux/etherdevice.h>
+#include <linux/if_bridge.h>
 #include <linux/rcupdate.h>
 #include <linux/export.h>
 #include <linux/kcov.h>
@@ -2769,6 +2770,17 @@ static void ieee80211_deliver_skb_to_local_stack(struct sk_buff *skb,
 	}
 }
 
+static void ieee80211_learn_peer(struct ieee80211_rx_data *rx,
+				 struct sta_info *dst, struct sk_buff *skb)
+{
+	if (IS_BUILTIN(CONFIG_MAC80211) && rx->sta &&
+	    test_sta_flag(rx->sta, WLAN_STA_AUTHORIZED) &&
+	    test_sta_flag(dst, WLAN_STA_AUTHORIZED) &&
+	    !(READ_ONCE(rx->sdata->flags) & IEEE80211_SDATA_DONT_BRIDGE_PACKETS) &&
+	    ether_addr_equal(skb->data + ETH_ALEN, rx->sta->sta.addr))
+		ros_wifi_peer_learn(rx->sdata->dev, skb);
+}
+
 /*
  * requires that rx->skb is a frame with ethernet header
  */
@@ -2816,6 +2828,7 @@ ieee80211_deliver_skb(struct ieee80211_rx_data *rx)
 			   !ether_addr_equal(ehdr->h_dest, ehdr->h_source)) {
 			dsta = sta_info_get(sdata, ehdr->h_dest);
 			if (dsta) {
+				ieee80211_learn_peer(rx, dsta, skb);
 				/*
 				 * The destination station is associated to
 				 * this AP (in this VLAN), so send the frame
@@ -5022,12 +5035,17 @@ static void ieee80211_rx_8023(struct ieee80211_rx_data *rx,
 
 	if (fast_rx->internal_forward) {
 		struct sk_buff *xmit_skb = NULL;
+		struct sta_info *dsta;
+
 		if (is_multicast_ether_addr(da)) {
 			xmit_skb = skb_copy(skb, GFP_ATOMIC);
-		} else if (!ether_addr_equal(da, sa) &&
-			   sta_info_get(rx->sdata, da)) {
-			xmit_skb = skb;
-			skb = NULL;
+		} else if (!ether_addr_equal(da, sa)) {
+			dsta = sta_info_get(rx->sdata, da);
+			if (dsta) {
+				ieee80211_learn_peer(rx, dsta, skb);
+				xmit_skb = skb;
+				skb = NULL;
+			}
 		}
 
 		if (xmit_skb) {

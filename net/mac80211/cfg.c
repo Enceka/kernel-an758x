@@ -16,6 +16,7 @@
 #include <linux/rcupdate.h>
 #include <linux/fips.h>
 #include <linux/if_ether.h>
+#include <linux/if_bridge.h>
 #include <net/cfg80211.h>
 #include "ieee80211_i.h"
 #include "driver-ops.h"
@@ -3726,6 +3727,11 @@ static int ieee80211_change_bss(struct wiphy *wiphy,
 		else
 			sdata->flags &= ~IEEE80211_SDATA_DONT_BRIDGE_PACKETS;
 		ieee80211_check_fast_rx_iface(sdata);
+		if (IS_BUILTIN(CONFIG_MAC80211) && IS_ENABLED(CONFIG_ROS_FLOW_OFFLOAD) &&
+		    params->ap_isolate) {
+			synchronize_net();
+			ros_bridge_changed();
+		}
 	}
 
 	if (params->ht_opmode >= 0) {

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /* Opt-in RouterOS flow offload for AN7581 Ethernet ports. */
 #include <linux/debugfs.h>
+#include <linux/etherdevice.h>
 #include <linux/init.h>
 #include <linux/if_bridge.h>
 #include <linux/netfilter_bridge.h>
@@ -93,10 +94,9 @@ static bool ros_port_attached(const struct net_device *dev)
 	return false;
 }
 
-static unsigned int ros_bridge_forward(void *priv, struct sk_buff *skb,
-				       const struct nf_hook_state *state)
+static void ros_bridge_learn(struct sk_buff *skb, struct net_device *in,
+			     struct net_device *out, bool intra_bss)
 {
-	struct net_device *in = state->in, *out = state->out;
 	struct airoha_ppe_dev *ppe = rcu_dereference(ros_bridge_ppe);
 	struct net_device *br;
 	bool wifi_in, wifi_out;
@@ -105,20 +105,21 @@ static unsigned int ros_bridge_forward(void *priv, struct sk_buff *skb,
 	if (!ppe || !READ_ONCE(ros_filter_gen) || !READ_ONCE(ros_enabled) ||
 	    !READ_ONCE(ros_ppe_l2) || !in || !out ||
 	    skb->mark || skb_nfct(skb) || !is_valid_ether_addr(eth_hdr(skb)->h_dest))
-		return NF_ACCEPT;
+		return;
 	generation = READ_ONCE(ppe->bridge_gen);
 	wifi_in = str_has_prefix(in->name, "wifi");
 	wifi_out = str_has_prefix(out->name, "wifi");
 	if ((wifi_in || wifi_out) && !READ_ONCE(ros_wifi))
-		return NF_ACCEPT;
+		return;
 	if (wifi_in && wifi_out && !READ_ONCE(ros_wifi_peer))
-		return NF_ACCEPT;
-	if (in == out && (!wifi_in || !br_port_flag_is_set(in, BR_HAIRPIN_MODE)))
-		return NF_ACCEPT;
+		return;
+	if (in == out && (!wifi_in ||
+			  (!intra_bss && !br_port_flag_is_set(in, BR_HAIRPIN_MODE))))
+		return;
 	if ((!wifi_in && !ros_ether_port(in->dev.of_node)) ||
 	    (!wifi_out && !ros_ether_port(out->dev.of_node)) ||
 	    !ros_port_attached(in) || !ros_port_attached(out))
-		return NF_ACCEPT;
+		return;
 	br = netdev_master_upper_dev_get_rcu(in);
 	if (!br || !netif_is_bridge_master(br) || br_vlan_enabled(br) ||
 	    br != netdev_master_upper_dev_get_rcu(out) ||
@@ -126,9 +127,35 @@ static unsigned int ros_bridge_forward(void *priv, struct sk_buff *skb,
 	    br_port_flag_is_set(out, BR_ISOLATED | BR_PORT_LOCKED) ||
 	    !br_port_has_fdb_rcu(in, eth_hdr(skb)->h_source) ||
 	    !br_port_has_fdb_rcu(out, eth_hdr(skb)->h_dest))
-		return NF_ACCEPT;
+		return;
 
 	airoha_ppe_bridge_learn(ppe, skb, out, wifi_in, wifi_out, generation);
+}
+
+/* Called under RCU for unicast already selected for intra-BSS forwarding.
+ * Present the same header layout as NF_BR_FORWARD on a private skb view.
+ */
+void ros_wifi_peer_learn(struct net_device *dev, struct sk_buff *skb)
+{
+	struct sk_buff *view;
+
+	if (!READ_ONCE(ros_wifi_peer) || !READ_ONCE(ros_ppe_l2) ||
+	    !READ_ONCE(ros_wifi) || !READ_ONCE(ros_enabled) ||
+	    skb_headlen(skb) < ETH_HLEN)
+		return;
+	view = skb_clone(skb, GFP_ATOMIC);
+	if (!view)
+		return;
+	view->protocol = eth_type_trans(view, dev);
+	skb_reset_network_header(view);
+	ros_bridge_learn(view, dev, dev, true);
+	consume_skb(view);
+}
+
+static unsigned int ros_bridge_forward(void *priv, struct sk_buff *skb,
+				       const struct nf_hook_state *state)
+{
+	ros_bridge_learn(skb, state->in, state->out, false);
 	return NF_ACCEPT;
 }
 #else

@@ -10,6 +10,7 @@
 #include <linux/module.h>
 #include <linux/init.h>
 #include <linux/etherdevice.h>
+#include <linux/if_bridge.h>
 #include <linux/netdevice.h>
 #include <linux/types.h>
 #include <linux/slab.h>
@@ -1487,8 +1488,12 @@ static int _sta_info_move_state(struct sta_info *sta,
 			 * also removed, which might otherwise happen depending
 			 * on how the hardware offload works.
 			 */
-			if (local->ops->set_key) {
+			if (local->ops->set_key || (IS_BUILTIN(CONFIG_MAC80211) &&
+						    IS_ENABLED(CONFIG_ROS_FLOW_OFFLOAD)))
 				synchronize_net();
+			if (IS_BUILTIN(CONFIG_MAC80211))
+				ros_bridge_changed();
+			if (local->ops->set_key) {
 				if (local->ops->flush_sta)
 					drv_flush_sta(local, sta->sdata, sta);
 				else
