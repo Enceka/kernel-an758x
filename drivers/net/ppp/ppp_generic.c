@@ -47,6 +47,8 @@
 #include <linux/unaligned.h>
 #include <linux/etherdevice.h>
 #include <net/gso.h>
+#include <net/ip.h>
+#include <net/tcp.h>
 #include <net/netdev_lock.h>
 #include <net/slhc_vj.h>
 #include <linux/atomic.h>
@@ -167,7 +169,7 @@ struct ppp {
  */
 #define SC_FLAG_BITS	(SC_NO_TCP_CCID|SC_CCP_OPEN|SC_CCP_UP|SC_LOOP_TRAFFIC \
 			 |SC_MULTILINK|SC_MP_SHORTSEQ|SC_MP_XSHORTSEQ \
-			 |SC_COMP_TCP|SC_REJ_COMP_TCP|SC_MUST_COMP)
+			 |SC_COMP_TCP|SC_REJ_COMP_TCP|SC_MUST_COMP|SC_CHANGE_MSS)
 
 /*
  * Private data structure for each channel.
@@ -835,7 +837,7 @@ static long ppp_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 		if (get_user(val, p))
 			break;
 		ppp_recv_lock(ppp);
-		ppp->mru = val;
+		WRITE_ONCE(ppp->mru, val);
 		ppp_recv_unlock(ppp);
 		err = 0;
 		break;
@@ -1803,6 +1805,72 @@ pad_compress_skb(struct ppp *ppp, struct sk_buff *skb)
 	return new_skb;
 }
 
+/* The receive or transmit lock stabilizes the attached channel list.
+ * Both paths still have the two-byte PPP protocol at skb->data here.
+ */
+static void ppp_clamp_mss(struct ppp *ppp, struct sk_buff *skb)
+{
+	struct channel *pch;
+	struct iphdr *iph;
+	struct tcphdr *th;
+	unsigned int off, len, i;
+	int mtu = READ_ONCE(ppp->mru);
+	u8 *opt;
+
+	if (!(ppp->flags & SC_CHANGE_MSS) ||
+	    !pskb_may_pull(skb, PPP_PROTO_LEN + sizeof(*iph)))
+		return;
+	iph = (struct iphdr *)(skb->data + PPP_PROTO_LEN);
+	if (iph->version != 4 || iph->ihl < 5 || iph->protocol != IPPROTO_TCP ||
+	    ip_is_fragment(iph))
+		return;
+	off = PPP_PROTO_LEN + iph->ihl * 4;
+	len = ntohs(iph->tot_len);
+	if (len + PPP_PROTO_LEN > skb->len || !pskb_may_pull(skb, off + sizeof(*th)))
+		return;
+	th = (struct tcphdr *)(skb->data + off);
+	if (!th->syn || th->doff <= 5 || off + th->doff * 4 > len + PPP_PROTO_LEN)
+		return;
+	len = th->doff * 4;
+	if (skb_ensure_writable(skb, off + len))
+		return;
+
+	list_for_each_entry(pch, &ppp->channels, clist) {
+		int limit = READ_ONCE(pch->chan->mtu);
+
+		if (limit > 0)
+			mtu = min(mtu, limit);
+	}
+	if (mtu <= 40 + MPHDRLEN || mtu > U16_MAX)
+		return;
+	mtu -= 40 + ((ppp->flags & SC_MULTILINK) ? MPHDRLEN : 0);
+	th = (struct tcphdr *)(skb->data + off);
+	opt = (u8 *)th;
+	for (i = sizeof(*th); i < len;) {
+		u8 kind = opt[i];
+
+		if (kind == TCPOPT_EOL)
+			break;
+		if (kind == TCPOPT_NOP) {
+			i++;
+			continue;
+		}
+		if (i + 1 >= len || opt[i + 1] < 2 || opt[i + 1] > len - i)
+			break;
+		if (kind == TCPOPT_MSS && opt[i + 1] == TCPOLEN_MSS) {
+			u16 old = get_unaligned_be16(opt + i + 2);
+
+			if (old > mtu) {
+				put_unaligned_be16(mtu, opt + i + 2);
+				inet_proto_csum_replace2(&th->check, skb, htons(old),
+							 htons(mtu), false);
+			}
+			break;
+		}
+		i += opt[i + 1];
+	}
+}
+
 /*
  * Compress and prepare to send a frame.
  * The caller should have locked the xmit path.
@@ -1851,6 +1919,7 @@ ppp_prepare_tx_skb(struct ppp *ppp, struct sk_buff **pskb)
 
 	switch (proto) {
 	case PPP_IP:
+		ppp_clamp_mss(ppp, skb);
 		if (!ppp->vj || (ppp->flags & SC_COMP_TCP) == 0)
 			break;
 
@@ -2610,6 +2679,8 @@ ppp_receive_nonmp_frame(struct ppp *ppp, struct sk_buff *skb)
 		break;
 	}
 
+	if (proto == PPP_IP)
+		ppp_clamp_mss(ppp, skb);
 	dev_sw_netstats_rx_add(dev, skb->len - PPP_PROTO_LEN);
 
 	npi = proto_to_npindex(proto);
