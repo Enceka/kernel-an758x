@@ -13,10 +13,10 @@ static struct kmem_cache *node_cache;
 static void swap_endian(u8 *dst, const u8 *src, u8 bits)
 {
 	if (bits == 32) {
-		*(u32 *)dst = be32_to_cpu(*(const __be32 *)src);
+		put_unaligned(get_unaligned_be32(src), (u32 *)dst);
 	} else if (bits == 128) {
-		((u64 *)dst)[0] = get_unaligned_be64(src);
-		((u64 *)dst)[1] = get_unaligned_be64(src + 8);
+		put_unaligned(get_unaligned_be64(src), (u64 *)dst);
+		put_unaligned(get_unaligned_be64(src + 8), (u64 *)(dst + 8));
 	}
 }
 
