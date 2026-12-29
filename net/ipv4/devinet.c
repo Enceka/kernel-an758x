@@ -1439,7 +1439,9 @@ static __be32 confirm_addr_indev(struct in_device *in_dev, __be32 dst,
 				break;
 		}
 		if (!same) {
-			same = (!local || inet_ifa_match(local, ifa)) &&
+			same = (!local || inet_ifa_match(local, ifa) ||
+				(IS_ENABLED(CONFIG_ROUTEROS_74_COMPAT) &&
+				 local == ifa->ifa_local)) &&
 				(!dst || inet_ifa_match(dst, ifa));
 			if (same && addr) {
 				if (local || !dst)
