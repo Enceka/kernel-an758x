@@ -3,7 +3,11 @@
 #include <linux/compat.h>
 #include <linux/etherdevice.h>
 #include <linux/if_arp.h>
+#include <linux/ip.h>
+#include <linux/udp.h>
 #include <linux/miscdevice.h>
+#include <net/ip.h>
+#include <net/netlink.h>
 #include <linux/of_net.h>
 #include <linux/netlink.h>
 #include <linux/rtnetlink.h>
@@ -191,16 +195,132 @@ static struct notifier_block ros_mac_notifier = {
 	.notifier_call = ros_retry_port_mac,
 };
 
+/* Packet hook messages carry an eight-byte prefix, without nlmsghdr. */
+struct ros_packet_header {
+	int ifindex;
+	u32 mark;
+};
+
+#define ROS_DHCP_GROUP 3
+
+static struct sock *ros_packet_sock;
+
+static bool ros_dhcp_packet(const struct sk_buff *skb, int offset)
+{
+	struct iphdr ip;
+	struct udphdr udp;
+	unsigned int hlen;
+
+	if (skb_copy_bits(skb, offset, &ip, sizeof(ip)) ||
+	    ip.version != 4 || ip.ihl < 5 || ip.protocol != IPPROTO_UDP ||
+	    ip_is_fragment(&ip))
+		return false;
+
+	hlen = ip.ihl * 4;
+	if (ntohs(ip.tot_len) < hlen + sizeof(udp) ||
+	    ntohs(ip.tot_len) > skb->len - offset ||
+	    skb_copy_bits(skb, offset + hlen, &udp, sizeof(udp)))
+		return false;
+
+	return (udp.source == htons(67) && udp.dest == htons(68)) ||
+	       (udp.source == htons(68) && udp.dest == htons(67));
+}
+
+static void ros_packet_tx(struct sk_buff *msg)
+{
+	struct ros_packet_header hdr;
+	struct net_device *dev;
+	struct sk_buff *skb;
+	unsigned int len;
+
+	if (!netlink_capable(msg, CAP_NET_RAW) ||
+	    skb_copy_bits(msg, 0, &hdr, sizeof(hdr)) ||
+	    !ros_dhcp_packet(msg, sizeof(hdr) + ETH_HLEN))
+		return;
+
+	dev = dev_get_by_index(&init_net, hdr.ifindex);
+	if (!dev)
+		return;
+
+	len = msg->len - sizeof(hdr);
+	if (dev->type != ARPHRD_ETHER || len > dev->mtu + ETH_HLEN)
+		goto out;
+
+	skb = netdev_alloc_skb(dev, LL_RESERVED_SPACE(dev) + len +
+			       dev->needed_tailroom);
+	if (!skb)
+		goto out;
+
+	skb_reserve(skb, LL_RESERVED_SPACE(dev));
+	if (skb_copy_bits(msg, sizeof(hdr), skb_put(skb, len), len)) {
+		kfree_skb(skb);
+		goto out;
+	}
+
+	skb_reset_mac_header(skb);
+	skb_set_network_header(skb, ETH_HLEN);
+	skb_set_transport_header(skb, ETH_HLEN + ip_hdrlen(skb));
+	skb->protocol = eth_hdr(skb)->h_proto;
+	skb->mark = hdr.mark;
+	dev_queue_xmit(skb);
+out:
+	dev_put(dev);
+}
+
+static int ros_packet_rx(struct sk_buff *skb, struct net_device *dev,
+			 struct packet_type *pt, struct net_device *orig_dev)
+{
+	struct ros_packet_header *hdr;
+	struct sk_buff *msg;
+	unsigned int len = skb->len + ETH_HLEN;
+
+	if (dev->type != ARPHRD_ETHER || !net_eq(dev_net(dev), &init_net) ||
+	    skb->pkt_type == PACKET_OTHERHOST ||
+	    skb_mac_header_len(skb) != ETH_HLEN ||
+	    !ros_dhcp_packet(skb, 0) ||
+	    !netlink_has_listeners(ros_packet_sock, ROS_DHCP_GROUP))
+		goto out;
+
+	msg = alloc_skb(sizeof(*hdr) + len, GFP_ATOMIC);
+	if (!msg)
+		goto out;
+
+	hdr = skb_put_zero(msg, sizeof(*hdr));
+	hdr->ifindex = dev->ifindex;
+	if (skb_copy_bits(skb, -ETH_HLEN, skb_put(msg, len), len)) {
+		kfree_skb(msg);
+		goto out;
+	}
+	NETLINK_CB(msg).dst_group = ROS_DHCP_GROUP;
+	netlink_broadcast(ros_packet_sock, msg, 0, ROS_DHCP_GROUP, GFP_ATOMIC);
+out:
+	consume_skb(skb);
+	return NET_RX_SUCCESS;
+}
+
+static struct packet_type ros_dhcp_type = {
+	.type = cpu_to_be16(ETH_P_IP),
+	.func = ros_packet_rx,
+};
+
 static int __init ros_net_init(void)
 {
 	static const int protocols[] = {
 		NETLINK_NFLOG, NETLINK_PACKET_HOOK, NETLINK_ADDRLIST, NETLINK_SWITCH,
 	};
 	struct sock *sockets[ARRAY_SIZE(protocols)];
+	struct netlink_kernel_cfg packet_cfg = {
+		.input = ros_packet_tx,
+	};
 	int i, err = -ENOMEM;
 
 	for (i = 0; i < ARRAY_SIZE(protocols); i++) {
-		sockets[i] = netlink_kernel_create(&init_net, protocols[i], NULL);
+		bool packet = protocols[i] == NETLINK_PACKET_HOOK;
+
+		sockets[i] = netlink_kernel_create(&init_net, protocols[i],
+						   packet ? &packet_cfg : NULL);
+		if (packet)
+			ros_packet_sock = sockets[i];
 		if (!sockets[i])
 			goto release;
 	}
@@ -210,8 +330,10 @@ static int __init ros_net_init(void)
 	err = sysfs_create_group(kernel_kobj, &ros_group);
 	if (!err) {
 		err = register_netdevice_notifier(&ros_mac_notifier);
-		if (!err)
+		if (!err) {
+			dev_add_pack(&ros_dhcp_type);
 			return 0;
+		}
 		sysfs_remove_group(kernel_kobj, &ros_group);
 	}
 	misc_deregister(&ros_util);
