@@ -2924,6 +2924,11 @@ static netdev_tx_t airoha_dev_xmit_common(struct sk_buff *skb,
 		}
 		if (airoha_pon_tx_msg(dev, skb, control, &msg0, &msg1))
 			goto error;
+
+		/* GDM2 leaves hardware padding off for OMCI and OAM. */
+		if (!control && skb->len < ETH_ZLEN &&
+		    __skb_put_padto(skb, ETH_ZLEN, false))
+			goto error;
 	} else {
 		tag = airoha_get_dsa_tag(skb, netdev);
 		msg0 = FIELD_PREP(QDMA_ETH_TXMSG_CHAN_MASK,
