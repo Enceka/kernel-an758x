@@ -399,6 +399,13 @@ config LEDS_PCA9532_GPIO
 	  To use a pin as gpio pca9532_type in pca9532_platform data needs to
 	  set to PCA9532_TYPE_GPIO.
 
+config LEDS_ROUTEROS_GROUP
+	tristate "RouterOS LED groups"
+	depends on ROUTEROS_74_COMPAT && LEDS_CLASS && LEDS_TRIGGERS
+	help
+	  Provide group LEDs and ordered output triggers for RouterOS
+	  /system/leds actions that drive one or more panel LEDs.
+
 config LEDS_GPIO
 	tristate "LED Support for GPIO connected LEDs"
 	depends on LEDS_CLASS
