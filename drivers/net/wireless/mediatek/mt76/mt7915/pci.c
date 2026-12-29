@@ -7,6 +7,7 @@
 #include <linux/kernel.h>
 #include <linux/module.h>
 #include <linux/nvmem-consumer.h>
+#include <linux/of.h>
 #include <linux/pci.h>
 #include <linux/property.h>
 
@@ -155,9 +156,15 @@ static int mt7915_pci_probe(struct pci_dev *pdev,
 		goto free_wed_or_irq_vector;
 
 	if (!ret) {
+		unsigned int flags = PCI_IRQ_ALL_TYPES;
+
+		/* MSI can lose the patch semaphore reply on AN7581. */
+		if (is_mt7916(mdev) && of_machine_is_compatible("airoha,en7581"))
+			flags = PCI_IRQ_INTX;
+
 		hif2 = mt7915_pci_init_hif2(pdev);
 
-		ret = pci_alloc_irq_vectors(pdev, 1, 1, PCI_IRQ_ALL_TYPES);
+		ret = pci_alloc_irq_vectors(pdev, 1, 1, flags);
 		if (ret < 0) {
 			mt7915_put_hif2(hif2);
 			goto free_device;
