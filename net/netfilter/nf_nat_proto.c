@@ -3,6 +3,7 @@
  * (C) 2002-2006 Netfilter Core Team <coreteam@netfilter.org>
  */
 
+#include <linux/unaligned.h>
 #include <linux/types.h>
 #include <linux/export.h>
 #include <linux/init.h>
@@ -55,12 +56,13 @@ __udp_manip_pkt(struct sk_buff *skb,
 	}
 	if (do_csum) {
 		nf_csum_update(skb, iphdroff, &hdr->check, tuple, maniptype);
-		inet_proto_csum_replace2(&hdr->check, skb, *portptr, newport,
+		inet_proto_csum_replace2(&hdr->check, skb,
+					 get_unaligned(portptr), newport,
 					 false);
 		if (!hdr->check)
 			hdr->check = CSUM_MANGLED_0;
 	}
-	*portptr = newport;
+	put_unaligned(newport, portptr);
 }
 
 static bool udp_manip_pkt(struct sk_buff *skb,
@@ -152,8 +154,8 @@ tcp_manip_pkt(struct sk_buff *skb,
 		portptr = &hdr->dest;
 	}
 
-	oldport = *portptr;
-	*portptr = newport;
+	oldport = get_unaligned(portptr);
+	put_unaligned(newport, portptr);
 
 	if (hdrsize < sizeof(*hdr))
 		return true;
