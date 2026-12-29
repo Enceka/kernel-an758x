@@ -143,6 +143,8 @@ int mt76_get_of_data_from_nvmem(struct mt76_dev *dev, void *eep,
 	}
 
 	memcpy(eep, data, len);
+	if (!strcmp(cell_name, "eeprom"))
+		dev_info(dev->dev, "read %d EEPROM bytes from NVMEM\n", len);
 
 exit:
 	kfree(data);

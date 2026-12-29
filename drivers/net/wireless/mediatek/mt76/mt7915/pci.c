@@ -6,7 +6,9 @@
 
 #include <linux/kernel.h>
 #include <linux/module.h>
+#include <linux/nvmem-consumer.h>
 #include <linux/pci.h>
+#include <linux/property.h>
 
 #include "mt7915.h"
 #include "mac.h"
@@ -108,6 +110,18 @@ static int mt7915_pci_probe(struct pci_dev *pdev,
 	struct mt76_dev *mdev;
 	int irq;
 	int ret;
+
+	/* A built-in PCI driver may probe before the UBI provider appears. */
+	if (device_property_match_string(&pdev->dev, "nvmem-cell-names",
+					 "eeprom") >= 0) {
+		struct nvmem_cell *cell;
+
+		cell = nvmem_cell_get(&pdev->dev, "eeprom");
+		if (IS_ERR(cell))
+			return dev_err_probe(&pdev->dev, PTR_ERR(cell),
+					     "EEPROM cell unavailable\n");
+		nvmem_cell_put(cell);
+	}
 
 	ret = pcim_enable_device(pdev);
 	if (ret)
