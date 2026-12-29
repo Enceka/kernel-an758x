@@ -79,12 +79,8 @@ static int ebt_vlan_mt_check(const struct xt_mtchk_param *par)
 	struct ebt_vlan_info *info = par->matchinfo;
 	const struct ebt_entry *e = par->entryinfo;
 
-	/* Is it 802.1Q frame checked? */
-	if (e->ethproto != htons(ETH_P_8021Q)) {
-		pr_debug("passed entry proto %2.4X is not 802.1Q (8100)\n",
-			 ntohs(e->ethproto));
+	if (!eth_type_vlan(e->ethproto))
 		return -EINVAL;
-	}
 
 	/* Check for bitmask range
 	 * True if even one bit is out of mask
@@ -116,12 +112,8 @@ static int ebt_vlan_mt_check(const struct xt_mtchk_param *par)
 					 info->id);
 				return -EINVAL;
 			}
-			/* Note: This is valid VLAN-tagged frame point.
-			 * Any value of user_priority are acceptable,
-			 * but should be ignored according to 802.1Q Std.
-			 * So we just drop the prio flag.
-			 */
-			info->bitmask &= ~EBT_VLAN_PRIO;
+			if (!IS_ENABLED(CONFIG_ROUTEROS_74_COMPAT))
+				info->bitmask &= ~EBT_VLAN_PRIO;
 		}
 		/* Else, id=0 (null VLAN ID)  => user_priority range (any?) */
 	}
