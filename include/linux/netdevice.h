@@ -1949,6 +1949,7 @@ enum netdev_reg_state {
  *	@neigh_priv_len:	Used in neigh_alloc()
  *	@ros_needs_qdisc: Transmit path requires queue backpressure
  *	@ros_l2mtu: RouterOS L2 payload limit, zero if unspecified
+ *	@ros_mplsmtu: RouterOS MPLS payload limit
  *	@ros_devid: RouterOS interface ID
  *	@ros_list_bitmap: RouterOS interface list membership
  * 	@dev_id:		Used to differentiate devices that share
@@ -2347,6 +2348,7 @@ struct net_device {
 #ifdef CONFIG_ROUTEROS_74_COMPAT
 	bool			ros_needs_qdisc;
 	u16			ros_l2mtu;
+	u16			ros_mplsmtu;
 	u32			ros_devid;
 	u32			ros_list_bitmap[8];
 #endif
@@ -3298,6 +3300,7 @@ enum netdev_cmd {
 	NETDEV_XDP_FEAT_CHANGE,
 #ifdef CONFIG_ROUTEROS_74_COMPAT
 	NETDEV_CHANGEL2MTU,
+	NETDEV_CHANGEMPLSMTU,
 #endif
 };
 const char *netdev_cmd_to_name(enum netdev_cmd cmd);

@@ -1365,7 +1365,7 @@ static noinline size_t if_nlmsg_size(const struct net_device *dev,
 	       + nla_total_size(4) /* IFLA_WEIGHT */
 	       + nla_total_size(4) /* IFLA_MTU */
 #ifdef CONFIG_ROUTEROS_74_COMPAT
-	       + 2 * nla_total_size(4) /* L2MTU and private flags */
+	       + 3 * nla_total_size(4) /* L2MTU, MPLSMTU and private flags */
 #endif
 	       + nla_total_size(4) /* IFLA_LINK */
 	       + nla_total_size(4) /* IFLA_MASTER */
@@ -2125,6 +2125,7 @@ nest_cancel:
 #ifdef CONFIG_ROUTEROS_74_COMPAT
 #define RTEXT_FILTER_COMPACT BIT(31)
 #define ROS_IFLA_L2MTU (IFLA_PERM_ADDRESS + 1)
+#define ROS_IFLA_MPLSMTU (IFLA_PERM_ADDRESS + 2)
 #define ROS_IFLA_PRIV_FLAGS (IFLA_PERM_ADDRESS + 3)
 
 struct rtnl_link_compact_stats {
@@ -2199,6 +2200,7 @@ static int ros_fill_link(struct sk_buff *skb, struct net_device *dev, int type,
 	link->rest_type = 0xff;
 	link->mtu = READ_ONCE(dev->mtu);
 	link->l2mtu = READ_ONCE(dev->ros_l2mtu);
+	link->mplsmtu = READ_ONCE(dev->ros_mplsmtu);
 	/* Bits 30/31 mean live rename and switch port on RouterOS. */
 	link->priv_flags = dev->priv_flags & GENMASK(29, 0);
 	dev_get_stats(dev, &stats);
@@ -2385,9 +2387,11 @@ static int rtnl_fill_ifinfo(struct sk_buff *skb,
 #ifdef CONFIG_ROUTEROS_74_COMPAT
 	/* The legacy attributes overlap protocol-down and parent metadata. */
 	if (in_compat_syscall()) {
+		u16 mplsmtu = READ_ONCE(dev->ros_mplsmtu);
 		u16 l2mtu = READ_ONCE(dev->ros_l2mtu);
 
 		if ((l2mtu && nla_put_u32(skb, ROS_IFLA_L2MTU, l2mtu)) ||
+		    (mplsmtu && nla_put_u32(skb, ROS_IFLA_MPLSMTU, mplsmtu)) ||
 		    nla_put_u32(skb, ROS_IFLA_PRIV_FLAGS, dev->priv_flags & GENMASK(29, 0)))
 			goto nla_put_failure;
 	} else
@@ -7350,6 +7354,7 @@ static int rtnetlink_event(struct notifier_block *this, unsigned long event, voi
 	case NETDEV_REBOOT:
 #ifdef CONFIG_ROUTEROS_74_COMPAT
 	case NETDEV_CHANGEL2MTU:
+	case NETDEV_CHANGEMPLSMTU:
 #endif
 	case NETDEV_CHANGEMTU:
 	case NETDEV_CHANGEADDR:
