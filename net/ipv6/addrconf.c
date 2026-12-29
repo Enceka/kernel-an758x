@@ -3847,6 +3847,19 @@ static int addrconf_notify(struct notifier_block *this, unsigned long event,
 		}
 		break;
 
+#ifdef CONFIG_ROUTEROS_74_COMPAT
+	case NETDEV_CHANGEADDR: {
+		struct in6_addr lladdr;
+
+		/* A bridge can become ready before it has a usable address. */
+		if (idev && (idev->if_flags & IF_READY) &&
+		    !idev->cnf.disable_ipv6 && !(dev->priv_flags & IFF_NO_ADDRCONF) &&
+		    ipv6_get_lladdr(dev, &lladdr, 0))
+			addrconf_dev_config(dev);
+		break;
+	}
+#endif
+
 	case NETDEV_PRE_TYPE_CHANGE:
 	case NETDEV_POST_TYPE_CHANGE:
 		if (idev)
