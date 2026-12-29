@@ -88,6 +88,15 @@ struct mfcctl {
 	int	     mfcc_expire;
 };
 
+/* RouterOS supplies an array of outgoing VIF indices instead of TTLs. */
+struct ros_mfcctl {
+	struct in_addr mfcc_origin;
+	struct in_addr mfcc_mcastgrp;
+	vifi_t mfcc_parent;
+	__u32 mfcc_output_dev_cnt;
+	__u32 mfcc_output_devs[];
+};
+
 /*  Group count retrieval for mrouted */
 struct sioc_sg_req {
 	struct in_addr src;

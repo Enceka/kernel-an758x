@@ -1440,6 +1440,41 @@ static void mrtsock_destruct(struct sock *sk)
  * MOSPF/PIM router set up we can clean this up.
  */
 
+static int ipmr_copy_mfc(struct mfcctl *mfc, sockptr_t optval, unsigned int len)
+{
+	struct ros_mfcctl req;
+	u32 outputs[MAXVIFS];
+	unsigned int i, count;
+
+	if (!IS_ENABLED(CONFIG_ROUTEROS_74_COMPAT) || !in_compat_syscall()) {
+		if (len != sizeof(*mfc))
+			return -EINVAL;
+		return copy_from_sockptr(mfc, optval, len) ? -EFAULT : 0;
+	}
+
+	if (len < sizeof(req))
+		return -EINVAL;
+	if (copy_from_sockptr(&req, optval, sizeof(req)))
+		return -EFAULT;
+	count = req.mfcc_output_dev_cnt;
+	if (count > MAXVIFS || len < struct_size(&req, mfcc_output_devs, count))
+		return -EINVAL;
+	if (copy_from_sockptr_offset(outputs, optval, sizeof(req),
+				     count * sizeof(*outputs)))
+		return -EFAULT;
+
+	memset(mfc, 0, sizeof(*mfc));
+	mfc->mfcc_origin = req.mfcc_origin;
+	mfc->mfcc_mcastgrp = req.mfcc_mcastgrp;
+	mfc->mfcc_parent = req.mfcc_parent;
+	for (i = 0; i < count; i++) {
+		if (outputs[i] >= MAXVIFS)
+			return -ENFILE;
+		mfc->mfcc_ttls[outputs[i]] = 1;
+	}
+	return 0;
+}
+
 int ip_mroute_setsockopt(struct sock *sk, int optname, sockptr_t optval,
 			 unsigned int optlen)
 {
@@ -1536,14 +1571,9 @@ int ip_mroute_setsockopt(struct sock *sk, int optname, sockptr_t optval,
 		fallthrough;
 	case MRT_ADD_MFC_PROXY:
 	case MRT_DEL_MFC_PROXY:
-		if (optlen != sizeof(mfc)) {
-			ret = -EINVAL;
+		ret = ipmr_copy_mfc(&mfc, optval, optlen);
+		if (ret)
 			break;
-		}
-		if (copy_from_sockptr(&mfc, optval, sizeof(mfc))) {
-			ret = -EFAULT;
-			break;
-		}
 		if (parent == 0)
 			parent = mfc.mfcc_parent;
 
