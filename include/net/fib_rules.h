@@ -138,6 +138,19 @@ static inline u32 fib_rule_get_table(struct fib_rule *rule,
 }
 #endif
 
+static inline u32 fib_rule_lookup_table(struct fib_rule *rule,
+					struct fib_lookup_arg *arg,
+					const struct flowi *flow)
+{
+	u32 id;
+
+	if (rule->action != FR_ACT_FWMARK_TBL)
+		return fib_rule_get_table(rule, arg);
+
+	id = flow->flowi_mark & 0xffff;
+	return id == RT_TABLE_MAIN ? id : id + 100000;
+}
+
 static inline u32 frh_get_table(struct fib_rule_hdr *frh, struct nlattr **nla)
 {
 	if (nla[FRA_TABLE])

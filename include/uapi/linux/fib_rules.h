@@ -88,6 +88,8 @@ enum {
 	FR_ACT_BLACKHOLE,	/* Drop without notification */
 	FR_ACT_UNREACHABLE,	/* Drop with ENETUNREACH */
 	FR_ACT_PROHIBIT,	/* Drop with EACCES */
+	FR_ACT_ONLY_TO_TBL,	/* No fallback on a table miss */
+	FR_ACT_FWMARK_TBL,	/* Select table using the low 16 mark bits */
 	__FR_ACT_MAX,
 };
 

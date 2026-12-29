@@ -37,6 +37,8 @@ static const struct fib_kuid_range fib_kuid_range_unset = {
 
 bool fib_rule_matchall(const struct fib_rule *rule)
 {
+	if (rule->action == FR_ACT_FWMARK_TBL)
+		return false;
 	if (READ_ONCE(rule->iifindex) || READ_ONCE(rule->oifindex) ||
 	    rule->mark || rule->tun_id || rule->flags)
 		return false;
@@ -62,7 +64,8 @@ int fib_default_rule_add(struct fib_rules_ops *ops,
 		return -ENOMEM;
 
 	refcount_set(&r->refcnt, 1);
-	r->action = FR_ACT_TO_TBL;
+	r->action = IS_ENABLED(CONFIG_ROUTEROS_74_COMPAT) && !table ?
+		FR_ACT_FWMARK_TBL : FR_ACT_TO_TBL;
 	r->pref = pref;
 	r->table = table;
 	r->proto = RTPROT_KERNEL;
@@ -287,6 +290,9 @@ static int fib_rule_match(struct fib_rule *rule, struct fib_rules_ops *ops,
 	if (oifindex && !fib_rule_oif_match(rule, oifindex, fl))
 		goto out;
 
+	if (rule->action == FR_ACT_FWMARK_TBL && !(fl->flowi_mark & 0xffff))
+		goto out;
+
 	if ((rule->mark ^ fl->flowi_mark) & rule->mark_mask)
 		goto out;
 
@@ -345,6 +351,8 @@ jumped:
 							      rule, flags, arg))
 			continue;
 
+		if (err == -EAGAIN && rule->action == FR_ACT_ONLY_TO_TBL)
+			err = -ENETUNREACH;
 		if (err != -EAGAIN) {
 			if ((arg->flags & FIB_LOOKUP_NOREF) ||
 			    likely(fib_rule_get_safe(rule))) {

@@ -173,6 +173,8 @@ static int fib6_rule_action_alt(struct fib_rule *rule, struct flowi *flp,
 	u32 tb_id;
 
 	switch (rule->action) {
+	case FR_ACT_ONLY_TO_TBL:
+	case FR_ACT_FWMARK_TBL:
 	case FR_ACT_TO_TBL:
 		break;
 	case FR_ACT_UNREACHABLE:
@@ -184,7 +186,7 @@ static int fib6_rule_action_alt(struct fib_rule *rule, struct flowi *flp,
 		return -EINVAL;
 	}
 
-	tb_id = fib_rule_get_table(rule, arg);
+	tb_id = fib_rule_lookup_table(rule, arg, flp);
 	table = fib6_get_table(net, tb_id);
 	if (!table)
 		return -EAGAIN;
@@ -213,6 +215,8 @@ static int __fib6_rule_action(struct fib_rule *rule, struct flowi *flp,
 	u32 tb_id;
 
 	switch (rule->action) {
+	case FR_ACT_ONLY_TO_TBL:
+	case FR_ACT_FWMARK_TBL:
 	case FR_ACT_TO_TBL:
 		break;
 	case FR_ACT_UNREACHABLE:
@@ -230,7 +234,7 @@ static int __fib6_rule_action(struct fib_rule *rule, struct flowi *flp,
 		goto discard_pkt;
 	}
 
-	tb_id = fib_rule_get_table(rule, arg);
+	tb_id = fib_rule_lookup_table(rule, arg, flp);
 	table = fib6_get_table(net, tb_id);
 	if (!table) {
 		err = -EAGAIN;
@@ -457,7 +461,8 @@ static int fib6_rule_configure(struct fib_rule *rule, struct sk_buff *skb,
 	    fib6_nl2rule_flowlabel(tb, rule6, extack) < 0)
 		goto errout;
 
-	if (rule->action == FR_ACT_TO_TBL && !rule->l3mdev) {
+	if ((rule->action == FR_ACT_TO_TBL || rule->action == FR_ACT_ONLY_TO_TBL) &&
+	    !rule->l3mdev) {
 		if (rule->table == RT6_TABLE_UNSPEC) {
 			NL_SET_ERR_MSG(extack, "Invalid table");
 			goto errout;
@@ -618,20 +623,27 @@ static const struct fib_rules_ops __net_initconst fib6_rules_ops_template = {
 static int __net_init fib6_rules_net_init(struct net *net)
 {
 	struct fib_rules_ops *ops;
+	const bool ros = IS_ENABLED(CONFIG_ROUTEROS_74_COMPAT);
 	int err;
 
 	ops = fib_rules_register(&fib6_rules_ops_template, net);
 	if (IS_ERR(ops))
 		return PTR_ERR(ops);
 
-	err = fib_default_rule_add(ops, 0, RT6_TABLE_LOCAL);
+	err = fib_default_rule_add(ops, ros ? 200 : 0, RT6_TABLE_LOCAL);
 	if (err)
 		goto out_fib6_rules_ops;
 
-	err = fib_default_rule_add(ops, 0x7FFE, RT6_TABLE_MAIN);
+	if (ros) {
+		err = fib_default_rule_add(ops, 0x7fff0800, RT_TABLE_UNSPEC);
+		if (err)
+			goto out_fib6_rules_ops;
+	}
+	err = fib_default_rule_add(ops, ros ? 0x7ffffffe : 0x7ffe, RT6_TABLE_MAIN);
 	if (err)
 		goto out_fib6_rules_ops;
 
+	net->ipv6.fib6_has_custom_rules = ros;
 	net->ipv6.fib6_rules_ops = ops;
 	net->ipv6.fib6_rules_require_fldissect = 0;
 out:

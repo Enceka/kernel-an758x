@@ -117,6 +117,8 @@ INDIRECT_CALLABLE_SCOPE int fib4_rule_action(struct fib_rule *rule,
 	u32 tb_id;
 
 	switch (rule->action) {
+	case FR_ACT_ONLY_TO_TBL:
+	case FR_ACT_FWMARK_TBL:
 	case FR_ACT_TO_TBL:
 		break;
 
@@ -133,7 +135,7 @@ INDIRECT_CALLABLE_SCOPE int fib4_rule_action(struct fib_rule *rule,
 
 	rcu_read_lock();
 
-	tb_id = fib_rule_get_table(rule, arg);
+	tb_id = fib_rule_lookup_table(rule, arg, flp);
 	tbl = fib_get_table(rule->fr_net, tb_id);
 	if (tbl)
 		err = fib_table_lookup(tbl, &flp->u.ip4,
@@ -311,7 +313,8 @@ static int fib4_rule_configure(struct fib_rule *rule, struct sk_buff *skb,
 	}
 
 	if (rule->table == RT_TABLE_UNSPEC && !rule->l3mdev) {
-		if (rule->action == FR_ACT_TO_TBL) {
+		if (rule->action == FR_ACT_TO_TBL ||
+		    rule->action == FR_ACT_ONLY_TO_TBL) {
 			struct fib_table *table;
 
 			table = fib_empty_table(net);
@@ -487,15 +490,21 @@ static const struct fib_rules_ops __net_initconst fib4_rules_ops_template = {
 
 static int fib_default_rules_init(struct fib_rules_ops *ops)
 {
+	const bool ros = IS_ENABLED(CONFIG_ROUTEROS_74_COMPAT);
 	int err;
 
-	err = fib_default_rule_add(ops, 0, RT_TABLE_LOCAL);
+	err = fib_default_rule_add(ops, ros ? 200 : 0, RT_TABLE_LOCAL);
 	if (err < 0)
 		return err;
-	err = fib_default_rule_add(ops, 0x7FFE, RT_TABLE_MAIN);
+	if (ros) {
+		err = fib_default_rule_add(ops, 0x7fff0800, RT_TABLE_UNSPEC);
+		if (err)
+			return err;
+	}
+	err = fib_default_rule_add(ops, ros ? 0x7ffffffe : 0x7ffe, RT_TABLE_MAIN);
 	if (err < 0)
 		return err;
-	err = fib_default_rule_add(ops, 0x7FFF, RT_TABLE_DEFAULT);
+	err = fib_default_rule_add(ops, ros ? 0x7fffffff : 0x7fff, RT_TABLE_DEFAULT);
 	if (err < 0)
 		return err;
 	return 0;
@@ -514,7 +523,7 @@ int __net_init fib4_rules_init(struct net *net)
 	if (err < 0)
 		goto fail;
 	net->ipv4.rules_ops = ops;
-	net->ipv4.fib_has_custom_rules = false;
+	net->ipv4.fib_has_custom_rules = IS_ENABLED(CONFIG_ROUTEROS_74_COMPAT);
 	net->ipv4.fib_rules_require_fldissect = 0;
 	return 0;
 
