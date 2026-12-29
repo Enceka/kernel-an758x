@@ -8,6 +8,9 @@ obj-y	:= sch_generic.o sch_mq.o
 obj-$(CONFIG_INET)		+= sch_frag.o
 obj-$(CONFIG_NET_SCHED)		+= sch_api.o sch_blackhole.o
 obj-$(CONFIG_NET_CLS)		+= cls_api.o
+ifdef CONFIG_ROUTEROS_74_COMPAT
+obj-$(CONFIG_NET_CLS)		+= cls_linear.o
+endif
 obj-$(CONFIG_NET_CLS_ACT)	+= act_api.o
 obj-$(CONFIG_NET_ACT_POLICE)	+= act_police.o
 obj-$(CONFIG_NET_ACT_GACT)	+= act_gact.o
