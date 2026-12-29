@@ -214,6 +214,7 @@ struct mtk_gen3_pcie {
 	void __iomem *base;
 	phys_addr_t reg_base;
 	struct reset_control *mac_reset;
+	struct reset_control *perstout;
 	struct reset_control_bulk_data phy_resets[MAX_NUM_PHY_RESETS];
 	struct phy *phy;
 	struct clk_bulk_data *clks;
@@ -424,9 +425,8 @@ static int mtk_pcie_devices_power_up(struct mtk_gen3_pcie *pcie)
 	/*
 	 * Airoha EN7581 has a hw bug asserting/releasing PCIE_PE_RSTB signal
 	 * causing occasional PCIe link down. In order to overcome the issue,
-	 * PCIE_RSTB signals are not asserted/released at this stage and the
-	 * PCIe block is reset using en7523_reset_assert() and
-	 * en7581_pci_enable().
+	 * PCIE_RSTB signals are not asserted/released at this stage and
+	 * the reset controller drives PERST# instead.
 	 */
 	if (!(pcie->soc->flags & SKIP_PCIE_RSTB)) {
 		/* Assert all reset signals */
@@ -959,6 +959,13 @@ static int mtk_pcie_parse_port(struct mtk_gen3_pcie *pcie)
 	if (IS_ERR(pcie->mac_reset))
 		return dev_err_probe(dev, PTR_ERR(pcie->mac_reset), "failed to get MAC reset\n");
 
+	if (pcie->soc->flags & SKIP_PCIE_RSTB) {
+		pcie->perstout = devm_reset_control_get_optional_exclusive(dev, "perstout");
+		if (IS_ERR(pcie->perstout))
+			return dev_err_probe(dev, PTR_ERR(pcie->perstout),
+					     "failed to get PERSTOUT reset\n");
+	}
+
 	pcie->phy = devm_phy_optional_get(dev, "pcie-phy");
 	if (IS_ERR(pcie->phy))
 		return dev_err_probe(dev, PTR_ERR(pcie->phy), "failed to get PHY\n");
@@ -988,6 +995,10 @@ static int mtk_pcie_en7581_power_up(struct mtk_gen3_pcie *pcie)
 	u32 val, args[2], size;
 	resource_size_t addr;
 	int err;
+
+	err = reset_control_assert(pcie->perstout);
+	if (err)
+		return err;
 
 	/*
 	 * The controller may have been left out of reset by the bootloader
@@ -1051,6 +1062,15 @@ static int mtk_pcie_en7581_power_up(struct mtk_gen3_pcie *pcie)
 	pm_runtime_enable(dev);
 	pm_runtime_get_sync(dev);
 
+	err = clk_bulk_prepare_enable(pcie->num_clks, pcie->clks);
+	if (err) {
+		dev_err(dev, "failed to prepare clock\n");
+		goto err_clk_prepare_enable;
+	}
+
+	/* Keep PERST# asserted until the reference clock is stable. */
+	msleep(PCIE_T_PVPERL_MS);
+
 	val = FIELD_PREP(PCIE_VAL_LN0_DOWNSTREAM, 0x47) |
 	      FIELD_PREP(PCIE_VAL_LN1_DOWNSTREAM, 0x47) |
 	      FIELD_PREP(PCIE_VAL_LN0_UPSTREAM, 0x41) |
@@ -1063,21 +1083,11 @@ static int mtk_pcie_en7581_power_up(struct mtk_gen3_pcie *pcie)
 	      FIELD_PREP(PCIE_K_FINETUNE_MAX, 0xf);
 	writel_relaxed(val, pcie->base + PCIE_PIPE4_PIE8_REG);
 
-	err = clk_bulk_prepare_enable(pcie->num_clks, pcie->clks);
-	if (err) {
-		dev_err(dev, "failed to prepare clock\n");
-		goto err_clk_prepare_enable;
-	}
+	err = reset_control_deassert(pcie->perstout);
+	if (!err)
+		return 0;
 
-	/*
-	 * Airoha EN7581 performs PCIe reset via clk callbacks since it has a
-	 * hw issue with PCIE_PE_RSTB signal. Add wait for the time needed to
-	 * complete the PCIe reset.
-	 */
-	msleep(PCIE_T_PVPERL_MS);
-
-	return 0;
-
+	clk_bulk_disable_unprepare(pcie->num_clks, pcie->clks);
 err_clk_prepare_enable:
 	pm_runtime_put_sync(dev);
 	pm_runtime_disable(dev);
@@ -1155,6 +1165,7 @@ err_phy_init:
 
 static void mtk_pcie_power_down(struct mtk_gen3_pcie *pcie)
 {
+	reset_control_assert(pcie->perstout);
 	clk_bulk_disable_unprepare(pcie->num_clks, pcie->clks);
 
 	pm_runtime_put_sync(pcie->dev);
