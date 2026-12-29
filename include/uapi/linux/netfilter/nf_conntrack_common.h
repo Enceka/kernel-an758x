@@ -118,15 +118,26 @@ enum ip_conntrack_status {
 	IPS_HW_OFFLOAD_BIT = 15,
 	IPS_HW_OFFLOAD = (1 << IPS_HW_OFFLOAD_BIT),
 
+	/* RouterOS swaps hardware offload and fastpath on the wire. */
+	IPS_FASTPATH_BIT = 16,
+	IPS_FASTPATH = (1 << IPS_FASTPATH_BIT),
+	IPS_HW_SKIP_BIT = 17,
+	IPS_HW_SKIP = (1 << IPS_HW_SKIP_BIT),
+	IPS_HW_DISABLE_BIT = 18,
+	IPS_HW_DISABLE = (1 << IPS_HW_DISABLE_BIT),
+	IPS_HW_TRAP_BIT = 19,
+	IPS_HW_TRAP = (1 << IPS_HW_TRAP_BIT),
+
 	/* Be careful here, modifying these bits can make things messy,
 	 * so don't let users modify them directly.
 	 */
 	IPS_UNCHANGEABLE_MASK = (IPS_NAT_DONE_MASK | IPS_NAT_MASK |
 				 IPS_EXPECTED | IPS_CONFIRMED | IPS_DYING |
 				 IPS_SEQ_ADJUST | IPS_TEMPLATE | IPS_UNTRACKED |
-				 IPS_OFFLOAD | IPS_HW_OFFLOAD),
+				 IPS_OFFLOAD | IPS_HW_OFFLOAD | IPS_HW_SKIP |
+				 IPS_HW_DISABLE | IPS_HW_TRAP),
 
-	__IPS_MAX_BIT = 16,
+	__IPS_MAX_BIT = 20,
 };
 
 /* Connection tracking event types */

@@ -164,9 +164,21 @@ nla_put_failure:
 	return -1;
 }
 
+/* RouterOS uses bit 15 for fastpath and bit 16 for hardware offload.
+ * The same permutation converts requests, masks and asynchronous events.
+ */
+static u32 ctnetlink_status_bits(u32 status)
+{
+	if (!IS_ENABLED(CONFIG_ROUTEROS_74_COMPAT))
+		return status;
+
+	return (status & ~(IPS_HW_OFFLOAD | IPS_FASTPATH)) |
+	       ((status & IPS_HW_OFFLOAD) << 1) | ((status & IPS_FASTPATH) >> 1);
+}
+
 static int ctnetlink_dump_status(struct sk_buff *skb, const struct nf_conn *ct)
 {
-	if (nla_put_be32(skb, CTA_STATUS, htonl(ct->status)))
+	if (nla_put_be32(skb, CTA_STATUS, htonl(ctnetlink_status_bits(ct->status))))
 		goto nla_put_failure;
 	return 0;
 
@@ -968,9 +980,9 @@ static int ctnetlink_filter_parse_status(struct ctnetlink_filter_u32 *status,
 					 const struct nlattr * const cda[])
 {
 	if (cda[CTA_STATUS]) {
-		status->val = ntohl(nla_get_be32(cda[CTA_STATUS]));
+		status->val = ctnetlink_status_bits(ntohl(nla_get_be32(cda[CTA_STATUS])));
 		if (cda[CTA_STATUS_MASK])
-			status->mask = ntohl(nla_get_be32(cda[CTA_STATUS_MASK]));
+			status->mask = ctnetlink_status_bits(ntohl(nla_get_be32(cda[CTA_STATUS_MASK])));
 		else
 			status->mask = status->val;
 
@@ -1911,7 +1923,7 @@ ctnetlink_parse_nat_setup(struct nf_conn *ct,
 static int
 ctnetlink_change_status(struct nf_conn *ct, const struct nlattr * const cda[])
 {
-	return nf_ct_change_status_common(ct, ntohl(nla_get_be32(cda[CTA_STATUS])));
+	return nf_ct_change_status_common(ct, ctnetlink_status_bits(ntohl(nla_get_be32(cda[CTA_STATUS]))));
 }
 
 static int
@@ -2800,7 +2812,7 @@ nla_put_failure:
 static int
 ctnetlink_update_status(struct nf_conn *ct, const struct nlattr * const cda[])
 {
-	unsigned int status = ntohl(nla_get_be32(cda[CTA_STATUS]));
+	unsigned int status = ctnetlink_status_bits(ntohl(nla_get_be32(cda[CTA_STATUS])));
 	unsigned long d = ct->status ^ status;
 
 	if (d & IPS_SEEN_REPLY && !(status & IPS_SEEN_REPLY))

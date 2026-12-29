@@ -416,7 +416,8 @@ static unsigned int ros_forward(void *priv, struct sk_buff *skb,
 		return NF_ACCEPT;
 
 	ct = nf_ct_get(skb, &info);
-	if (!ct || ct->status & (IPS_OFFLOAD | IPS_DYING))
+	if (!ct || ct->status & (IPS_OFFLOAD | IPS_DYING | IPS_HW_SKIP |
+				 IPS_HW_DISABLE | IPS_HW_TRAP))
 		return NF_ACCEPT;
 
 	/* An assured conntrack can outlive a rule change. An accepted reply
