@@ -1158,9 +1158,24 @@ static void airoha_ppe_foe_insert_entry(struct airoha_ppe *ppe,
 		if (ppe->cpu_init && !ros_ppe_wifi_enabled() &&
 		    (rx_wlan || airoha_foe_wifi_out(&e->data)))
 			continue;
+		/* Reserve a bridge counter only once the PPE reports a hot tuple.
+		 * Bridge leases have no conntrack owner and can run uncounted
+		 * when all IFC groups are busy, just like IPv6 bridge flows.
+		 */
+		if (e->bridge_expires && e->hash == 0xffff) {
+			int err = airoha_ifc_bind(ppe, e);
+
+			if (err && err != -ENOSPC) {
+				ppe->offload_errs++;
+				continue;
+			}
+		}
 		if (airoha_ifc_snapshot(ppe, e) ||
-		    airoha_ppe_foe_commit_entry(ppe, &e->data, hash, rx_wlan))
+		    airoha_ppe_foe_commit_entry(ppe, &e->data, hash, rx_wlan)) {
+			if (e->bridge_expires && e->hash == 0xffff)
+				airoha_ifc_release(ppe, e);
 			continue;
+		}
 		commit_done = true;
 		ppe->offload_adds++;
 		e->bind_id = ++ppe->bind_id;
@@ -1345,11 +1360,6 @@ void airoha_ppe_bridge_learn(struct airoha_ppe_dev *dev, struct sk_buff *skb,
 	e->rx_wlan = wifi_in;
 	e->wifi_peer = wifi_in && wifi_out;
 	e->bridge_expires = (jiffies + 30 * HZ) ?: 1;
-	if (airoha_ifc_bind(ppe, e)) {
-		ppe->offload_errs++;
-		kfree(e);
-		goto unlock;
-	}
 	ppe->bridge[slot] = e;
 	hlist_add_head(&e->list, &ppe->foe_flow[index]);
 	if (!timer_pending(&ppe->bridge_gc))
