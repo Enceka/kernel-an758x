@@ -5,6 +5,7 @@
  * Copyright (c) 2013 Scott Feldman <sfeldma@cumulusnetworks.com>
  */
 
+#include <linux/compat.h>
 #include <linux/errno.h>
 #include <linux/hex.h>
 #include <linux/if.h>
@@ -872,6 +873,15 @@ int bond_opt_tryset_rtnl(struct bonding *bond, unsigned int option, char *buf)
 
 	if (!rtnl_trylock())
 		return restart_syscall();
+	/* RouterOS resets these defaults even in modes that lack them. */
+	if (IS_ENABLED(CONFIG_ROUTEROS_74_COMPAT) && in_compat_syscall() &&
+	    ((option == BOND_OPT_ARP_INTERVAL && !bond->params.arp_interval &&
+	      sysfs_streq(buf, "0")) ||
+	     (option == BOND_OPT_AD_ACTOR_SYSTEM && BOND_MODE(bond) != BOND_MODE_8023AD &&
+	      sysfs_streq(buf, "00:00:00:00:00:00")))) {
+		rtnl_unlock();
+		return 0;
+	}
 	bond_opt_initstr(&optval, buf);
 	ret = __bond_opt_set_notify(bond, option, &optval);
 	rtnl_unlock();
@@ -1783,11 +1793,35 @@ err_no_cmd:
 
 }
 
+/* RouterOS releases the first member first, then immediately reopens
+ * it. Transfer the bond address before restoring that port's own MAC.
+ */
+static int bond_ros_release_addr(struct bonding *bond, struct net_device *dev)
+{
+	struct slave *leaving = bond_get_slave_by_dev(bond, dev);
+	struct sockaddr_storage addr = { .ss_family = ARPHRD_ETHER };
+	struct list_head *iter;
+	struct slave *other;
+
+	if (!leaving || bond->dev->type != ARPHRD_ETHER ||
+	    !ether_addr_equal(bond->dev->dev_addr, leaving->perm_hwaddr))
+		return 0;
+
+	bond_for_each_slave(bond, other, iter) {
+		if (other == leaving)
+			continue;
+		ether_addr_copy(addr.__data, other->perm_hwaddr);
+		return dev_set_mac_address(bond->dev, &addr, NULL);
+	}
+	return 0;
+}
+
 static int bond_option_slaves_set(struct bonding *bond,
 				  const struct bond_opt_value *newval)
 {
 	char command[IFNAMSIZ + 1] = { 0, };
 	struct net_device *dev;
+	bool restore_up;
 	char *ifname;
 	int ret;
 
@@ -1806,15 +1840,31 @@ static int bond_option_slaves_set(struct bonding *bond,
 		goto out;
 	}
 
+	restore_up = IS_ENABLED(CONFIG_ROUTEROS_74_COMPAT) &&
+		     in_compat_syscall() && netif_running(dev);
 	switch (command[0]) {
 	case '+':
+		if (restore_up && dev != bond->dev && !netdev_master_upper_dev_get(dev))
+			dev_close(dev);
 		slave_dbg(bond->dev, dev, "Enslaving interface\n");
 		ret = bond_enslave(bond->dev, dev, NULL);
+		/* bridge2 programs port state immediately after enslaving. */
+		if (!ret && restore_up && IS_BUILTIN(CONFIG_BONDING))
+			linkwatch_sync_dev(bond->dev);
+		if (ret && restore_up && !netif_running(dev))
+			dev_open(dev, NULL);
 		break;
 
 	case '-':
 		slave_dbg(bond->dev, dev, "Releasing interface\n");
+		if (restore_up) {
+			ret = bond_ros_release_addr(bond, dev);
+			if (ret)
+				break;
+		}
 		ret = bond_release(bond->dev, dev);
+		if (!ret && restore_up)
+			ret = dev_open(dev, NULL);
 		break;
 
 	default:

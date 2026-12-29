@@ -9,6 +9,7 @@
 #include <linux/ptp_clock_kernel.h>
 #include <linux/wireless.h>
 #include <linux/if_bridge.h>
+#include <net/bonding.h>
 #include <net/dsa_stubs.h>
 #include <net/netdev_lock.h>
 #include <net/wext.h>
@@ -720,6 +721,20 @@ EXPORT_SYMBOL(dev_load);
  *	'doing' part of this is dev_ifsioc above.
  */
 
+static bool ros_bond_missing(struct net *net, const char *name)
+{
+	const char *p;
+
+	if (strncmp(name, "bond", 4) || !name[4])
+		return false;
+	for (p = name + 4; *p; p++)
+		if (*p < '0' || *p > '9')
+			return false;
+
+	guard(rcu)();
+	return !dev_get_by_name_rcu(net, name);
+}
+
 /**
  *	dev_ioctl	-	network device ioctl
  *	@net: the applicable net namespace
@@ -779,6 +794,15 @@ int dev_ioctl(struct net *net, unsigned int cmd, struct ifreq *ifr,
 #endif
 	case SIOCGIFINDEX:
 	case SIOCGIFTXQLEN:
+		/* The 5.6 bonding module took devname= on first use. */
+		if (IS_ENABLED(CONFIG_ROUTEROS_74_COMPAT) &&
+		    IS_BUILTIN(CONFIG_BONDING) && in_compat_syscall() &&
+		    cmd == SIOCGIFINDEX && net_eq(net, &init_net) &&
+		    ros_bond_missing(net, ifr->ifr_name) && capable(CAP_NET_ADMIN)) {
+			ret = bond_create(net, ifr->ifr_name);
+			if (ret && ret != -EEXIST)
+				return ret;
+		}
 		dev_load(net, ifr->ifr_name);
 		rcu_read_lock();
 		ret = dev_ifsioc_locked(net, ifr, cmd);
