@@ -17,6 +17,8 @@
 
 #define NPU_EN7581_FIRMWARE_DATA		"airoha/en7581_npu_data.bin"
 #define NPU_EN7581_FIRMWARE_RV32		"airoha/en7581_npu_rv32.bin"
+#define NPU_EN7581_7916_FIRMWARE_DATA		"airoha/en7581_MT7916_npu_data.bin"
+#define NPU_EN7581_7916_FIRMWARE_RV32		"airoha/en7581_MT7916_npu_rv32.bin"
 #define NPU_EN7581_7996_FIRMWARE_DATA		"airoha/en7581_MT7996_npu_data.bin"
 #define NPU_EN7581_7996_FIRMWARE_RV32		"airoha/en7581_MT7996_npu_rv32.bin"
 #define NPU_AN7583_FIRMWARE_DATA		"airoha/an7583_npu_data.bin"
@@ -161,22 +163,24 @@ struct wlan_mbox_data {
 	DECLARE_FLEX_ARRAY(u8, d);
 };
 
+#define AIROHA_NPU_MBOX_SIZE	256
+
 static int airoha_npu_send_msg(struct airoha_npu *npu, int func_id,
 			       void *p, int size)
 {
 	u16 core = 0; /* FIXME */
 	u32 val, offset = core << 4;
-	dma_addr_t dma_addr;
 	int ret;
 
-	dma_addr = dma_map_single(npu->dev, p, size, DMA_BIDIRECTIONAL);
-	ret = dma_mapping_error(npu->dev, dma_addr);
-	if (ret)
-		return ret;
+	if (size <= 0 || size > AIROHA_NPU_MBOX_SIZE)
+		return -EINVAL;
 
+	/* All requests use mailbox zero, including atomic PPE updates. */
 	spin_lock_bh(&npu->cores[core].lock);
+	memcpy(npu->mbox_buf, p, size);
+	dma_wmb();
 
-	regmap_write(npu->regmap, REG_CR_MBQ0_CTRL(0) + offset, dma_addr);
+	regmap_write(npu->regmap, REG_CR_MBQ0_CTRL(0) + offset, npu->mbox_dma);
 	regmap_write(npu->regmap, REG_CR_MBQ0_CTRL(1) + offset, size);
 	regmap_read(npu->regmap, REG_CR_MBQ0_CTRL(2) + offset, &val);
 	regmap_write(npu->regmap, REG_CR_MBQ0_CTRL(2) + offset, val + 1);
@@ -190,9 +194,11 @@ static int airoha_npu_send_msg(struct airoha_npu *npu, int func_id,
 	if (!ret && FIELD_GET(MBOX_MSG_STATUS, val) != NPU_MBOX_SUCCESS)
 		ret = -EINVAL;
 
+	if (!ret) {
+		dma_rmb();
+		memcpy(p, npu->mbox_buf, size);
+	}
 	spin_unlock_bh(&npu->cores[core].lock);
-
-	dma_unmap_single(npu->dev, dma_addr, size, DMA_BIDIRECTIONAL);
 
 	return ret;
 }
@@ -216,6 +222,8 @@ static int airoha_npu_load_firmware(struct device *dev, void __iomem *addr,
 	}
 
 	memcpy_toio(addr, fw->data, fw->size);
+	if (of_property_read_bool(dev->of_node, "airoha,npu-mt7916-rx"))
+		dev_info(dev, "loaded %s (%zu bytes)\n", fw_name, fw->size);
 out:
 	release_firmware(fw);
 
@@ -228,6 +236,9 @@ airoha_npu_load_firmware_from_dts(struct device *dev, void __iomem *addr,
 {
 	const char *fw_names[2];
 	int ret;
+
+	if (of_property_count_strings(dev->of_node, "firmware-name") != ARRAY_SIZE(fw_names))
+		return dev_err_probe(dev, -EINVAL, "expected two firmware names\n");
 
 	ret = of_property_read_string_array(dev->of_node, "firmware-name",
 					    fw_names, ARRAY_SIZE(fw_names));
@@ -244,6 +255,17 @@ airoha_npu_load_firmware_from_dts(struct device *dev, void __iomem *addr,
 					fw_names[1],
 					NPU_EN7581_FIRMWARE_DATA_MAX_SIZE);
 }
+
+static const struct airoha_npu_soc_data mt7916_npu_fw = {
+	.fw_rv32 = {
+		.name = NPU_EN7581_7916_FIRMWARE_RV32,
+		.max_size = NPU_EN7581_FIRMWARE_RV32_MAX_SIZE,
+	},
+	.fw_data = {
+		.name = NPU_EN7581_7916_FIRMWARE_DATA,
+		.max_size = NPU_EN7581_FIRMWARE_DATA_MAX_SIZE,
+	},
+};
 
 static int airoha_npu_run_firmware(struct device *dev, void __iomem *base,
 				   struct resource *res)
@@ -265,6 +287,9 @@ static int airoha_npu_run_firmware(struct device *dev, void __iomem *base,
 	 */
 	if (of_find_property(dev->of_node, "firmware-name", NULL))
 		return airoha_npu_load_firmware_from_dts(dev, addr, base);
+
+	if (of_property_read_bool(dev->of_node, "airoha,npu-mt7916-rx"))
+		soc = &mt7916_npu_fw;
 
 	/* Load rv32 npu firmware */
 	ret = airoha_npu_load_firmware(dev, addr, soc->fw_rv32.name,
@@ -468,6 +493,12 @@ static int airoha_npu_wlan_msg_send(struct airoha_npu *npu, int ifindex,
 	struct wlan_mbox_data *wlan_data;
 	int err, len;
 
+	if ((unsigned int)data_len > AIROHA_NPU_MBOX_SIZE - sizeof(*wlan_data))
+		return -EMSGSIZE;
+	if (of_property_read_bool(npu->dev->of_node, "airoha,npu-mt7916-rx") &&
+	    func_id > WLAN_FUNC_SET_WAIT_HWNAT_INIT)
+		return -EOPNOTSUPP;
+
 	len = sizeof(*wlan_data) + data_len;
 	wlan_data = kzalloc(len, gfp);
 	if (!wlan_data)
@@ -490,6 +521,12 @@ static int airoha_npu_wlan_msg_get(struct airoha_npu *npu, int ifindex,
 {
 	struct wlan_mbox_data *wlan_data;
 	int err, len;
+
+	if ((unsigned int)data_len > AIROHA_NPU_MBOX_SIZE - sizeof(*wlan_data))
+		return -EMSGSIZE;
+	if (of_property_read_bool(npu->dev->of_node, "airoha,npu-mt7916-rx") &&
+	    func_id > WLAN_FUNC_GET_WAIT_MDC_LOCK_ADDRESS)
+		return -EOPNOTSUPP;
 
 	len = sizeof(*wlan_data) + data_len;
 	wlan_data = kzalloc(len, gfp);
@@ -742,8 +779,7 @@ static int airoha_npu_probe(struct platform_device *pdev)
 		return err;
 
 	if (of_property_read_bool(dev->of_node, "airoha,npu-mt7916-rx") &&
-	    (of_device_get_match_data(dev) != &en7581_npu_soc_data ||
-	     of_property_count_strings(dev->of_node, "firmware-name") != 2))
+	    of_device_get_match_data(dev) != &en7581_npu_soc_data)
 		return dev_err_probe(dev, -EINVAL, "invalid MT7916 firmware configuration\n");
 
 	irq = platform_get_irq(pdev, 0);
@@ -789,6 +825,11 @@ static int airoha_npu_probe(struct platform_device *pdev)
 	if (err)
 		return err;
 
+	npu->mbox_buf = dmam_alloc_coherent(dev, AIROHA_NPU_MBOX_SIZE,
+					    &npu->mbox_dma, GFP_KERNEL);
+	if (!npu->mbox_buf)
+		return -ENOMEM;
+
 	err = airoha_npu_run_firmware(dev, base, &res);
 	if (err)
 		return err;
@@ -810,10 +851,20 @@ static int airoha_npu_probe(struct platform_device *pdev)
 	regmap_write(npu->regmap, REG_CR_BOOT_TRIGGER, 0x1);
 	msleep(100);
 
-	if (!airoha_npu_wlan_msg_get(npu, 0, WLAN_FUNC_GET_WAIT_NPU_VERSION,
-				     &val, sizeof(val), GFP_KERNEL))
-		dev_info(dev, "NPU fw version: %0d.%d\n",
-			 (val >> 16) & 0xffff, val & 0xffff);
+	/* The MT7916 98K GET table ends at index 9, before VERSION. */
+	if (of_property_read_bool(dev->of_node, "airoha,npu-mt7916-rx")) {
+		err = airoha_npu_wlan_msg_get(npu, 0, WLAN_FUNC_GET_WAIT_NPU_SUPPORT_MAP,
+					      &val, sizeof(val), GFP_KERNEL);
+		if (!err)
+			dev_info(dev, "MT7916 98K support map: %#x\n", val);
+	} else {
+		err = airoha_npu_wlan_msg_get(npu, 0, WLAN_FUNC_GET_WAIT_NPU_VERSION,
+					      &val, sizeof(val), GFP_KERNEL);
+		if (!err)
+			dev_info(dev, "NPU fw version: %u.%u\n", val >> 16, val & 0xffff);
+	}
+	if (err)
+		dev_warn(dev, "NPU firmware query failed: %d\n", err);
 
 	platform_set_drvdata(pdev, npu);
 
@@ -831,6 +882,8 @@ module_platform_driver(airoha_npu_driver);
 
 MODULE_FIRMWARE(NPU_EN7581_FIRMWARE_DATA);
 MODULE_FIRMWARE(NPU_EN7581_FIRMWARE_RV32);
+MODULE_FIRMWARE(NPU_EN7581_7916_FIRMWARE_DATA);
+MODULE_FIRMWARE(NPU_EN7581_7916_FIRMWARE_RV32);
 MODULE_FIRMWARE(NPU_EN7581_7996_FIRMWARE_DATA);
 MODULE_FIRMWARE(NPU_EN7581_7996_FIRMWARE_RV32);
 MODULE_FIRMWARE(NPU_AN7583_FIRMWARE_DATA);

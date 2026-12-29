@@ -168,6 +168,9 @@ struct airoha_npu {
 	struct device *dev;
 	struct regmap *regmap;
 
+	void *mbox_buf;
+	dma_addr_t mbox_dma;
+
 	struct airoha_npu_core {
 		struct airoha_npu *npu;
 		/* protect concurrent npu memory accesses */
