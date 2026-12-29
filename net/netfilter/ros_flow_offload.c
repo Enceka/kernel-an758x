@@ -206,27 +206,25 @@ static int ros_control_set(void *data, u64 value)
 DEFINE_DEBUGFS_ATTRIBUTE(ros_control_fops, ros_control_get, ros_control_set, "%llu\n");
 DEFINE_DEBUGFS_ATTRIBUTE(ros_flush_fops, NULL, ros_control_set, "%llu\n");
 
-static int ros_config_show(struct seq_file *m, void *unused)
+void ros_ppe_config_show(struct seq_file *m)
 {
 	seq_printf(m, "offload_enable %u\n", READ_ONCE(ros_enabled));
 	seq_printf(m, "l2_offload %u\n", READ_ONCE(ros_ppe_l2));
 	seq_printf(m, "wifi_peer_offload %u\n", READ_ONCE(ros_wifi_peer));
 	seq_printf(m, "wifi_offload_enable %u\n", READ_ONCE(ros_wifi));
 	seq_printf(m, "filter_generation %u\n", READ_ONCE(ros_filter_gen));
-	return 0;
 }
-DEFINE_SHOW_ATTRIBUTE(ros_config);
 
-void ros_ppe_debugfs_init(struct dentry *dir)
+bool ros_ppe_debugfs_init(struct dentry *dir)
 {
 	if (!ros_ppe)
-		return;
+		return false;
 	debugfs_create_file("offload_enable", 0600, dir, &ros_enabled, &ros_control_fops);
 	debugfs_create_file("l2_offload", 0600, dir, &ros_ppe_l2, &ros_control_fops);
 	debugfs_create_file("wifi_peer_offload", 0600, dir, &ros_wifi_peer, &ros_control_fops);
 	debugfs_create_file("wifi_offload_enable", 0600, dir, &ros_wifi, &ros_control_fops);
 	debugfs_create_file("flush", 0200, dir, NULL, &ros_flush_fops);
-	debugfs_create_file("config", 0444, dir, NULL, &ros_config_fops);
+	return true;
 }
 #endif
 

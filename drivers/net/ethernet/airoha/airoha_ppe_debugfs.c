@@ -5,6 +5,8 @@
  */
 
 #include "airoha_eth.h"
+#include "airoha_regs.h"
+#include "airoha_wed.h"
 
 static void airoha_debugfs_ppe_print_tuple(struct seq_file *m,
 					   void *src_addr, void *dest_addr,
@@ -62,14 +64,13 @@ static int airoha_ppe_debugfs_foe_show(struct seq_file *m, void *private,
 		u16 *src_port = NULL, *dest_port = NULL;
 		struct airoha_foe_mac_info_common *l2;
 		unsigned char h_source[ETH_ALEN] = {};
-		struct airoha_foe_stats64 stats = {};
+		struct airoha_foe_sample sample = {};
 		unsigned char h_dest[ETH_ALEN];
-		struct airoha_foe_entry *hwe;
+		struct airoha_foe_entry entry, *hwe = &entry;
 		u32 type, state, ib2, data;
 		bool ipv6 = false;
 
-		hwe = airoha_ppe_foe_get_entry(ppe, i);
-		if (!hwe)
+		if (!airoha_ppe_sample(ppe, i, &entry, &sample))
 			continue;
 
 		state = FIELD_GET(AIROHA_FOE_IB1_BIND_STATE, hwe->ib1);
@@ -144,18 +145,20 @@ static int airoha_ppe_debugfs_foe_show(struct seq_file *m, void *private,
 				cpu_to_be16(hwe->ipv4.l2.src_mac_lo);
 		}
 
-		airoha_ppe_foe_entry_get_stats(ppe, i, &stats);
-
 		*((__be32 *)h_dest) = cpu_to_be32(l2->dest_mac_hi);
 		*((__be16 *)&h_dest[4]) = cpu_to_be16(l2->dest_mac_lo);
-		*((__be32 *)h_source) = cpu_to_be32(l2->src_mac_hi);
+		if (sample.bridge && sample.bind_id)
+			ether_addr_copy(h_source, sample.source);
+		else
+			*((__be32 *)h_source) = cpu_to_be32(l2->src_mac_hi);
 
-		seq_printf(m, " eth=%pM->%pM etype=%04x data=%08x"
-			      " vlan=%d,%d ib1=%08x ib2=%08x"
-			      " packets=%llu bytes=%llu\n",
+		seq_printf(m, " eth=%pM->%pM etype=%04x data=%08x vlan=%d,%d ib1=%08x ib2=%08x",
 			   h_source, h_dest, l2->etype, data,
-			   l2->vlan1, l2->vlan2, hwe->ib1, ib2,
-			   stats.packets, stats.bytes);
+			   l2->vlan1, l2->vlan2, hwe->ib1, ib2);
+		seq_printf(m, " packets=%llu bytes=%llu wifi=%u rx_wlan=%u",
+			   sample.stats.packets, sample.stats.bytes, sample.wifi, sample.rx_wlan);
+		seq_printf(m, " l2=%u wifi_peer=%u accounted=%u bind_id=%u\n",
+			   sample.bridge, sample.wifi_peer, sample.accounted, sample.bind_id);
 	}
 
 	return 0;
@@ -173,11 +176,59 @@ static int airoha_ppe_debugfs_foe_bind_show(struct seq_file *m, void *private)
 }
 DEFINE_SHOW_ATTRIBUTE(airoha_ppe_debugfs_foe_bind);
 
+DEFINE_SHOW_ATTRIBUTE(airoha_ppe_stats);
+
+static int airoha_config_show(struct seq_file *m, void *unused)
+{
+	struct airoha_ppe *ppe = m->private;
+
+	ros_ppe_config_show(m);
+	seq_printf(m, "wed0 %u\nwed1 %u\n", airoha_wed_is_active(ppe->eth, 0),
+		   airoha_wed_is_active(ppe->eth, 1));
+	seq_printf(m, "ifc_enabled %u\n", READ_ONCE(ppe->ifc_enabled));
+	seq_printf(m, "ifc_ports 0x%08x\n", airoha_fe_rr(ppe->eth, REG_FE_IFC_PORT_EN));
+	return 0;
+}
+DEFINE_SHOW_ATTRIBUTE(airoha_config);
+
+static int airoha_min_get(void *data, u64 *val)
+{
+	struct airoha_ppe *ppe = data;
+
+	if (!READ_ONCE(ppe->hw_initialized))
+		return -ENODEV;
+	*val = airoha_fe_get(ppe->eth, REG_PPE_BIND_RATE(0), PPE_BIND_RATE_BIND_MASK);
+	return 0;
+}
+
+static int airoha_min_set(void *data, u64 val)
+{
+	struct airoha_ppe *ppe = data;
+	int i;
+
+	if (!val || val > 1000)
+		return -EINVAL;
+	guard(mutex)(&flow_offload_mutex);
+	if (!ppe->hw_initialized)
+		return -ENODEV;
+	for (i = 0; i < ppe->eth->soc->num_ppe; i++)
+		airoha_fe_rmw(ppe->eth, REG_PPE_BIND_RATE(i),
+			      PPE_BIND_RATE_L2B_BIND_MASK | PPE_BIND_RATE_BIND_MASK,
+			      FIELD_PREP(PPE_BIND_RATE_L2B_BIND_MASK, val) |
+			      FIELD_PREP(PPE_BIND_RATE_BIND_MASK, val));
+	return 0;
+}
+DEFINE_DEBUGFS_ATTRIBUTE(airoha_min_fops, airoha_min_get, airoha_min_set, "%llu\n");
+
 int airoha_ppe_debugfs_init(struct airoha_ppe *ppe)
 {
 	ppe->debugfs_dir = debugfs_create_dir("ppe", NULL);
-	if (ppe->cpu_init)
-		ros_ppe_debugfs_init(ppe->debugfs_dir);
+	if (ppe->cpu_init && ros_ppe_debugfs_init(ppe->debugfs_dir)) {
+		debugfs_create_file("stats", 0444, ppe->debugfs_dir, ppe, &airoha_ppe_stats_fops);
+		debugfs_create_file("config", 0444, ppe->debugfs_dir, ppe, &airoha_config_fops);
+		debugfs_create_file("offload_min_pkts", 0600, ppe->debugfs_dir, ppe,
+				    &airoha_min_fops);
+	}
 	debugfs_create_file("entries", 0444, ppe->debugfs_dir, ppe,
 			    &airoha_ppe_debugfs_foe_all_fops);
 	debugfs_create_file("bind", 0444, ppe->debugfs_dir, ppe,

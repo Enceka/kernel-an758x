@@ -546,6 +546,7 @@ struct airoha_flow_table_entry {
 	struct ethhdr bridge_eth;
 	bool rx_wlan;
 	bool wifi_peer;
+	u32 bind_id;
 	int ingress_ifindex;
 	int egress_ifindex;
 	struct airoha_foe_stats64 stats;
@@ -755,6 +756,10 @@ struct airoha_ppe {
 	/* IPv6 leases have no IPv4 IFC owner. Track both families here. */
 	struct airoha_flow_table_entry *bridge[16];
 	struct timer_list bridge_gc;
+	u32 bind_id;
+	u64 offload_adds;
+	u64 offload_dels;
+	u64 offload_errs;
 	bool ifc_enabled;
 	u32 ifc_added_ports;
 	bool cpu_init;
@@ -885,8 +890,20 @@ int airoha_ppe_init(struct airoha_eth *eth);
 void airoha_ppe_deinit(struct airoha_eth *eth);
 void airoha_ppe_init_upd_mem(struct airoha_gdm_dev *dev, const u8 *addr);
 u32 airoha_ppe_get_total_num_entries(struct airoha_ppe *ppe);
-struct airoha_foe_entry *airoha_ppe_foe_get_entry(struct airoha_ppe *ppe,
-						  u32 hash);
+struct airoha_foe_sample {
+	struct airoha_foe_stats64 stats;
+	u32 bind_id;
+	bool bridge;
+	bool wifi_peer;
+	bool wifi;
+	bool rx_wlan;
+	bool accounted;
+	u8 source[ETH_ALEN];
+};
+
+bool airoha_ppe_sample(struct airoha_ppe *ppe, u32 hash, struct airoha_foe_entry *entry,
+		       struct airoha_foe_sample *sample);
+int airoha_ppe_stats_show(struct seq_file *m, void *unused);
 void airoha_ppe_foe_entry_get_stats(struct airoha_ppe *ppe, u32 hash,
 				    struct airoha_foe_stats64 *stats);
 

@@ -16,10 +16,12 @@ enum {
 
 #if IS_BUILTIN(CONFIG_ROS_FLOW_OFFLOAD) && IS_BUILTIN(CONFIG_NET_AIROHA) && \
 	IS_BUILTIN(CONFIG_BRIDGE)
-void ros_ppe_debugfs_init(struct dentry *dir);
+bool ros_ppe_debugfs_init(struct dentry *dir);
+void ros_ppe_config_show(struct seq_file *m);
 bool ros_ppe_wifi_enabled(void);
 #else
-static inline void ros_ppe_debugfs_init(struct dentry *dir) { }
+static inline bool ros_ppe_debugfs_init(struct dentry *dir) { return false; }
+static inline void ros_ppe_config_show(struct seq_file *m) { }
 static inline bool ros_ppe_wifi_enabled(void) { return true; }
 #endif
 
