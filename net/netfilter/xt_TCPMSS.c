@@ -6,6 +6,7 @@
  * Copyright (C) 2007 Patrick McHardy <kaber@trash.net>
  */
 #define pr_fmt(fmt) KBUILD_MODNAME ": " fmt
+#include <linux/unaligned.h>
 #include <linux/module.h>
 #include <linux/skbuff.h>
 #include <linux/ip.h>
@@ -183,7 +184,7 @@ tcpmss_mangle_packet(struct sk_buff *skb,
 	opt[2] = (newmss & 0xff00) >> 8;
 	opt[3] = newmss & 0x00ff;
 
-	inet_proto_csum_replace4(&tcph->check, skb, 0, *((__be32 *)opt), false);
+	inet_proto_csum_replace4(&tcph->check, skb, 0, get_unaligned((__be32 *)opt), false);
 
 	oldval = ((__be16 *)tcph)[6];
 	tcph->doff += TCPOLEN_MSS/4;
@@ -195,6 +196,7 @@ tcpmss_mangle_packet(struct sk_buff *skb,
 static unsigned int
 tcpmss_tg4(struct sk_buff *skb, const struct xt_action_param *par)
 {
+	const struct xt_tcpmss_info *info = par->targinfo;
 	struct iphdr *iph = ip_hdr(skb);
 	__be16 newlen;
 	int ret;
@@ -211,13 +213,15 @@ tcpmss_tg4(struct sk_buff *skb, const struct xt_action_param *par)
 		csum_replace2(&iph->check, iph->tot_len, newlen);
 		iph->tot_len = newlen;
 	}
-	return XT_CONTINUE;
+	return !IS_ENABLED(CONFIG_ROUTEROS_74_COMPAT) || info->passthrough ?
+		XT_CONTINUE : NF_ACCEPT;
 }
 
 #if IS_ENABLED(CONFIG_IP6_NF_IPTABLES)
 static unsigned int
 tcpmss_tg6(struct sk_buff *skb, const struct xt_action_param *par)
 {
+	const struct xt_tcpmss_info *info = par->targinfo;
 	struct ipv6hdr *ipv6h = ipv6_hdr(skb);
 	u8 nexthdr;
 	__be16 frag_off, oldlen, newlen;
@@ -243,7 +247,8 @@ tcpmss_tg6(struct sk_buff *skb, const struct xt_action_param *par)
 					     (__force __wsum)newlen);
 		ipv6h->payload_len = newlen;
 	}
-	return XT_CONTINUE;
+	return !IS_ENABLED(CONFIG_ROUTEROS_74_COMPAT) || info->passthrough ?
+		XT_CONTINUE : NF_ACCEPT;
 }
 #endif
 

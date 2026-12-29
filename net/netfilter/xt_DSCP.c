@@ -26,21 +26,32 @@ MODULE_ALIAS("ip6t_TOS");
 
 #define XT_DSCP_ECN_MASK	3u
 
+static u8 dscp_value(const struct sk_buff *skb, u8 value)
+{
+	if (value == XT_DSCP_FROM_PRIORITY)
+		return skb->priority & XT_DSCP_MAX;
+	if (value == XT_DSCP_HIGH_3_BITS_FROM_PRIORITY)
+		return (skb->priority & 7) << 3;
+	return value;
+}
+
 static unsigned int
 dscp_tg(struct sk_buff *skb, const struct xt_action_param *par)
 {
 	const struct xt_DSCP_info *dinfo = par->targinfo;
 	u_int8_t dscp = ipv4_get_dsfield(ip_hdr(skb)) >> XT_DSCP_SHIFT;
+	u8 value = dscp_value(skb, dinfo->dscp);
 
-	if (dscp != dinfo->dscp) {
+	if (dscp != value) {
 		if (skb_ensure_writable(skb, sizeof(struct iphdr)))
 			return NF_DROP;
 
 		ipv4_change_dsfield(ip_hdr(skb), XT_DSCP_ECN_MASK,
-				    dinfo->dscp << XT_DSCP_SHIFT);
+				    value << XT_DSCP_SHIFT);
 
 	}
-	return XT_CONTINUE;
+	return !IS_ENABLED(CONFIG_ROUTEROS_74_COMPAT) || dinfo->passthrough ?
+		XT_CONTINUE : NF_ACCEPT;
 }
 
 static unsigned int
@@ -48,22 +59,26 @@ dscp_tg6(struct sk_buff *skb, const struct xt_action_param *par)
 {
 	const struct xt_DSCP_info *dinfo = par->targinfo;
 	u_int8_t dscp = ipv6_get_dsfield(ipv6_hdr(skb)) >> XT_DSCP_SHIFT;
+	u8 value = dscp_value(skb, dinfo->dscp);
 
-	if (dscp != dinfo->dscp) {
+	if (dscp != value) {
 		if (skb_ensure_writable(skb, sizeof(struct ipv6hdr)))
 			return NF_DROP;
 
 		ipv6_change_dsfield(ipv6_hdr(skb), XT_DSCP_ECN_MASK,
-				    dinfo->dscp << XT_DSCP_SHIFT);
+				    value << XT_DSCP_SHIFT);
 	}
-	return XT_CONTINUE;
+	return !IS_ENABLED(CONFIG_ROUTEROS_74_COMPAT) || dinfo->passthrough ?
+		XT_CONTINUE : NF_ACCEPT;
 }
 
 static int dscp_tg_check(const struct xt_tgchk_param *par)
 {
 	const struct xt_DSCP_info *info = par->targinfo;
 
-	if (info->dscp > XT_DSCP_MAX)
+	if (info->dscp > XT_DSCP_MAX &&
+	    info->dscp != XT_DSCP_FROM_PRIORITY &&
+	    info->dscp != XT_DSCP_HIGH_3_BITS_FROM_PRIORITY)
 		return -EDOM;
 	return 0;
 }
