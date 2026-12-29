@@ -176,6 +176,8 @@ DEFINE_SHOW_ATTRIBUTE(airoha_ppe_debugfs_foe_bind);
 int airoha_ppe_debugfs_init(struct airoha_ppe *ppe)
 {
 	ppe->debugfs_dir = debugfs_create_dir("ppe", NULL);
+	if (ppe->cpu_init)
+		ros_ppe_debugfs_init(ppe->debugfs_dir);
 	debugfs_create_file("entries", 0444, ppe->debugfs_dir, ppe,
 			    &airoha_ppe_debugfs_foe_all_fops);
 	debugfs_create_file("bind", 0444, ppe->debugfs_dir, ppe,

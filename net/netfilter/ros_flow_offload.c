@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /* Opt-in RouterOS flow offload for AN7581 Ethernet ports. */
+#include <linux/debugfs.h>
 #include <linux/init.h>
 #include <linux/if_bridge.h>
 #include <linux/netfilter_bridge.h>
@@ -17,7 +18,8 @@
 #include <net/netfilter/nf_tables_ipv4.h>
 #include <net/netfilter/nf_tables_ipv6.h>
 
-static bool ros_ppe __initdata;
+static bool ros_ppe;
+static bool ros_enabled = true;
 static DEFINE_MUTEX(ros_filter_lock);
 static u32 ros_filter_gen;
 
@@ -38,6 +40,9 @@ static struct nft_flowtable ros_ft = {
 #if IS_BUILTIN(CONFIG_NET_AIROHA) && IS_BUILTIN(CONFIG_BRIDGE)
 static struct airoha_ppe_dev __rcu *ros_bridge_ppe;
 static bool ros_ppe_l2;
+static bool ros_wifi_peer;
+static bool ros_wifi = true;
+static bool ros_fdb_registered;
 
 static int __init ros_ppe_l2_setup(char *arg)
 {
@@ -45,17 +50,23 @@ static int __init ros_ppe_l2_setup(char *arg)
 }
 __setup("ros_ppe_l2=", ros_ppe_l2_setup);
 
-static void ros_bridge_flush(void)
+static void ros_bridge_flush(bool peers_only)
 {
 	rcu_read_lock();
-	airoha_ppe_bridge_flush(rcu_dereference(ros_bridge_ppe));
+	airoha_ppe_bridge_flush(rcu_dereference(ros_bridge_ppe), peers_only);
 	rcu_read_unlock();
+}
+
+void ros_bridge_changed(void)
+{
+	if (rcu_access_pointer(ros_bridge_ppe))
+		ros_bridge_flush(false);
 }
 
 static int ros_fdb_event(struct notifier_block *nb, unsigned long event, void *ptr)
 {
 	if (event == SWITCHDEV_FDB_DEL_TO_DEVICE)
-		ros_bridge_flush();
+		ros_bridge_flush(false);
 	return NOTIFY_DONE;
 }
 
@@ -80,44 +91,53 @@ static unsigned int ros_bridge_forward(void *priv, struct sk_buff *skb,
 	struct airoha_ppe_dev *ppe = rcu_dereference(ros_bridge_ppe);
 	struct net_device *br;
 	bool wifi_in, wifi_out;
+	u32 generation;
 
-	if (!ppe || !READ_ONCE(ros_filter_gen) || !in || !out || in == out ||
+	if (!ppe || !READ_ONCE(ros_filter_gen) || !READ_ONCE(ros_enabled) ||
+	    !READ_ONCE(ros_ppe_l2) || !in || !out ||
 	    skb->mark || skb_nfct(skb) || !is_valid_ether_addr(eth_hdr(skb)->h_dest))
 		return NF_ACCEPT;
+	generation = READ_ONCE(ppe->bridge_gen);
 	wifi_in = str_has_prefix(in->name, "wifi");
 	wifi_out = str_has_prefix(out->name, "wifi");
-	if (wifi_in == wifi_out || !ros_port_attached(in) || !ros_port_attached(out))
+	if ((wifi_in || wifi_out) && !READ_ONCE(ros_wifi))
+		return NF_ACCEPT;
+	if (wifi_in && wifi_out && !READ_ONCE(ros_wifi_peer))
+		return NF_ACCEPT;
+	if (in == out && (!wifi_in || !br_port_flag_is_set(in, BR_HAIRPIN_MODE)))
+		return NF_ACCEPT;
+	if ((!wifi_in && !str_has_prefix(in->name, "ether")) ||
+	    (!wifi_out && !str_has_prefix(out->name, "ether")) ||
+	    !ros_port_attached(in) || !ros_port_attached(out))
 		return NF_ACCEPT;
 	br = netdev_master_upper_dev_get_rcu(in);
 	if (!br || !netif_is_bridge_master(br) || br_vlan_enabled(br) ||
 	    br != netdev_master_upper_dev_get_rcu(out) ||
-	    br_port_flag_is_set(in, BR_ISOLATED) ||
-	    br_port_flag_is_set(out, BR_ISOLATED))
+	    br_port_flag_is_set(in, BR_ISOLATED | BR_PORT_LOCKED) ||
+	    br_port_flag_is_set(out, BR_ISOLATED | BR_PORT_LOCKED) ||
+	    !br_port_has_fdb_rcu(in, eth_hdr(skb)->h_source) ||
+	    !br_port_has_fdb_rcu(out, eth_hdr(skb)->h_dest))
 		return NF_ACCEPT;
 
-	airoha_ppe_bridge_learn(ppe, skb, out);
+	airoha_ppe_bridge_learn(ppe, skb, out, wifi_in, wifi_out, generation);
 	return NF_ACCEPT;
 }
 #else
-static inline void ros_bridge_flush(void) { }
+static inline void ros_bridge_flush(bool peers_only) { }
 #endif
 
-void ros_flow_filter_changed(struct net *net)
+static void ros_invalidate(void)
 {
-	u32 gen;
+	u32 gen = ros_filter_gen;
 
-	if (!net_eq(net, &init_net))
-		return;
-
-	mutex_lock(&ros_filter_lock);
-	gen = ros_filter_gen;
+	lockdep_assert_held(&ros_filter_lock);
 	if (gen) {
 		/* Drain packets that passed the previous FORWARD policy before
 		 * invalidating both ingress shortcuts and their PPE entries.
 		 */
 		WRITE_ONCE(ros_filter_gen, 0);
 		synchronize_net();
-		ros_bridge_flush();
+		ros_bridge_flush(false);
 		nf_flow_table_gc_cleanup(&ros_ft.data, NULL);
 		/* GC skips flows with a pending hardware add or stats request.
 		 * Revisit them after the first pass has drained those workers.
@@ -125,9 +145,90 @@ void ros_flow_filter_changed(struct net *net)
 		nf_flow_table_gc_cleanup(&ros_ft.data, NULL);
 		WRITE_ONCE(ros_filter_gen, gen + 1 ?: 1);
 	}
+}
+
+void ros_flow_filter_changed(struct net *net)
+{
+	if (!net_eq(net, &init_net))
+		return;
+
+	mutex_lock(&ros_filter_lock);
+	ros_invalidate();
 	mutex_unlock(&ros_filter_lock);
 }
 EXPORT_SYMBOL_GPL(ros_flow_filter_changed);
+
+#if IS_BUILTIN(CONFIG_NET_AIROHA) && IS_BUILTIN(CONFIG_BRIDGE)
+bool ros_ppe_wifi_enabled(void)
+{
+	return READ_ONCE(ros_wifi);
+}
+
+static int ros_control_get(void *data, u64 *value)
+{
+	bool *flag = data;
+
+	*value = READ_ONCE(*flag);
+	return 0;
+}
+
+static int ros_control_set(void *data, u64 value)
+{
+	bool *flag = data;
+
+	if (value > 1 || (!flag && !value))
+		return -EINVAL;
+	guard(mutex)(&ros_filter_lock);
+	if (!ros_filter_gen)
+		return -ENODEV;
+	if (!flag) {
+		ros_invalidate();
+		return 0;
+	}
+	if (value == *flag)
+		return 0;
+	if (flag == &ros_ppe_l2 || flag == &ros_wifi_peer) {
+		if (!ros_fdb_registered)
+			return -EOPNOTSUPP;
+		WRITE_ONCE(*flag, value);
+		if (!value) {
+			synchronize_net();
+			ros_bridge_flush(flag == &ros_wifi_peer);
+		}
+	} else {
+		WRITE_ONCE(*flag, value);
+		/* The routed table holds both directions of a connection. */
+		if (!value)
+			ros_invalidate();
+	}
+	return 0;
+}
+DEFINE_DEBUGFS_ATTRIBUTE(ros_control_fops, ros_control_get, ros_control_set, "%llu\n");
+DEFINE_DEBUGFS_ATTRIBUTE(ros_flush_fops, NULL, ros_control_set, "%llu\n");
+
+static int ros_config_show(struct seq_file *m, void *unused)
+{
+	seq_printf(m, "offload_enable %u\n", READ_ONCE(ros_enabled));
+	seq_printf(m, "l2_offload %u\n", READ_ONCE(ros_ppe_l2));
+	seq_printf(m, "wifi_peer_offload %u\n", READ_ONCE(ros_wifi_peer));
+	seq_printf(m, "wifi_offload_enable %u\n", READ_ONCE(ros_wifi));
+	seq_printf(m, "filter_generation %u\n", READ_ONCE(ros_filter_gen));
+	return 0;
+}
+DEFINE_SHOW_ATTRIBUTE(ros_config);
+
+void ros_ppe_debugfs_init(struct dentry *dir)
+{
+	if (!ros_ppe)
+		return;
+	debugfs_create_file("offload_enable", 0600, dir, &ros_enabled, &ros_control_fops);
+	debugfs_create_file("l2_offload", 0600, dir, &ros_ppe_l2, &ros_control_fops);
+	debugfs_create_file("wifi_peer_offload", 0600, dir, &ros_wifi_peer, &ros_control_fops);
+	debugfs_create_file("wifi_offload_enable", 0600, dir, &ros_wifi, &ros_control_fops);
+	debugfs_create_file("flush", 0200, dir, NULL, &ros_flush_fops);
+	debugfs_create_file("config", 0444, dir, NULL, &ros_config_fops);
+}
+#endif
 
 struct ros_port {
 	struct nft_hook hook;
@@ -172,7 +273,7 @@ static int ros_add_port(struct net_device *dev, bool provider)
 	}
 
 #if IS_BUILTIN(CONFIG_NET_AIROHA) && IS_BUILTIN(CONFIG_BRIDGE)
-	if (provider && ros_ppe_l2)
+	if (provider && ros_fdb_registered)
 		rcu_assign_pointer(ros_bridge_ppe, airoha_ppe_bridge_start(dev));
 #endif
 	list_add(&port->ingress.list, &port->hook.ops_list);
@@ -191,18 +292,19 @@ static void ros_remove_port(struct net_device *dev)
 		if (port->ingress.dev != dev)
 			continue;
 
+		list_del_rcu(&port->hook.list);
 #if IS_BUILTIN(CONFIG_NET_AIROHA) && IS_BUILTIN(CONFIG_BRIDGE)
 		if (port->provider) {
 			struct airoha_ppe_dev *ppe;
 
 			ppe = rcu_replace_pointer(ros_bridge_ppe, NULL, lockdep_rtnl_is_held());
 			synchronize_net();
-			airoha_ppe_bridge_flush(ppe);
+			airoha_ppe_bridge_flush(ppe, false);
 		} else {
-			ros_bridge_flush();
+			synchronize_net();
+			ros_bridge_flush(false);
 		}
 #endif
-		list_del_rcu(&port->hook.list);
 		nf_unregister_net_hook(&init_net, &port->ingress);
 		synchronize_net();
 		nf_flow_table_cleanup(dev);
@@ -224,8 +326,9 @@ static int ros_port_event(struct notifier_block *nb, unsigned long event, void *
 
 	if (!net_eq(dev_net(dev), &init_net))
 		return NOTIFY_DONE;
-	if (event == NETDEV_CHANGEUPPER || event == NETDEV_CHANGEADDR)
-		ros_bridge_flush();
+	if (event == NETDEV_CHANGEUPPER || event == NETDEV_CHANGEADDR ||
+	    event == NETDEV_CHANGENAME)
+		ros_bridge_flush(false);
 	if (event == NETDEV_DOWN || event == NETDEV_UNREGISTER) {
 		ros_remove_port(dev);
 		return NOTIFY_DONE;
@@ -237,6 +340,13 @@ static int ros_port_event(struct notifier_block *nb, unsigned long event, void *
 	if (str_has_prefix(dev->name, "wifi") &&
 	    dev->netdev_ops->ndo_fill_forward_path) {
 		provider = false;
+		goto attach;
+	}
+	/* CU has no GDM4. Use its DSA conduit as the single PPE provider. */
+	if (of_machine_is_compatible("fiberhome,hg5585f-cu") &&
+	    of_device_is_compatible(node, "airoha,eth-mac") &&
+	    !of_property_read_u32(node, "reg", &id) && id == 1) {
+		provider = true;
 		goto attach;
 	}
 	if (of_property_read_string(node, "ros-name", &name) ||
@@ -270,7 +380,7 @@ static unsigned int ros_forward(void *priv, struct sk_buff *skb,
 	enum ip_conntrack_dir dir;
 	u8 proto;
 
-	if (!gen || skb->mark)
+	if (!gen || !READ_ONCE(ros_enabled) || skb->mark)
 		return NF_ACCEPT;
 
 	ct = nf_ct_get(skb, &info);
@@ -363,8 +473,9 @@ static int __init ros_flow_init(void)
 		return err;
 
 #if IS_BUILTIN(CONFIG_NET_AIROHA) && IS_BUILTIN(CONFIG_BRIDGE)
-	if (ros_ppe_l2 && register_switchdev_notifier(&ros_fdb_nb))
-		ros_ppe_l2 = false;
+	ros_fdb_registered = !register_switchdev_notifier(&ros_fdb_nb);
+	ros_ppe_l2 &= ros_fdb_registered;
+	ros_wifi_peer = ros_ppe_l2;
 #endif
 	err = register_netdevice_notifier(&ros_port_nb);
 	if (err)
@@ -380,7 +491,7 @@ static int __init ros_flow_init(void)
 	unregister_netdevice_notifier(&ros_port_nb);
 free:
 #if IS_BUILTIN(CONFIG_NET_AIROHA) && IS_BUILTIN(CONFIG_BRIDGE)
-	if (ros_ppe_l2)
+	if (ros_fdb_registered)
 		unregister_switchdev_notifier(&ros_fdb_nb);
 #endif
 	nf_flow_table_free(&ros_ft.data);

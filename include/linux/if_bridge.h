@@ -207,6 +207,13 @@ struct net_device *br_fdb_find_port(const struct net_device *br_dev,
 				    __u16 vid);
 void br_fdb_clear_offload(const struct net_device *dev, u16 vid);
 bool br_port_flag_is_set(const struct net_device *dev, unsigned long flag);
+bool br_port_has_fdb_rcu(const struct net_device *dev, const u8 *addr);
+#if IS_BUILTIN(CONFIG_ROS_FLOW_OFFLOAD) && IS_BUILTIN(CONFIG_NET_AIROHA) && \
+	IS_BUILTIN(CONFIG_BRIDGE)
+void ros_bridge_changed(void);
+#else
+static inline void ros_bridge_changed(void) { }
+#endif
 u8 br_port_get_stp_state(const struct net_device *dev);
 clock_t br_get_ageing_time(const struct net_device *br_dev);
 #else

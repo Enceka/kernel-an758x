@@ -938,6 +938,7 @@ int br_vlan_filter_toggle(struct net_bridge *br, unsigned long val,
 		return err;
 	}
 
+	ros_bridge_changed();
 	br_manage_promisc(br);
 	recalculate_group_addr(br);
 	br_recalculate_fwd_mask(br);

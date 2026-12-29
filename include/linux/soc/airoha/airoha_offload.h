@@ -14,7 +14,17 @@ enum {
 	PPE_CPU_REASON_HIT_UNBIND_RATE_REACHED = 0x0f,
 };
 
+#if IS_BUILTIN(CONFIG_ROS_FLOW_OFFLOAD) && IS_BUILTIN(CONFIG_NET_AIROHA) && \
+	IS_BUILTIN(CONFIG_BRIDGE)
+void ros_ppe_debugfs_init(struct dentry *dir);
+bool ros_ppe_wifi_enabled(void);
+#else
+static inline void ros_ppe_debugfs_init(struct dentry *dir) { }
+static inline bool ros_ppe_wifi_enabled(void) { return true; }
+#endif
+
 struct airoha_ppe_dev {
+	u32 bridge_gen;
 	struct {
 		int (*setup_tc_block_cb)(struct airoha_ppe_dev *dev,
 					 void *type_data);
@@ -28,9 +38,10 @@ struct airoha_ppe_dev {
 
 #if (IS_BUILTIN(CONFIG_NET_AIROHA) || IS_MODULE(CONFIG_NET_AIROHA))
 struct airoha_ppe_dev *airoha_ppe_bridge_start(struct net_device *dev);
-void airoha_ppe_bridge_flush(struct airoha_ppe_dev *dev);
+void airoha_ppe_bridge_flush(struct airoha_ppe_dev *dev, bool peers_only);
 void airoha_ppe_bridge_learn(struct airoha_ppe_dev *dev, struct sk_buff *skb,
-			     struct net_device *out);
+			     struct net_device *out, bool wifi_in, bool wifi_out,
+			     u32 generation);
 struct airoha_ppe_dev *airoha_ppe_get_dev(struct device *dev);
 void airoha_ppe_put_dev(struct airoha_ppe_dev *dev);
 

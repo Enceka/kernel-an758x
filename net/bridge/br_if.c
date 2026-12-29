@@ -752,6 +752,9 @@ void br_port_flags_change(struct net_bridge_port *p, unsigned long mask)
 {
 	struct net_bridge *br = p->br;
 
+	if (mask & (BR_ISOLATED | BR_HAIRPIN_MODE | BR_PORT_LOCKED))
+		ros_bridge_changed();
+
 	if (mask & BR_AUTO_MASK)
 		nbp_update_port_count(br);
 

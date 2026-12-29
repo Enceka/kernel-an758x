@@ -260,6 +260,19 @@ struct net_device *br_fdb_find_port(const struct net_device *br_dev,
 }
 EXPORT_SYMBOL_GPL(br_fdb_find_port);
 
+/* Only known unicast on a forwarding port may bypass the bridge. */
+bool br_port_has_fdb_rcu(const struct net_device *dev, const u8 *addr)
+{
+	struct net_bridge_port *p = br_port_get_rcu(dev);
+	struct net_bridge_fdb_entry *f;
+
+	if (!p || READ_ONCE(p->state) != BR_STATE_FORWARDING)
+		return false;
+	f = br_fdb_find_rcu(p->br, addr, 0);
+	return f && br_fdb_dst_port(f) == p && !test_bit(BR_FDB_LOCAL, &f->flags) &&
+	       !test_bit(BR_FDB_LOCKED, &f->flags);
+}
+
 struct net_bridge_fdb_entry *br_fdb_find_rcu(struct net_bridge *br,
 					     const unsigned char *addr,
 					     __u16 vid)

@@ -543,6 +543,9 @@ struct airoha_flow_table_entry {
 	u32 hash;
 
 	unsigned long bridge_expires;
+	struct ethhdr bridge_eth;
+	bool rx_wlan;
+	bool wifi_peer;
 	int ingress_ifindex;
 	int egress_ifindex;
 	struct airoha_foe_stats64 stats;
@@ -749,6 +752,8 @@ struct airoha_ppe {
 		struct airoha_flow_table_entry *owner;
 		struct airoha_foe_stats64 baseline;
 	} ifc[32];
+	/* IPv6 leases have no IPv4 IFC owner. Track both families here. */
+	struct airoha_flow_table_entry *bridge[16];
 	struct timer_list bridge_gc;
 	bool ifc_enabled;
 	u32 ifc_added_ports;

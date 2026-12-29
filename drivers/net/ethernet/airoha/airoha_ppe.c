@@ -950,17 +950,6 @@ static int airoha_ifc_bind(struct airoha_ppe *ppe,
 	if (!ppe->ifc_enabled)
 		return -EOPNOTSUPP;
 
-	/* Reserve half the slots for routed flows with conntrack accounting. */
-	if (e->bridge_expires) {
-		int used = 0;
-
-		for (i = 0; i < ARRAY_SIZE(ppe->ifc); i++)
-			if (!IS_ERR_OR_NULL(ppe->ifc[i].owner) &&
-			    ppe->ifc[i].owner->bridge_expires)
-				used++;
-		if (used >= ARRAY_SIZE(ppe->ifc) / 2)
-			return -ENOSPC;
-	}
 	for (group = 0; group < ARRAY_SIZE(ppe->ifc); group++)
 		if (!ppe->ifc[group].owner)
 			break;
@@ -1120,16 +1109,17 @@ airoha_ppe_foe_commit_subflow_entry(struct airoha_ppe *ppe,
 static bool airoha_bridge_match(struct airoha_flow_table_entry *e,
 				struct sk_buff *skb, bool rx_wlan)
 {
-	struct airoha_foe_mac_info *l2 = &e->data.ipv4.l2;
-	const struct ethhdr *eth = eth_hdr(skb);
-	u32 port = FIELD_GET(AIROHA_FOE_IB2_PSE_PORT, e->data.ipv4.ib2);
+	return e->rx_wlan == rx_wlan && !skb_vlan_tag_present(skb) &&
+	       !memcmp(&e->bridge_eth, eth_hdr(skb), sizeof(e->bridge_eth));
+}
 
-	return rx_wlan == (port != FE_PSE_PORT_GDM3) &&
-	       eth->h_proto == htons(ETH_P_IP) && !skb_vlan_tag_present(skb) &&
-	       l2->common.dest_mac_hi == get_unaligned_be32(eth->h_dest) &&
-	       l2->common.dest_mac_lo == get_unaligned_be16(eth->h_dest + 4) &&
-	       l2->common.src_mac_hi == get_unaligned_be32(eth->h_source) &&
-	       l2->src_mac_lo == get_unaligned_be16(eth->h_source + 4);
+static bool airoha_foe_wifi_out(const struct airoha_foe_entry *entry)
+{
+	u32 type = FIELD_GET(AIROHA_FOE_IB1_BIND_PACKET_TYPE, entry->ib1);
+	u32 ib2 = type >= PPE_PKT_TYPE_IPV6_ROUTE_3T ? entry->ipv6.ib2 : entry->ipv4.ib2;
+	u32 port = FIELD_GET(AIROHA_FOE_IB2_PSE_PORT, ib2);
+
+	return port == FE_PSE_PORT_GDM3 || port == FE_PSE_PORT_CDM4;
 }
 
 static void airoha_ppe_foe_insert_entry(struct airoha_ppe *ppe,
@@ -1167,10 +1157,14 @@ static void airoha_ppe_foe_insert_entry(struct airoha_ppe *ppe,
 		if (!airoha_ppe_foe_compare_entry(e, hwe))
 			continue;
 		if (e->bridge_expires &&
-		    (FIELD_GET(AIROHA_FOE_IB1_BIND_PACKET_TYPE, hwe->ib1) !=
-		     PPE_PKT_TYPE_IPV4_HNAPT || !airoha_bridge_match(e, skb, rx_wlan)))
+		    (((e->data.ib1 ^ hwe->ib1) & AIROHA_FOE_IB1_BIND_PACKET_TYPE) ||
+		     !airoha_bridge_match(e, skb, rx_wlan) ||
+		     (e->hash != 0xffff && e->hash != hash)))
 			continue;
 
+		if (ppe->cpu_init && !ros_ppe_wifi_enabled() &&
+		    (rx_wlan || airoha_foe_wifi_out(&e->data)))
+			continue;
 		if (airoha_ifc_snapshot(ppe, e) ||
 		    airoha_ppe_foe_commit_entry(ppe, &e->data, hash, rx_wlan))
 			continue;
@@ -1211,31 +1205,38 @@ airoha_ppe_foe_l2_flow_commit_entry(struct airoha_ppe *ppe,
 				       airoha_l2_flow_table_params);
 }
 
-/* Bridged IPv4 flows share the IFC allocation and FOE lookup with NAT,
- * but preserve the Ethernet header, IP tuple and TTL. Expire the lease
- * even if the hardware stops reporting hits or the station goes quiet.
- */
-static void airoha_bridge_purge(struct airoha_ppe *ppe, bool all)
+enum airoha_bridge_purge {
+	BRIDGE_EXPIRED,
+	BRIDGE_PEERS,
+	BRIDGE_ALL,
+};
+
+static void airoha_bridge_purge(struct airoha_ppe *ppe, enum airoha_bridge_purge mode)
 {
 	bool pending = false;
 	int i;
 
 	spin_lock_bh(&ppe_lock);
-	for (i = 0; i < ARRAY_SIZE(ppe->ifc); i++) {
-		struct airoha_flow_table_entry *e = ppe->ifc[i].owner;
+	/* An FDB notification can race a packet preparing its WDMA path. */
+	if (mode != BRIDGE_EXPIRED)
+		WRITE_ONCE(ppe->dev.bridge_gen, ppe->dev.bridge_gen + 1);
+	for (i = 0; i < ARRAY_SIZE(ppe->bridge); i++) {
+		struct airoha_flow_table_entry *e = ppe->bridge[i];
 		struct airoha_foe_entry *hwe;
 
-		if (IS_ERR_OR_NULL(e) || !e->bridge_expires)
+		if (!e || (mode == BRIDGE_PEERS && !e->wifi_peer))
 			continue;
-		if (!all && time_before(jiffies, e->bridge_expires)) {
+		if (mode == BRIDGE_EXPIRED && time_before(jiffies, e->bridge_expires)) {
 			pending = true;
 			continue;
 		}
 		if (e->hash != 0xffff) {
 			hwe = airoha_ppe_foe_get_entry_locked(ppe, e->hash);
-			if (hwe && !airoha_ppe_foe_compare_entry(e, hwe))
+			if (hwe && (!airoha_ppe_foe_compare_entry(e, hwe) ||
+				    ((e->data.ib1 ^ hwe->ib1) & AIROHA_FOE_IB1_BIND_PACKET_TYPE)))
 				e->hash = 0xffff;
 		}
+		ppe->bridge[i] = NULL;
 		airoha_ppe_foe_remove_flow(ppe, e);
 		kfree(e);
 	}
@@ -1248,66 +1249,111 @@ static void airoha_bridge_gc(struct timer_list *timer)
 {
 	struct airoha_ppe *ppe = timer_container_of(ppe, timer, bridge_gc);
 
-	airoha_bridge_purge(ppe, false);
+	airoha_bridge_purge(ppe, BRIDGE_EXPIRED);
 }
 
-void airoha_ppe_bridge_flush(struct airoha_ppe_dev *dev)
+void airoha_ppe_bridge_flush(struct airoha_ppe_dev *dev, bool peers_only)
 {
 	if (dev)
-		airoha_bridge_purge(dev->priv, true);
+		airoha_bridge_purge(dev->priv, peers_only ? BRIDGE_PEERS : BRIDGE_ALL);
+}
+
+/* Use IP five-tuples without translation or TTL decrement. The IPv6
+ * layout stores an SMAC selector instead of a complete source address.
+ */
+static bool airoha_bridge_prepare(struct airoha_ppe *ppe, struct sk_buff *skb,
+				  struct net_device *out, struct airoha_foe_entry *entry)
+{
+	struct airoha_flow_data data = { .eth = *eth_hdr(skb) };
+	const struct tcphdr *tcp;
+	int type;
+
+	if (skb_vlan_tag_present(skb) || skb_network_offset(skb))
+		return false;
+	if (skb->protocol == htons(ETH_P_IP)) {
+		const struct iphdr *ip = ip_hdr(skb);
+
+		if (skb_headlen(skb) < sizeof(*ip) + sizeof(*tcp) ||
+		    ip->version != 4 || ip->ihl != 5 || ip_is_fragment(ip) ||
+		    ip->protocol != IPPROTO_TCP || ipv4_is_multicast(ip->daddr))
+			return false;
+		type = PPE_PKT_TYPE_IPV4_HNAPT;
+		data.v4.src_addr = ip->saddr;
+		data.v4.dst_addr = ip->daddr;
+		tcp = (const void *)(ip + 1);
+	} else if (skb->protocol == htons(ETH_P_IPV6)) {
+		const struct ipv6hdr *ip = ipv6_hdr(skb);
+
+		if (skb_headlen(skb) < sizeof(*ip) + sizeof(*tcp) ||
+		    ip->version != 6 || ip->nexthdr != IPPROTO_TCP ||
+		    ipv6_addr_is_multicast(&ip->daddr))
+			return false;
+		type = PPE_PKT_TYPE_IPV6_ROUTE_5T;
+		data.v6.src_addr = ip->saddr;
+		data.v6.dst_addr = ip->daddr;
+		tcp = (const void *)(ip + 1);
+	} else {
+		return false;
+	}
+	if (!tcp->ack || tcp->syn || tcp->fin || tcp->rst || tcp->doff < 5)
+		return false;
+	data.src_port = tcp->source;
+	data.dst_port = tcp->dest;
+	if (airoha_ppe_foe_entry_prepare(ppe->eth, entry, out, type, &data, IPPROTO_TCP, 0))
+		return false;
+	entry->ib1 &= ~AIROHA_FOE_IB1_BIND_TTL;
+	if (type == PPE_PKT_TYPE_IPV4_HNAPT) {
+		airoha_ppe_foe_entry_set_ipv4_tuple(entry, &data, false);
+		entry->ipv4.new_tuple = entry->ipv4.orig_tuple;
+	} else {
+		airoha_ppe_foe_entry_set_ipv6_tuple(entry, &data);
+		entry->ipv6.l2.src_mac_hi = FIELD_PREP(AIROHA_FOE_MAC_SMAC_ID, 0xf);
+	}
+	return true;
 }
 
 void airoha_ppe_bridge_learn(struct airoha_ppe_dev *dev, struct sk_buff *skb,
-			     struct net_device *out)
+			     struct net_device *out, bool wifi_in, bool wifi_out,
+			     u32 generation)
 {
 	struct airoha_ppe *ppe = dev->priv;
 	struct airoha_flow_table_entry *e;
-	struct airoha_flow_data data = {};
 	struct airoha_foe_entry entry;
-	const struct iphdr *ip;
-	struct tcphdr *tcp;
 	u32 index;
+	int slot;
 
-	if (!smp_load_acquire(&ppe->hw_initialized) || !ppe->ifc_enabled ||
-	    skb->protocol != htons(ETH_P_IP) || skb_vlan_tag_present(skb) ||
-	    skb_network_offset(skb) || skb_headlen(skb) < sizeof(*ip) + sizeof(*tcp))
+	/* Pair with publication of the initialized FOE table in offload setup. */
+	if (!smp_load_acquire(&ppe->hw_initialized) ||
+	    !airoha_bridge_prepare(ppe, skb, out, &entry))
 		return;
-	ip = ip_hdr(skb);
-	if (ip->version != 4 || ip->ihl != 5 || ip_is_fragment(ip) ||
-	    ip->protocol != IPPROTO_TCP || ipv4_is_multicast(ip->daddr))
-		return;
-	tcp = (void *)(ip + 1);
-	if (!tcp->ack || tcp->syn || tcp->fin || tcp->rst || tcp->doff < 5)
-		return;
-
-	data.eth = *eth_hdr(skb);
-	data.v4.src_addr = ip->saddr;
-	data.v4.dst_addr = ip->daddr;
-	data.src_port = tcp->source;
-	data.dst_port = tcp->dest;
-	if (airoha_ppe_foe_entry_prepare(ppe->eth, &entry, out,
-					 PPE_PKT_TYPE_IPV4_HNAPT, &data, IPPROTO_TCP, 0))
-		return;
-	entry.ib1 &= ~AIROHA_FOE_IB1_BIND_TTL;
-	airoha_ppe_foe_entry_set_ipv4_tuple(&entry, &data, false);
-	entry.ipv4.new_tuple = entry.ipv4.orig_tuple;
 	index = airoha_ppe_foe_get_entry_hash(ppe, &entry);
 
 	spin_lock_bh(&ppe_lock);
+	if (generation != dev->bridge_gen || !ppe->hw_initialized)
+		goto unlock;
 	hlist_for_each_entry(e, &ppe->foe_flow[index], list)
 		if (airoha_ppe_foe_compare_entry(e, &entry))
 			goto unlock;
+	for (slot = 0; slot < ARRAY_SIZE(ppe->bridge); slot++)
+		if (!ppe->bridge[slot])
+			break;
+	if (slot == ARRAY_SIZE(ppe->bridge))
+		goto unlock;
 	e = kzalloc_obj(*e, GFP_ATOMIC);
 	if (!e)
 		goto unlock;
 	e->data = entry;
 	e->type = FLOW_TYPE_L4;
 	e->hash = 0xffff;
+	e->bridge_eth = *eth_hdr(skb);
+	e->rx_wlan = wifi_in;
+	e->wifi_peer = wifi_in && wifi_out;
 	e->bridge_expires = (jiffies + 30 * HZ) ?: 1;
 	if (airoha_ifc_bind(ppe, e)) {
 		kfree(e);
 		goto unlock;
 	}
+	ppe->bridge[slot] = e;
 	hlist_add_head(&e->list, &ppe->foe_flow[index]);
 	if (!timer_pending(&ppe->bridge_gc))
 		mod_timer(&ppe->bridge_gc, jiffies + HZ);
@@ -2430,7 +2476,7 @@ void airoha_ppe_deinit(struct airoha_eth *eth)
 	bool was_initialized;
 
 	timer_shutdown_sync(&ppe->bridge_gc);
-	airoha_bridge_purge(ppe, true);
+	airoha_bridge_purge(ppe, BRIDGE_ALL);
 	mutex_lock(&flow_offload_mutex);
 
 	spin_lock_bh(&ppe_lock);
