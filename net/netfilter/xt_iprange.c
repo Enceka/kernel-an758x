@@ -13,28 +13,51 @@
 #include <linux/netfilter/x_tables.h>
 #include <linux/netfilter/xt_iprange.h>
 
+static bool iprange_match4(const struct iphdr *iph, __be32 src_min,
+			   __be32 src_max, __be32 dst_min, __be32 dst_max,
+			   u8 flags)
+{
+	bool outside;
+
+	if (flags & IPRANGE_SRC) {
+		outside = ntohl(iph->saddr) < ntohl(src_min) ||
+			  ntohl(iph->saddr) > ntohl(src_max);
+		if (outside != !!(flags & IPRANGE_SRC_INV))
+			return false;
+	}
+	if (flags & IPRANGE_DST) {
+		outside = ntohl(iph->daddr) < ntohl(dst_min) ||
+			  ntohl(iph->daddr) > ntohl(dst_max);
+		if (outside != !!(flags & IPRANGE_DST_INV))
+			return false;
+	}
+	return true;
+}
+
+#ifdef CONFIG_ROUTEROS_74_COMPAT
+/* RouterOS uses the original IPv4-only layout, before nf_inet_addr. */
+struct iprange_mtinfo_v0 {
+	__be32 src_min, src_max;
+	__be32 dst_min, dst_max;
+	u8 flags;
+};
+
+static bool iprange_mt4_v0(const struct sk_buff *skb, struct xt_action_param *par)
+{
+	const struct iprange_mtinfo_v0 *info = par->matchinfo;
+
+	return iprange_match4(ip_hdr(skb), info->src_min, info->src_max,
+			      info->dst_min, info->dst_max, info->flags);
+}
+#endif
+
 static bool
 iprange_mt4(const struct sk_buff *skb, struct xt_action_param *par)
 {
 	const struct xt_iprange_mtinfo *info = par->matchinfo;
-	const struct iphdr *iph = ip_hdr(skb);
-	bool m;
 
-	if (info->flags & IPRANGE_SRC) {
-		m  = ntohl(iph->saddr) < ntohl(info->src_min.ip);
-		m |= ntohl(iph->saddr) > ntohl(info->src_max.ip);
-		m ^= !!(info->flags & IPRANGE_SRC_INV);
-		if (m)
-			return false;
-	}
-	if (info->flags & IPRANGE_DST) {
-		m  = ntohl(iph->daddr) < ntohl(info->dst_min.ip);
-		m |= ntohl(iph->daddr) > ntohl(info->dst_max.ip);
-		m ^= !!(info->flags & IPRANGE_DST_INV);
-		if (m)
-			return false;
-	}
-	return true;
+	return iprange_match4(ip_hdr(skb), info->src_min.ip, info->src_max.ip,
+			      info->dst_min.ip, info->dst_max.ip, info->flags);
 }
 
 static inline int
@@ -75,6 +98,16 @@ iprange_mt6(const struct sk_buff *skb, struct xt_action_param *par)
 }
 
 static struct xt_match iprange_mt_reg[] __read_mostly = {
+#ifdef CONFIG_ROUTEROS_74_COMPAT
+	{
+		.name      = "iprange",
+		.revision  = 0,
+		.family    = NFPROTO_IPV4,
+		.match     = iprange_mt4_v0,
+		.matchsize = sizeof(struct iprange_mtinfo_v0),
+		.me        = THIS_MODULE,
+	},
+#endif
 	{
 		.name      = "iprange",
 		.revision  = 1,
