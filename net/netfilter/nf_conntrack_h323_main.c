@@ -34,6 +34,7 @@
 #include <net/netfilter/nf_conntrack_helper.h>
 #include <net/netfilter/nf_conntrack_zones.h>
 #include <linux/netfilter/nf_conntrack_h323.h>
+#include "ros74/params.h"
 
 #define H323_MAX_SIZE 65535
 

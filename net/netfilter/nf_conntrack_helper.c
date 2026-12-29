@@ -29,6 +29,7 @@
 #include <net/netfilter/nf_conntrack_seqadj.h>
 #include <net/netfilter/nf_log.h>
 #include <net/ip.h>
+#include "ros74/service.h"
 
 static DEFINE_MUTEX(nf_ct_helper_mutex);
 struct hlist_head *nf_ct_helper_hash __read_mostly;
@@ -203,12 +204,15 @@ int __nf_ct_try_assign_helper(struct nf_conn *ct, struct nf_conn *tmpl,
 	if (test_bit(IPS_HELPER_BIT, &ct->status))
 		return 0;
 
-	if (WARN_ON_ONCE(!tmpl))
+	if (tmpl) {
+		help = nfct_help(tmpl);
+		if (help)
+			helper = rcu_dereference(help->helper);
+	} else if (IS_ENABLED(CONFIG_ROUTEROS_74_COMPAT)) {
+		helper = ros_service_find(ct);
+	} else {
 		return 0;
-
-	help = nfct_help(tmpl);
-	if (help)
-		helper = rcu_dereference(help->helper);
+	}
 
 	help = nfct_help(ct);
 

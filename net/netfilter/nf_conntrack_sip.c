@@ -26,6 +26,8 @@
 #include <net/netfilter/nf_conntrack_helper.h>
 #include <net/netfilter/nf_conntrack_zones.h>
 #include <linux/netfilter/nf_conntrack_sip.h>
+#include "ros74/params.h"
+#include "ros74/service.h"
 
 #define HELPER_NAME "sip"
 
@@ -48,6 +50,14 @@ static int sip_direct_media __read_mostly = 1;
 module_param(sip_direct_media, int, 0600);
 MODULE_PARM_DESC(sip_direct_media, "Expect Media streams between signalling "
 				   "endpoints only (default 1)");
+
+#ifdef CONFIG_ROUTEROS_74_COMPAT
+void ros_sip_configure(unsigned int timeout, int direct_media)
+{
+	WRITE_ONCE(sip_timeout, timeout);
+	WRITE_ONCE(sip_direct_media, direct_media);
+}
+#endif
 
 static int sip_external_media __read_mostly = 0;
 module_param(sip_external_media, int, 0600);
@@ -945,7 +955,7 @@ static int set_expected_rtp_rtcp(struct sk_buff *skb, unsigned int protoff,
 		return NF_DROP;
 
 	saddr = NULL;
-	if (sip_direct_media) {
+	if (READ_ONCE(sip_direct_media)) {
 		if (!nf_inet_addr_cmp(daddr, &ct->tuplehash[dir].tuple.src.u3))
 			return NF_ACCEPT;
 		saddr = &ct->tuplehash[!dir].tuple.src.u3;
@@ -1674,7 +1684,7 @@ static int sip_help_tcp(struct sk_buff *skb, unsigned int protoff,
 	if (dataoff >= skb->len)
 		return NF_ACCEPT;
 
-	nf_ct_refresh(ct, sip_timeout * HZ);
+	nf_ct_refresh(ct, READ_ONCE(sip_timeout) * HZ);
 
 	if (unlikely(skb_linearize(skb)))
 		return NF_DROP;
@@ -1748,7 +1758,7 @@ static int sip_help_udp(struct sk_buff *skb, unsigned int protoff,
 	if (dataoff >= skb->len)
 		return NF_ACCEPT;
 
-	nf_ct_refresh(ct, sip_timeout * HZ);
+	nf_ct_refresh(ct, READ_ONCE(sip_timeout) * HZ);
 
 	if (unlikely(skb_linearize(skb)))
 		return NF_DROP;
