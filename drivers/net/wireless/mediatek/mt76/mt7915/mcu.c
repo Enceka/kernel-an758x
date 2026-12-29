@@ -165,6 +165,10 @@ mt7915_mcu_parse_response(struct mt76_dev *mdev, int cmd,
 		dev_err(mdev->dev, "Message %08x (seq %d) timeout\n",
 			cmd, seq);
 
+		/* Probe owns cleanup until the PHY work and TX queues exist. */
+		if (!dev->recovery.hw_init_done)
+			return -ETIMEDOUT;
+
 		if (!test_and_set_bit(MT76_MCU_RESET, &dev->mphy.state)) {
 			dev->recovery.restart = true;
 			wake_up(&dev->mt76.mcu.wait);
