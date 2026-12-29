@@ -762,6 +762,25 @@ static long ppp_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 			err = ppp_disconnect_channel(pch);
 			break;
 
+		case PPPIOCSMTU:
+			if (get_user(val, p))
+				break;
+			err = -EINVAL;
+			if (val <= 0 || val > U16_MAX)
+				break;
+			mutex_lock(&pch->chan_sem);
+			spin_lock_bh(&pch->downl);
+			chan = pch->chan;
+			err = -ENOTTY;
+			if (chan) {
+				if (!chan->mtu || val < chan->mtu)
+					chan->mtu = val;
+				err = 0;
+			}
+			spin_unlock_bh(&pch->downl);
+			mutex_unlock(&pch->chan_sem);
+			break;
+
 		case PPPIOCBRIDGECHAN:
 			if (get_user(unit, p))
 				break;
@@ -3404,7 +3423,6 @@ static void
 ppp_get_stats(struct ppp *ppp, struct ppp_stats *st)
 {
 	struct net_device *dev = netdev_from_priv(ppp);
-	struct slcompress *vj = ppp->vj;
 	int cpu;
 
 	memset(st, 0, sizeof(*st));
@@ -3424,16 +3442,6 @@ ppp_get_stats(struct ppp *ppp, struct ppp_stats *st)
 	}
 	st->p.ppp_ierrors = DEV_STATS_READ(dev, rx_errors);
 	st->p.ppp_oerrors = DEV_STATS_READ(dev, tx_errors);
-	if (!vj)
-		return;
-	st->vj.vjs_packets = vj->sls_o_compressed + vj->sls_o_uncompressed;
-	st->vj.vjs_compressed = vj->sls_o_compressed;
-	st->vj.vjs_searches = vj->sls_o_searches;
-	st->vj.vjs_misses = vj->sls_o_misses;
-	st->vj.vjs_errorin = vj->sls_i_error;
-	st->vj.vjs_tossed = vj->sls_i_tossed;
-	st->vj.vjs_uncompressedin = vj->sls_i_uncompressed;
-	st->vj.vjs_compressedin = vj->sls_i_compressed;
 }
 
 /*
