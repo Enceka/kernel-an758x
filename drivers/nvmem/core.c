@@ -11,6 +11,7 @@
 #include <linux/etherdevice.h>
 #include <linux/export.h>
 #include <linux/fs.h>
+#include <linux/hex.h>
 #include <linux/idr.h>
 #include <linux/init.h>
 #include <linux/kref.h>
@@ -817,11 +818,20 @@ static int nvmem_validate_keepouts(struct nvmem_device *nvmem)
 static int nvmem_mac_base_read(void *priv, const char *id, int index,
 			       unsigned int offset, void *buf, size_t bytes)
 {
-	if (bytes != ETH_ALEN || !is_valid_ether_addr(buf))
+	if (bytes == 2 * ETH_ALEN) {
+		u8 mac[ETH_ALEN];
+
+		if (hex2bin(mac, buf, ETH_ALEN))
+			return -EINVAL;
+		ether_addr_copy(buf, mac);
+	} else if (bytes != ETH_ALEN) {
+		return -EINVAL;
+	}
+	if (!is_valid_ether_addr(buf))
 		return -EINVAL;
 
 	eth_addr_add(buf, index);
-	return 0;
+	return is_valid_ether_addr(buf) ? 0 : -EINVAL;
 }
 
 int nvmem_add_cells_from_dt(struct nvmem_device *nvmem, struct device_node *np)
@@ -865,8 +875,12 @@ int nvmem_add_cells_from_dt(struct nvmem_device *nvmem, struct device_node *np)
 			return -ENOMEM;
 		info.np = of_node_get(child);
 
-		if (info.bytes == ETH_ALEN && of_device_is_compatible(child, "mac-base"))
+		if (of_device_is_compatible(child, "mac-base") &&
+		    (info.bytes == ETH_ALEN || info.bytes == 2 * ETH_ALEN)) {
+			info.raw_len = info.bytes;
+			info.bytes = ETH_ALEN;
 			info.read_post_process = nvmem_mac_base_read;
+		}
 
 		if (nvmem->fixup_dt_cell_info)
 			nvmem->fixup_dt_cell_info(nvmem, &info);
