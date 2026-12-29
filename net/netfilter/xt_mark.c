@@ -28,9 +28,18 @@ mark_tg(struct sk_buff *skb, const struct xt_action_param *par)
 	const struct xt_mark_tginfo2 *info = par->targinfo;
 
 	skb->mark = (skb->mark & ~info->mask) ^ info->mark;
-	return !IS_ENABLED(CONFIG_ROUTEROS_74_COMPAT) || info->passthrough ?
-		XT_CONTINUE : NF_ACCEPT;
+	return XT_CONTINUE;
 }
+
+#ifdef CONFIG_ROUTEROS_74_COMPAT
+static unsigned int mark_tg_v3(struct sk_buff *skb, const struct xt_action_param *par)
+{
+	const struct xt_mark_tginfo3 *info = par->targinfo;
+
+	skb->mark = (skb->mark & ~info->mask) ^ info->mark;
+	return info->passthrough ? XT_CONTINUE : NF_ACCEPT;
+}
+#endif
 
 static bool
 mark_mt(const struct sk_buff *skb, struct xt_action_param *par)
@@ -41,6 +50,16 @@ mark_mt(const struct sk_buff *skb, struct xt_action_param *par)
 }
 
 static struct xt_target mark_tg_reg[] __read_mostly = {
+#ifdef CONFIG_ROUTEROS_74_COMPAT
+	{
+		.name           = "MARK",
+		.revision       = 3,
+		.family         = NFPROTO_IPV4,
+		.target         = mark_tg_v3,
+		.targetsize     = sizeof(struct xt_mark_tginfo3),
+		.me             = THIS_MODULE,
+	},
+#endif
 	{
 		.name           = "MARK",
 		.revision       = 2,
@@ -60,6 +79,16 @@ static struct xt_target mark_tg_reg[] __read_mostly = {
 	},
 #endif
 #if IS_ENABLED(CONFIG_IP6_NF_IPTABLES)
+#ifdef CONFIG_ROUTEROS_74_COMPAT
+	{
+		.name           = "MARK",
+		.revision       = 3,
+		.family         = NFPROTO_IPV6,
+		.target         = mark_tg_v3,
+		.targetsize     = sizeof(struct xt_mark_tginfo3),
+		.me             = THIS_MODULE,
+	},
+#endif
 	{
 		.name           = "MARK",
 		.revision       = 2,

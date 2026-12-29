@@ -6,6 +6,10 @@
 
 struct xt_mark_tginfo2 {
 	__u32 mark, mask;
+};
+
+struct xt_mark_tginfo3 {
+	__u32 mark, mask;
 	__u8 passthrough;
 };
 
