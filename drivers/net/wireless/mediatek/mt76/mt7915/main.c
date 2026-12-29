@@ -5,6 +5,7 @@
 #include <linux/platform_device.h>
 #include <linux/pci.h>
 #include <linux/module.h>
+#include <linux/netfilter/x_tables.h>
 #include "mt7915.h"
 #include "mcu.h"
 
@@ -749,6 +750,37 @@ mt7915_channel_switch_beacon(struct ieee80211_hw *hw,
 	mutex_unlock(&dev->mt76.mutex);
 }
 
+static int
+mt7915_sta_state(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
+		 struct ieee80211_sta *sta, enum ieee80211_sta_state old_state,
+		 enum ieee80211_sta_state new_state)
+{
+	struct mt7915_dev *dev = mt7915_hw_dev(hw);
+	struct mt7915_sta *msta = (void *)sta->drv_priv;
+	unsigned int tid;
+	u16 rx_ba = 0;
+	int ret;
+
+	if (dev->npu && old_state == IEEE80211_STA_AUTHORIZED) {
+		WRITE_ONCE(msta->npu_authorized, false);
+		/* Drain outstanding WDMA redirects before WCID reuse. */
+		ros_flow_filter_changed(&init_net);
+		mt7915_npu_sta_clear(dev, msta->vif->phy->mt76->band_idx, msta->wcid.idx);
+	}
+	ret = mt76_sta_state(hw, vif, sta, old_state, new_state);
+	if (!dev->npu || ret || new_state != IEEE80211_STA_AUTHORIZED ||
+	    vif->type != NL80211_IFTYPE_AP)
+		return ret;
+
+	WRITE_ONCE(msta->npu_authorized, true);
+	for (tid = 0; tid < IEEE80211_NUM_TIDS; tid++)
+		if (rcu_access_pointer(msta->wcid.aggr[tid]))
+			rx_ba |= BIT(tid);
+	if (rx_ba)
+		ieee80211_stop_rx_ba_session(vif, rx_ba, sta->addr);
+	return 0;
+}
+
 int mt7915_mac_sta_add(struct mt76_dev *mdev, struct ieee80211_vif *vif,
 		       struct ieee80211_sta *sta)
 {
@@ -965,10 +997,15 @@ mt7915_ampdu_action(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 		mt76_rx_aggr_start(&dev->mt76, &msta->wcid, tid, ssn,
 				   params->buf_size);
 		ret = mt7915_mcu_add_rx_ba(dev, params, true);
+		if (!ret && READ_ONCE(msta->npu_authorized))
+			ret = mt7915_npu_ba(dev, msta->vif->phy->mt76->band_idx,
+					    msta->wcid.idx, tid, ssn, params->buf_size);
 		break;
 	case IEEE80211_AMPDU_RX_STOP:
 		mt76_rx_aggr_stop(&dev->mt76, &msta->wcid, tid);
 		ret = mt7915_mcu_add_rx_ba(dev, params, false);
+		mt7915_npu_ba(dev, msta->vif->phy->mt76->band_idx, msta->wcid.idx,
+			      tid, 0, 0);
 		break;
 	case IEEE80211_AMPDU_TX_OPERATIONAL:
 		mtxq->aggr = true;
@@ -1748,6 +1785,9 @@ mt7915_net_fill_forward_path(struct ieee80211_hw *hw,
 	if (!mtk_wed_device_active(wed))
 		return -ENODEV;
 
+	if (dev->npu && (!READ_ONCE(msta->npu_authorized) ||
+			 !READ_ONCE(wed->running) || msta->vif != mvif))
+		return -ENODEV;
 	if (msta->wcid.idx > 0xff)
 		return -EIO;
 
@@ -1755,7 +1795,8 @@ mt7915_net_fill_forward_path(struct ieee80211_hw *hw,
 	path->dev = ctx->dev;
 	path->mtk_wdma.wdma_idx = wed->wdma_idx;
 	path->mtk_wdma.bss = mvif->mt76.idx;
-	path->mtk_wdma.wcid = is_mt7915(&dev->mt76) ? msta->wcid.idx : 0x3ff;
+	path->mtk_wdma.wcid = (dev->npu || is_mt7915(&dev->mt76)) ?
+			       msta->wcid.idx : 0x3ff;
 	path->mtk_wdma.queue = phy->mt76->band_idx;
 
 	ctx->dev = NULL;
@@ -1791,7 +1832,7 @@ const struct ieee80211_ops mt7915_ops = {
 	.bss_info_changed = mt7915_bss_info_changed,
 	.start_ap = mt7915_start_ap,
 	.stop_ap = mt7915_stop_ap,
-	.sta_state = mt76_sta_state,
+	.sta_state = mt7915_sta_state,
 	.sta_pre_rcu_remove = mt76_sta_pre_rcu_remove,
 	.link_sta_rc_update = mt7915_sta_rc_update,
 	.set_key = mt7915_set_key,

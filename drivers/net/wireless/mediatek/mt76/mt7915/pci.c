@@ -171,6 +171,8 @@ static int mt7915_pci_probe(struct pci_dev *pdev,
 		}
 
 		irq = pdev->irq;
+	} else if (is_mt7916(mdev) && of_machine_is_compatible("airoha,en7581")) {
+		hif2 = mt7915_pci_init_hif2(pdev);
 	}
 
 	ret = devm_request_irq(mdev->dev, irq, mt7915_irq_handler,

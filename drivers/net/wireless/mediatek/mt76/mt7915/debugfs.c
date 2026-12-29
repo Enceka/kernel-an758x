@@ -1322,8 +1322,10 @@ int mt7915_init_debugfs(struct mt7915_phy *phy)
 					    mt7915_rdd_monitor);
 	}
 
-	if (!ext_phy)
+	if (!ext_phy) {
 		dev->debugfs_dir = dir;
+		mt7915_npu_debugfs(dev, dir);
+	}
 
 	return 0;
 }

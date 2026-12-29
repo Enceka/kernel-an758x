@@ -306,6 +306,9 @@ int mt7915_dma_start(struct mt7915_dev *dev, bool reset, bool wed_reset)
 	if (dev->dbdc_support || dev->phy.mt76->band_idx)
 		irq_mask |= MT_INT_BAND1_RX_DONE;
 
+	if (dev->npu)
+		irq_mask &= ~(MT_INT_RX(MT_RXQ_MAIN) | MT_INT_RX(MT_RXQ_BAND1));
+
 	if (mtk_wed_device_active(&dev->mt76.mmio.wed) && wed_reset) {
 		u32 wed_irq_mask = irq_mask;
 		int ret;
@@ -516,11 +519,17 @@ int mt7915_dma_init(struct mt7915_dev *dev, struct mt7915_phy *phy2)
 			mdev->q_rx[MT_RXQ_MAIN].wed = &mdev->mmio.wed;
 		}
 
-		ret = mt76_queue_alloc(dev, &dev->mt76.q_rx[MT_RXQ_MAIN],
-				       MT_RXQ_ID(MT_RXQ_MAIN),
-				       MT7915_RX_RING_SIZE,
-				       MT_RX_BUF_SIZE,
-				       MT_RXQ_RING_BASE(MT_RXQ_MAIN));
+		if (dev->npu)
+			ret = mt7915_npu_rx_ring(dev, MT_RXQ_MAIN,
+						 MT7915_NPU_RX_RING_SIZE,
+						 MT_RXQ_RING_BASE(MT_RXQ_MAIN) +
+						 MT_RXQ_ID(MT_RXQ_MAIN) * 0x10);
+		else
+			ret = mt76_queue_alloc(dev, &dev->mt76.q_rx[MT_RXQ_MAIN],
+					       MT_RXQ_ID(MT_RXQ_MAIN),
+					       MT7915_RX_RING_SIZE,
+					       MT_RX_BUF_SIZE,
+					       MT_RXQ_RING_BASE(MT_RXQ_MAIN));
 		if (ret)
 			return ret;
 	}
@@ -556,11 +565,17 @@ int mt7915_dma_init(struct mt7915_dev *dev, struct mt7915_phy *phy2)
 		}
 
 		/* rx data queue for band1 */
-		ret = mt76_queue_alloc(dev, &dev->mt76.q_rx[MT_RXQ_BAND1],
-				       MT_RXQ_ID(MT_RXQ_BAND1),
-				       MT7915_RX_RING_SIZE,
-				       MT_RX_BUF_SIZE,
-				       MT_RXQ_RING_BASE(MT_RXQ_BAND1) + hif1_ofs);
+		if (dev->npu)
+			ret = mt7915_npu_rx_ring(dev, MT_RXQ_BAND1,
+						 MT7915_NPU_RX_RING_SIZE,
+						 MT_RXQ_RING_BASE(MT_RXQ_BAND1) + hif1_ofs +
+						 MT_RXQ_ID(MT_RXQ_BAND1) * 0x10);
+		else
+			ret = mt76_queue_alloc(dev, &dev->mt76.q_rx[MT_RXQ_BAND1],
+					       MT_RXQ_ID(MT_RXQ_BAND1),
+					       MT7915_RX_RING_SIZE,
+					       MT_RX_BUF_SIZE,
+					       MT_RXQ_RING_BASE(MT_RXQ_BAND1) + hif1_ofs);
 		if (ret)
 			return ret;
 
@@ -642,6 +657,7 @@ int mt7915_dma_reset(struct mt7915_dev *dev, bool force)
 		mt76_rmw(dev, MT_WFDMA0_EXT0_CFG, MT_WFDMA0_EXT0_RXWB_KEEP,
 			 MT_WFDMA0_EXT0_RXWB_KEEP);
 
+	mt7915_npu_restore_rings(dev);
 	mt7915_dma_enable(dev, !force);
 
 	return 0;

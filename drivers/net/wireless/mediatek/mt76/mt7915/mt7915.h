@@ -6,6 +6,7 @@
 
 #include <linux/interrupt.h>
 #include <linux/ktime.h>
+#include <linux/soc/airoha/airoha_offload.h>
 #include "../mt76_connac.h"
 #include "regs.h"
 
@@ -136,6 +137,7 @@ DECLARE_EWMA(avg_signal, 10, 8)
 
 struct mt7915_sta {
 	struct mt76_wcid wcid; /* must be first */
+	bool npu_authorized;
 
 	struct mt7915_vif *vif;
 
@@ -252,6 +254,7 @@ struct mt7915_dev {
 	};
 
 	struct mt7915_hif *hif2;
+	struct mt7915_npu *npu;
 	struct mt7915_reg_desc reg;
 	u8 q_id[MT7915_MAX_QUEUE];
 	u32 q_int_mask[MT7915_MAX_QUEUE];
@@ -447,6 +450,81 @@ static inline void mt7986_wmac_disable(struct mt7915_dev *dev)
 #endif
 struct mt7915_dev *mt7915_mmio_probe(struct device *pdev,
 				     void __iomem *mem_base, u32 device_id);
+
+#if IS_REACHABLE(CONFIG_NET_AIROHA) && IS_REACHABLE(CONFIG_NET_AIROHA_NPU)
+int mt7915_npu_init(struct mt7915_dev *dev);
+int mt7915_npu_rx_ring(struct mt7915_dev *dev, enum mt76_rxq_id qid,
+			unsigned int count, u32 regs);
+int mt7915_npu_start(struct mt7915_dev *dev);
+int mt7915_npu_stop(struct mt7915_dev *dev);
+void mt7915_npu_cleanup(struct mt7915_dev *dev);
+int mt7915_npu_ba(struct mt7915_dev *dev, unsigned int band, u16 wcid,
+		  u8 tid, u16 ssn, u16 size);
+int mt7915_npu_bar(struct mt7915_dev *dev, unsigned int band, u16 wcid,
+		   u8 tid, u16 ssn);
+int mt7915_npu_sta_clear(struct mt7915_dev *dev, unsigned int band, u16 wcid);
+void mt7915_npu_rx_status(struct mt7915_dev *dev, struct sk_buff *skb, u32 info);
+void mt7915_npu_debugfs(struct mt7915_dev *dev, struct dentry *dir);
+void mt7915_npu_restore_rings(struct mt7915_dev *dev);
+#else
+static inline int mt7915_npu_init(struct mt7915_dev *dev)
+{
+	return 0;
+}
+
+static inline int mt7915_npu_rx_ring(struct mt7915_dev *dev, enum mt76_rxq_id qid,
+			unsigned int count, u32 regs)
+{
+	return 0;
+}
+
+static inline int mt7915_npu_start(struct mt7915_dev *dev)
+{
+	return 0;
+}
+
+static inline int mt7915_npu_stop(struct mt7915_dev *dev)
+{
+	return 0;
+}
+
+static inline void mt7915_npu_cleanup(struct mt7915_dev *dev)
+{
+}
+
+static inline int mt7915_npu_ba(struct mt7915_dev *dev, unsigned int band, u16 wcid,
+		  u8 tid, u16 ssn, u16 size)
+{
+	return 0;
+}
+
+static inline int mt7915_npu_bar(struct mt7915_dev *dev, unsigned int band, u16 wcid,
+		   u8 tid, u16 ssn)
+{
+	return 0;
+}
+
+static inline int mt7915_npu_sta_clear(struct mt7915_dev *dev, unsigned int band, u16 wcid)
+{
+	return 0;
+}
+
+static inline void mt7915_npu_rx_status(struct mt7915_dev *dev, struct sk_buff *skb, u32 info)
+{
+}
+
+static inline void mt7915_npu_debugfs(struct mt7915_dev *dev, struct dentry *dir)
+{
+}
+
+static inline void mt7915_npu_restore_rings(struct mt7915_dev *dev)
+{
+}
+#endif
+void mt7915_npu_receive(struct mt7915_dev *dev, enum mt76_rxq_id q,
+			struct sk_buff *skb, u32 info);
+#define MT7915_NPU_RX_RING_SIZE 768
+
 void mt7915_wfsys_reset(struct mt7915_dev *dev);
 irqreturn_t mt7915_irq_handler(int irq, void *dev_instance);
 u64 __mt7915_get_tsf(struct ieee80211_hw *hw, struct mt7915_vif *mvif);

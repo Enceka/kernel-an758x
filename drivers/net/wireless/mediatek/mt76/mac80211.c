@@ -1339,7 +1339,7 @@ mt76_check_ccmp_pn(struct sk_buff *skb)
 	if (status->flag & RX_FLAG_ONLY_MONITOR)
 		return;
 
-	if (!wcid || !wcid->rx_check_pn)
+	if ((status->flag & RX_FLAG_PN_VALIDATED) || !wcid || !wcid->rx_check_pn)
 		return;
 
 	security_idx = status->qos_ctl & IEEE80211_QOS_CTL_TID_MASK;

@@ -522,6 +522,17 @@ mt7915_mac_fill_rx(struct mt7915_dev *dev, struct sk_buff *skb,
 		if (ieee80211_is_data_qos(fc)) {
 			seq_ctrl = le16_to_cpu(hdr->seq_ctrl);
 			qos_ctl = *ieee80211_get_qos_ctl(hdr);
+		} else if (ieee80211_is_back_req(fc) && dev->npu &&
+			   status->wcid &&
+			   skb->len >= sizeof(struct ieee80211_bar)) {
+			struct ieee80211_bar *bar = (struct ieee80211_bar *)hdr;
+			u16 ctrl = le16_to_cpu(bar->control);
+			u16 ssn = IEEE80211_SEQ_TO_SN(le16_to_cpu(bar->start_seq_num));
+			u8 tid = (ctrl & IEEE80211_BAR_CTRL_TID_INFO_MASK) >>
+				 IEEE80211_BAR_CTRL_TID_INFO_SHIFT;
+
+			mt7915_npu_bar(dev, phy->mt76->band_idx,
+				       status->wcid->idx, tid, ssn);
 		}
 	} else {
 		status->flag |= RX_FLAG_8023;
@@ -1047,6 +1058,31 @@ bool mt7915_rx_check(struct mt76_dev *mdev, void *data, int len)
 	}
 }
 
+void mt7915_npu_receive(struct mt7915_dev *dev, enum mt76_rxq_id q,
+			struct sk_buff *skb, u32 info)
+{
+	struct mt76_rx_status *status = (void *)skb->cb;
+
+	if (le32_get_bits(*(__le32 *)skb->data, MT_RXD0_PKT_TYPE) != PKT_TYPE_NORMAL) {
+		mt7915_queue_rx_skb(&dev->mt76, q, skb, &info);
+		return;
+	}
+	if (mt7915_mac_fill_rx(dev, skb, q, &info))
+		goto drop;
+	if ((status->flag & RX_FLAG_8023) && status->amsdu) {
+		if (skb->len < ETH_HLEN || ether_addr_equal(skb->data, rfc1042_header))
+			goto drop;
+		status->amsdu = false;
+		status->first_amsdu = false;
+		status->last_amsdu = false;
+	}
+	mt7915_npu_rx_status(dev, skb, info);
+	mt76_rx(&dev->mt76, q, skb);
+	return;
+drop:
+	dev_kfree_skb_any(skb);
+}
+
 void mt7915_queue_rx_skb(struct mt76_dev *mdev, enum mt76_rxq_id q,
 			 struct sk_buff *skb, u32 *info)
 {
@@ -1336,6 +1372,9 @@ mt7915_mac_restart(struct mt7915_dev *dev)
 	mt76_connac2_tx_token_put(&dev->mt76);
 	idr_init(&dev->mt76.token);
 
+	ret = mt7915_npu_stop(dev);
+	if (ret)
+		goto out;
 	mt7915_dma_reset(dev, true);
 
 	mt76_for_each_q_rx(mdev, i) {
@@ -1375,6 +1414,10 @@ mt7915_mac_restart(struct mt7915_dev *dev)
 
 	/* load firmware */
 	ret = mt7915_mcu_init_firmware(dev);
+	if (ret)
+		goto out;
+
+	ret = mt7915_npu_start(dev);
 	if (ret)
 		goto out;
 
@@ -1543,6 +1586,8 @@ void mt7915_mac_reset_work(struct work_struct *work)
 	if (mtk_wed_device_active(&dev->mt76.mmio.wed))
 		mtk_wed_device_stop(&dev->mt76.mmio.wed);
 
+	if (mt7915_npu_stop(dev))
+		dev_warn(dev->mt76.dev, "NPU stop failed during recovery\n");
 	mt76_wr(dev, MT_MCU_INT_EVENT, MT_MCU_INT_EVENT_DMA_STOPPED);
 
 	if (mt7915_wait_reset_state(dev, MT_MCU_CMD_RESET_DONE)) {
@@ -1578,6 +1623,8 @@ void mt7915_mac_reset_work(struct work_struct *work)
 
 	tasklet_schedule(&dev->mt76.irq_tasklet);
 
+	if (mt7915_npu_start(dev))
+		dev_err(dev->mt76.dev, "NPU restart failed after recovery\n");
 	mt76_worker_enable(&dev->mt76.tx_worker);
 
 	napi_enable(&dev->mt76.tx_napi);

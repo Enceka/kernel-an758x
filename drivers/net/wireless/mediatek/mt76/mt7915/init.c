@@ -868,12 +868,16 @@ static bool mt7915_band_config(struct mt7915_dev *dev)
 static int
 mt7915_init_hardware(struct mt7915_dev *dev, struct mt7915_phy *phy2)
 {
-	int ret, idx;
+	int ret;
 
 	mt76_wr(dev, MT_INT_MASK_CSR, 0);
 	mt76_wr(dev, MT_INT_SOURCE_CSR, ~0);
 
 	INIT_WORK(&dev->init_work, mt7915_init_work);
+
+	ret = mt7915_npu_init(dev);
+	if (ret)
+		return ret;
 
 	ret = mt7915_dma_init(dev, phy2);
 	if (ret)
@@ -882,6 +886,19 @@ mt7915_init_hardware(struct mt7915_dev *dev, struct mt7915_phy *phy2)
 	set_bit(MT76_STATE_INITIALIZED, &dev->mphy.state);
 
 	ret = mt7915_mcu_init(dev);
+	if (ret) {
+		mt7915_dma_cleanup(dev);
+		return ret;
+	}
+
+	return 0;
+}
+
+static int mt7915_init_radio(struct mt7915_dev *dev)
+{
+	int ret, idx;
+
+	ret = mt7915_npu_start(dev);
 	if (ret)
 		return ret;
 
@@ -1292,6 +1309,10 @@ int mt7915_register_device(struct mt7915_dev *dev)
 	if (ret)
 		goto free_phy2;
 
+	ret = mt7915_init_radio(dev);
+	if (ret)
+		goto stop_hw;
+
 	mt7915_init_wiphy(&dev->phy);
 
 #ifdef CONFIG_NL80211_TESTMODE
@@ -1317,6 +1338,14 @@ int mt7915_register_device(struct mt7915_dev *dev)
 
 	dev->recovery.hw_init_done = true;
 
+	if (dev->npu && mtk_wed_device_active(&dev->mt76.mmio.wed)) {
+		ret = mt76_wed_offload_enable(&dev->mt76.mmio.wed);
+		if (ret) {
+			ret = -ETIMEDOUT;
+			goto unreg_ext_phy;
+		}
+	}
+
 	ret = mt7915_init_debugfs(&dev->phy);
 	if (ret)
 		goto unreg_ext_phy;
@@ -1337,8 +1366,10 @@ unreg_thermal:
 unreg_dev:
 	mt76_unregister_device(&dev->mt76);
 stop_hw:
+	mt7915_npu_stop(dev);
 	mt7915_stop_hardware(dev);
 free_phy2:
+	mt7915_npu_cleanup(dev);
 	if (phy2)
 		ieee80211_free_hw(phy2->mt76->hw);
 	return ret;
@@ -1349,11 +1380,13 @@ void mt7915_unregister_device(struct mt7915_dev *dev)
 	cancel_work_sync(&dev->dump_work);
 	cancel_work_sync(&dev->reset_work);
 	cancel_work_sync(&dev->rc_work);
+	mt7915_npu_stop(dev);
 	mt7915_unregister_ext_phy(dev);
 	mt7915_coredump_unregister(dev);
 	mt7915_unregister_thermal(&dev->phy);
 	mt76_unregister_device(&dev->mt76);
 	mt7915_stop_hardware(dev);
+	mt7915_npu_cleanup(dev);
 
 	mt76_free_device(&dev->mt76);
 }
