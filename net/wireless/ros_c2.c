@@ -141,7 +141,31 @@ static void c2_remove_port(struct c2_port *port)
 	unregister_netdevice(port->dev);
 }
 
+/* Keep the c2 port as the flowtable ingress device. The PPE follows
+ * its AP link separately to resolve the current station and WDMA queue.
+ */
+static int c2_fill_forward_path(struct net_device_path_ctx *ctx,
+				struct net_device_path *path)
+{
+	const struct net_device *dev = ctx->dev;
+	struct c2_port *port = netdev_priv(dev);
+	struct net_device *ap = rcu_dereference(port->ap);
+
+	if (!ap || !netif_running(ap) || !ap->netdev_ops->ndo_fill_forward_path)
+		return -ENODEV;
+	if (ctx->ieee80211) {
+		path->type = DEV_PATH_IEEE80211;
+		path->dev = dev;
+		ctx->dev = NULL;
+		return 0;
+	}
+
+	ctx->dev = ap;
+	return ap->netdev_ops->ndo_fill_forward_path(ctx, path);
+}
+
 static const struct net_device_ops c2_ops = {
+	.ndo_fill_forward_path = c2_fill_forward_path,
 	.ndo_start_xmit = c2_xmit,
 	.ndo_set_mac_address = eth_mac_addr,
 	.ndo_validate_addr = eth_validate_addr,

@@ -141,8 +141,16 @@ static int ros_port_event(struct notifier_block *nb, unsigned long event, void *
 		ros_remove_port(dev);
 		return NOTIFY_DONE;
 	}
-	if (event != NETDEV_UP ||
-	    of_property_read_string(node, "ros-name", &name) ||
+	if (event != NETDEV_UP)
+		return NOTIFY_DONE;
+
+	/* The GDM4 flow block also handles WDMA redirects. */
+	if (str_has_prefix(dev->name, "wifi") &&
+	    dev->netdev_ops->ndo_fill_forward_path) {
+		provider = false;
+		goto attach;
+	}
+	if (of_property_read_string(node, "ros-name", &name) ||
 	    !str_has_prefix(name, "ether"))
 		return NOTIFY_DONE;
 
@@ -152,6 +160,7 @@ static int ros_port_event(struct notifier_block *nb, unsigned long event, void *
 	if (!provider && !dsa_user_dev_check(dev))
 		return NOTIFY_DONE;
 
+attach:
 	err = ros_add_port(dev, provider);
 	if (err)
 		netdev_warn(dev, "flowtable attachment failed: %d\n", err);
@@ -176,7 +185,7 @@ static unsigned int ros_forward(void *priv, struct sk_buff *skb,
 		return NF_ACCEPT;
 
 	ct = nf_ct_get(skb, &info);
-	if (!ct || ct->status & (IPS_DST_NAT | IPS_OFFLOAD | IPS_DYING))
+	if (!ct || ct->status & (IPS_OFFLOAD | IPS_DYING))
 		return NF_ACCEPT;
 
 	/* An assured conntrack can outlive a rule change. An accepted reply
@@ -189,18 +198,22 @@ static unsigned int ros_forward(void *priv, struct sk_buff *skb,
 	    !test_bit(IPS_ASSURED_BIT, &ct->status))
 		return NF_ACCEPT;
 
-	/* A UDP download may become assured on the reply path only. */
-	if (info == IP_CT_ESTABLISHED_REPLY) {
-		if (nf_ct_protonum(ct) != IPPROTO_UDP ||
-		    !netif_is_bridge_master(state->out))
-			return NF_ACCEPT;
-	} else if (!netif_is_bridge_master(state->in)) {
+	/* Admit the LAN side of both outbound SNAT and inbound DNAT.
+	 * UDP may become assured only on the reply path.
+	 */
+	if (dir == IP_CT_DIR_REPLY && nf_ct_protonum(ct) != IPPROTO_UDP)
 		return NF_ACCEPT;
-	}
+	if (netif_is_bridge_master(state->in) == netif_is_bridge_master(state->out))
+		return NF_ACCEPT;
+	if (netif_is_bridge_master(state->out) !=
+	    ((dir == IP_CT_DIR_REPLY) ^ !!(ct->status & IPS_DST_NAT)))
+		return NF_ACCEPT;
 
 	nft_set_pktinfo(&pkt, skb, state);
 	if (state->pf == NFPROTO_IPV4) {
-		if (!(ct->status & IPS_SRC_NAT) || ip_is_fragment(ip_hdr(skb)))
+		if (!(ct->status & IPS_NAT_MASK) ||
+		    (ct->status & IPS_NAT_MASK) == IPS_NAT_MASK ||
+		    ip_is_fragment(ip_hdr(skb)))
 			return NF_ACCEPT;
 		proto = ip_hdr(skb)->protocol;
 		nft_set_pktinfo_ipv4(&pkt);
