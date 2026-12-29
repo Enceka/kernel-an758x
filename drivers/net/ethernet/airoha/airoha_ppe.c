@@ -806,11 +806,166 @@ static int airoha_ppe_foe_commit_entry(struct airoha_ppe *ppe,
 	return err;
 }
 
+static int airoha_ifc_page(struct airoha_eth *eth, u32 bank, int id, int page,
+			   bool write, u32 *data, int count)
+{
+	u32 val;
+	int i, err;
+
+	if (write)
+		for (i = 0; i < count; i++)
+			airoha_fe_wr(eth, CSR_IFC_BASE + 0x10 + i * 4, data[i]);
+	airoha_fe_wr(eth, CSR_IFC_BASE + 4, BIT(0) | (write << 1) | (bank << 4) |
+		     (page << 8) | (id << 16));
+	err = readl_poll_timeout_atomic(eth->fe_regs + CSR_IFC_BASE + 4, val,
+					val & BIT(31), 1, 100);
+	if (!err && !write)
+		for (i = 0; i < count; i++)
+			data[i] = airoha_fe_rr(eth, CSR_IFC_BASE + 0x10 + i * 4);
+	return err;
+}
+
+static bool airoha_ifc_available(struct airoha_eth *eth)
+{
+	u32 action;
+	int i;
+
+	if (airoha_fe_rr(eth, REG_FE_CSR_IFC_CFG) & FE_IFC_EN_MASK)
+		return false;
+	for (i = 0; i < 64; i++)
+		if (airoha_ifc_page(eth, 2, i, 2, false, &action, 1) ||
+		    (action & BIT(31)))
+			return false;
+	return true;
+}
+
+static int airoha_ifc_read(struct airoha_ppe *ppe, int group,
+			   struct airoha_foe_stats64 *stats)
+{
+	u32 words[4];
+	int err;
+
+	lockdep_assert_held(&ppe_lock);
+	err = airoha_ifc_page(ppe->eth, 3, group, 0, false, words, 4);
+	if (err)
+		return err;
+
+	stats->bytes = ((u64)words[1] << 32) | words[0];
+	stats->packets = ((u64)words[3] << 32) | words[2];
+	return 0;
+}
+
+static void airoha_ifc_release(struct airoha_ppe *ppe,
+			       struct airoha_flow_table_entry *e)
+{
+	u32 zero = 0;
+	int i;
+
+	lockdep_assert_held(&ppe_lock);
+	if (!ppe->ifc_enabled)
+		return;
+
+	for (i = 0; i < ARRAY_SIZE(ppe->ifc); i++) {
+		if (ppe->ifc[i].owner != e)
+			continue;
+
+		/* Quarantine a slot if hardware failed to disable the rule. */
+		if (airoha_ifc_page(ppe->eth, 2, i, 2, true, &zero, 1))
+			ppe->ifc[i].owner = ERR_PTR(-ETIMEDOUT);
+		else
+			ppe->ifc[i].owner = NULL;
+		return;
+	}
+}
+
+static int airoha_ifc_bind(struct airoha_ppe *ppe,
+			    struct airoha_flow_table_entry *e)
+{
+	struct airoha_foe_entry *entry = &e->data;
+	struct airoha_foe_ipv4_tuple *t = &entry->ipv4.orig_tuple;
+	u32 key[9][2] = {
+		[1] = { entry->ib1 & AIROHA_FOE_IB1_BIND_UDP ? IPPROTO_UDP : IPPROTO_TCP, 0xff },
+		[2] = { t->dest_ip, U32_MAX },
+		[3] = { t->src_ip, U32_MAX },
+		[6] = { t->ports, U32_MAX },
+		[8] = { 0x42, 0xc2 },
+	};
+	u32 zero[3] = {}, action;
+	int i, group;
+
+	lockdep_assert_held(&ppe_lock);
+	if (!ppe->cpu_init ||
+	    FIELD_GET(AIROHA_FOE_IB1_BIND_PACKET_TYPE, entry->ib1) != PPE_PKT_TYPE_IPV4_HNAPT)
+		return 0;
+	if (!ppe->ifc_enabled)
+		return -EOPNOTSUPP;
+
+	for (group = 0; group < ARRAY_SIZE(ppe->ifc); group++)
+		if (!ppe->ifc[group].owner)
+			break;
+	if (group == ARRAY_SIZE(ppe->ifc))
+		return -ENOSPC;
+
+	ppe->ifc[group].owner = e;
+	for (i = 0; i < ARRAY_SIZE(key); i++)
+		if (airoha_ifc_page(ppe->eth, 0, group, i, true, key[i], 2))
+			goto fail;
+	action = 0xc8000000 | (group << 16);
+	if (airoha_ifc_page(ppe->eth, 2, group, 0, true, zero, 2) ||
+	    airoha_ifc_page(ppe->eth, 2, group, 1, true, zero, 3) ||
+	    airoha_ifc_page(ppe->eth, 2, group, 2, true, &action, 1))
+		goto fail;
+	return 0;
+fail:
+	airoha_ifc_release(ppe, e);
+	return -EIO;
+}
+
+/* Exclude traffic already counted by the software path before BIND. */
+static int airoha_ifc_snapshot(struct airoha_ppe *ppe,
+			       struct airoha_flow_table_entry *e)
+{
+	int i;
+
+	if (!ppe->ifc_enabled || e->hash != 0xffff)
+		return 0;
+
+	for (i = 0; i < ARRAY_SIZE(ppe->ifc); i++)
+		if (ppe->ifc[i].owner == e)
+			return airoha_ifc_read(ppe, i, &ppe->ifc[i].baseline);
+
+	return 0;
+}
+
+static int airoha_ifc_stats(struct airoha_ppe *ppe, u32 hash,
+			     struct airoha_foe_stats64 *stats)
+{
+	int i, err = -ENOENT;
+
+	spin_lock_bh(&ppe_lock);
+	for (i = 0; i < ARRAY_SIZE(ppe->ifc); i++) {
+		struct airoha_flow_table_entry *e = ppe->ifc[i].owner;
+
+		if (IS_ERR_OR_NULL(e) || e->hash != hash)
+			continue;
+		err = airoha_ifc_read(ppe, i, stats);
+		if (!err) {
+			stats->bytes -= ppe->ifc[i].baseline.bytes;
+			stats->packets -= ppe->ifc[i].baseline.packets;
+			stats->packets &= GENMASK_ULL(55, 0);
+		}
+		break;
+	}
+	spin_unlock_bh(&ppe_lock);
+	return err;
+}
+
 static void airoha_ppe_foe_remove_flow(struct airoha_ppe *ppe,
 				       struct airoha_flow_table_entry *e)
 {
 	lockdep_assert_held(&ppe_lock);
 
+	airoha_ifc_release(ppe, e);
 	hlist_del_init(&e->list);
 	if (e->hash != 0xffff) {
 		e->data.ib1 &= ~AIROHA_FOE_IB1_BIND_STATE;
@@ -936,7 +1091,8 @@ static void airoha_ppe_foe_insert_entry(struct airoha_ppe *ppe,
 		if (!airoha_ppe_foe_compare_entry(e, hwe))
 			continue;
 
-		if (airoha_ppe_foe_commit_entry(ppe, &e->data, hash, rx_wlan))
+		if (airoha_ifc_snapshot(ppe, e) ||
+		    airoha_ppe_foe_commit_entry(ppe, &e->data, hash, rx_wlan))
 			continue;
 		commit_done = true;
 		e->hash = hash;
@@ -979,6 +1135,7 @@ static int airoha_ppe_foe_flow_commit_entry(struct airoha_ppe *ppe,
 {
 	int type = FIELD_GET(AIROHA_FOE_IB1_BIND_PACKET_TYPE, e->data.ib1);
 	u32 hash;
+	int err;
 
 	if (type == PPE_PKT_TYPE_BRIDGE)
 		return airoha_ppe_foe_l2_flow_commit_entry(ppe, e);
@@ -988,10 +1145,13 @@ static int airoha_ppe_foe_flow_commit_entry(struct airoha_ppe *ppe,
 	e->hash = 0xffff;
 
 	spin_lock_bh(&ppe_lock);
-	hlist_add_head(&e->list, &ppe->foe_flow[hash]);
+	/* Leave excess flows to software accounting when IFC is full. */
+	err = airoha_ifc_bind(ppe, e);
+	if (!err)
+		hlist_add_head(&e->list, &ppe->foe_flow[hash]);
 	spin_unlock_bh(&ppe_lock);
 
-	return 0;
+	return err;
 }
 
 static int airoha_ppe_get_entry_idle_time(struct airoha_ppe *ppe, u32 ib1)
@@ -1072,6 +1232,8 @@ static void airoha_ppe_foe_flow_entry_update(struct airoha_ppe *ppe,
 	memcpy(&hwe, hwe_p, sizeof(*hwe_p));
 	if (!airoha_ppe_foe_compare_entry(e, &hwe)) {
 		e->hash = 0xffff;
+		if (ppe->ifc_enabled)
+			memset(&e->stats, 0, sizeof(e->stats));
 		goto unlock;
 	}
 
@@ -1314,6 +1476,11 @@ void airoha_ppe_foe_entry_get_stats(struct airoha_ppe *ppe, u32 hash,
 	struct airoha_npu *npu;
 	u32 index;
 
+	if (ppe->ifc_enabled) {
+		airoha_ifc_stats(ppe, hash, stats);
+		return;
+	}
+
 	ppe_num_stats_entries = airoha_ppe_get_total_num_stats_entries(ppe);
 	if (ppe_num_stats_entries < 0)
 		return;
@@ -1358,7 +1525,12 @@ static int airoha_ppe_flow_offload_stats(struct airoha_eth *eth,
 	if (e->hash != 0xffff) {
 		struct airoha_foe_stats64 stats = {};
 
-		airoha_ppe_foe_entry_get_stats(eth->ppe, e->hash, &stats);
+		if (eth->ppe->ifc_enabled) {
+			if (airoha_ifc_stats(eth->ppe, e->hash, &stats))
+				return 0;
+		} else {
+			airoha_ppe_foe_entry_get_stats(eth->ppe, e->hash, &stats);
+		}
 		f->stats.pkts += (stats.packets - e->stats.packets);
 		f->stats.bytes += (stats.bytes - e->stats.bytes);
 		e->stats = stats;
@@ -1691,9 +1863,13 @@ static int airoha_ppe_offload_setup(struct airoha_eth *eth)
 	if (ppe->cpu_init) {
 		airoha_ppe_an7581_hw_init(eth);
 		airoha_ppe_hw_init(ppe);
+		ppe->ifc_enabled = airoha_ifc_available(eth);
+		if (ppe->ifc_enabled)
+			airoha_fe_set(eth, REG_FE_CSR_IFC_CFG, FE_IFC_EN_MASK);
 		WRITE_ONCE(ppe->hw_initialized, true);
-		dev_info(eth->dev, "PPE direct setup: %u FOE entries\n",
-			 airoha_ppe_get_total_num_entries(ppe));
+		dev_info(eth->dev, "PPE direct setup: %u FOE entries, IFC %s\n",
+			 airoha_ppe_get_total_num_entries(ppe),
+			 ppe->ifc_enabled ? "enabled" : "unavailable");
 		synchronize_rcu();
 
 		return 0;
@@ -1955,6 +2131,8 @@ void airoha_ppe_deinit(struct airoha_eth *eth)
 		npu->ops.ppe_deinit(npu);
 		airoha_npu_put(npu);
 	} else if (was_initialized && ppe->cpu_init) {
+		if (ppe->ifc_enabled)
+			airoha_fe_clear(eth, REG_FE_CSR_IFC_CFG, FE_IFC_EN_MASK);
 		airoha_ppe_an7581_hw_deinit(eth);
 	}
 

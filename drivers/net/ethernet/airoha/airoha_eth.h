@@ -736,6 +736,12 @@ struct airoha_ppe {
 	dma_addr_t foe_stats_dma;
 
 	struct dentry *debugfs_dir;
+	/* IFC slots and their owners are protected by ppe_lock. */
+	struct {
+		struct airoha_flow_table_entry *owner;
+		struct airoha_foe_stats64 baseline;
+	} ifc[32];
+	bool ifc_enabled;
 	bool cpu_init;
 	bool hw_initialized;
 };
