@@ -10,6 +10,7 @@
 #include <net/netfilter/nf_flow_table.h>
 #include <net/netfilter/nf_tables.h>
 #include <net/netfilter/nf_tables_ipv4.h>
+#include <net/netfilter/nf_tables_ipv6.h>
 
 static bool ros_ppe __initdata;
 
@@ -19,16 +20,10 @@ static int __init ros_ppe_setup(char *arg)
 }
 __setup("ros_ppe=", ros_ppe_setup);
 
-static const struct nf_flowtable_type ros_ipv4 = {
-	.family = NFPROTO_IPV4,
-	.action = nf_flow_rule_route_ipv4,
-	.hook = nf_flow_offload_ip_hook,
-};
-
 static struct nft_flowtable ros_ft = {
 	.hook_list = LIST_HEAD_INIT(ros_ft.hook_list),
 	.data = {
-		.type = &ros_ipv4,
+		.type = &nf_flowtable_inet,
 		.flags = NF_FLOWTABLE_HW_OFFLOAD | NF_FLOWTABLE_COUNTER,
 	},
 };
@@ -58,7 +53,7 @@ static int ros_add_port(struct net_device *dev, bool provider)
 	port->ingress.dev = dev;
 	port->ingress.pf = NFPROTO_NETDEV;
 	port->ingress.hooknum = NF_NETDEV_INGRESS;
-	port->ingress.hook = ros_ipv4.hook;
+	port->ingress.hook = nf_flowtable_inet.hook;
 	port->ingress.priv = &ros_ft.data;
 
 	/* One GDM callback serves both directions, including DSA redirects. */
@@ -144,32 +139,54 @@ static unsigned int ros_forward(void *priv, struct sk_buff *skb,
 	enum ip_conntrack_info info;
 	struct nft_pktinfo pkt;
 	struct nf_conn *ct;
+	u8 proto;
 
-	if (skb->mark || !netif_is_bridge_master(state->in) ||
-	    ip_hdr(skb)->protocol != IPPROTO_TCP || ip_is_fragment(ip_hdr(skb)))
+	if (skb->mark || !netif_is_bridge_master(state->in))
 		return NF_ACCEPT;
 
 	ct = nf_ct_get(skb, &info);
-	if (!ct || info != IP_CT_ESTABLISHED || !(ct->status & IPS_SRC_NAT) ||
+	if (!ct || info != IP_CT_ESTABLISHED ||
 	    ct->status & (IPS_DST_NAT | IPS_OFFLOAD | IPS_DYING) ||
 	    !test_bit(IPS_ASSURED_BIT, &ct->status))
+		return NF_ACCEPT;
+
+	nft_set_pktinfo(&pkt, skb, state);
+	if (state->pf == NFPROTO_IPV4) {
+		if (!(ct->status & IPS_SRC_NAT) || ip_is_fragment(ip_hdr(skb)))
+			return NF_ACCEPT;
+		proto = ip_hdr(skb)->protocol;
+		nft_set_pktinfo_ipv4(&pkt);
+	} else {
+		if (ct->status & IPS_NAT_MASK)
+			return NF_ACCEPT;
+		/* Leave extension headers and fragments on the slow path. */
+		proto = ipv6_hdr(skb)->nexthdr;
+		nft_set_pktinfo_ipv6(&pkt);
+	}
+	if (proto != IPPROTO_TCP && proto != IPPROTO_UDP)
 		return NF_ACCEPT;
 #ifdef CONFIG_NF_CONNTRACK_MARK
 	if (READ_ONCE(ct->mark))
 		return NF_ACCEPT;
 #endif
 
-	nft_set_pktinfo(&pkt, skb, state);
-	nft_set_pktinfo_ipv4(&pkt);
 	nft_flow_offload_add(&ros_ft, &pkt);
 	return NF_ACCEPT;
 }
 
-static const struct nf_hook_ops ros_forward_hook = {
-	.hook = ros_forward,
-	.pf = NFPROTO_IPV4,
-	.hooknum = NF_INET_FORWARD,
-	.priority = NF_IP_PRI_LAST,
+static const struct nf_hook_ops ros_forward_hooks[] = {
+	{
+		.hook = ros_forward,
+		.pf = NFPROTO_IPV4,
+		.hooknum = NF_INET_FORWARD,
+		.priority = NF_IP_PRI_LAST,
+	},
+	{
+		.hook = ros_forward,
+		.pf = NFPROTO_IPV6,
+		.hooknum = NF_INET_FORWARD,
+		.priority = NF_IP_PRI_LAST,
+	},
 };
 
 static int __init ros_flow_init(void)
@@ -188,7 +205,8 @@ static int __init ros_flow_init(void)
 	if (err)
 		goto free;
 
-	err = nf_register_net_hook(&init_net, &ros_forward_hook);
+	err = nf_register_net_hooks(&init_net, ros_forward_hooks,
+				    ARRAY_SIZE(ros_forward_hooks));
 	if (!err)
 		return 0;
 

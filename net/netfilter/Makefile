@@ -111,7 +111,7 @@ obj-$(CONFIG_NFT_CONNLIMIT)	+= nft_connlimit.o
 obj-$(CONFIG_NFT_NUMGEN)	+= nft_numgen.o
 obj-$(CONFIG_NFT_CT)		+= nft_ct.o
 obj-$(CONFIG_NFT_FLOW_OFFLOAD)	+= nft_flow_offload.o
-ifeq ($(CONFIG_NFT_FLOW_OFFLOAD),y)
+ifeq ($(CONFIG_NFT_FLOW_OFFLOAD)$(CONFIG_NF_FLOW_TABLE_INET),yy)
 obj-$(CONFIG_ROUTEROS_74_COMPAT)	+= ros_flow_offload.o
 endif
 obj-$(CONFIG_NFT_LIMIT)		+= nft_limit.o

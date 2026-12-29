@@ -49,6 +49,8 @@ struct nf_flow_rule {
 	struct flow_rule	*rule;
 };
 
+extern struct nf_flowtable_type nf_flowtable_inet;
+
 struct nf_flowtable_type {
 	struct list_head		list;
 	int				family;

@@ -65,7 +65,7 @@ static int nf_flow_rule_route_inet(struct net *net,
 	return err;
 }
 
-static struct nf_flowtable_type flowtable_inet = {
+struct nf_flowtable_type nf_flowtable_inet = {
 	.family		= NFPROTO_INET,
 	.init		= nf_flow_table_init,
 	.setup		= nf_flow_table_offload_setup,
@@ -99,14 +99,14 @@ static int __init nf_flow_inet_module_init(void)
 {
 	nft_register_flowtable_type(&flowtable_ipv4);
 	nft_register_flowtable_type(&flowtable_ipv6);
-	nft_register_flowtable_type(&flowtable_inet);
+	nft_register_flowtable_type(&nf_flowtable_inet);
 
 	return 0;
 }
 
 static void __exit nf_flow_inet_module_exit(void)
 {
-	nft_unregister_flowtable_type(&flowtable_inet);
+	nft_unregister_flowtable_type(&nf_flowtable_inet);
 	nft_unregister_flowtable_type(&flowtable_ipv6);
 	nft_unregister_flowtable_type(&flowtable_ipv4);
 }
