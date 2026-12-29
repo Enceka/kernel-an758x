@@ -736,6 +736,8 @@ struct airoha_ppe {
 	dma_addr_t foe_stats_dma;
 
 	struct dentry *debugfs_dir;
+	bool cpu_init;
+	bool hw_initialized;
 };
 
 struct airoha_eth_soc_data {
