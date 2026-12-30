@@ -775,6 +775,8 @@ static int mt7915_npu_status_show(struct seq_file *s, void *data)
 	struct mt7915_npu *priv = dev->npu;
 	struct airoha_npu_pool pool;
 	unsigned int authorized = 0, sleeping = 0;
+	unsigned int ba64[ARRAY_SIZE(priv->q)] = {};
+	unsigned int ba256[ARRAY_SIZE(priv->q)] = {};
 	int i;
 
 	if (!priv) {
@@ -796,6 +798,7 @@ static int mt7915_npu_status_show(struct seq_file *s, void *data)
 	for (i = 1; i <= MT7915_NPU_STA_MAX; i++) {
 		struct mt76_wcid *wcid = rcu_dereference(dev->mt76.wcid[i]);
 		struct mt7915_sta *msta;
+		unsigned int band, tid;
 
 		if (!wcid || !wcid->sta)
 			continue;
@@ -805,6 +808,19 @@ static int mt7915_npu_status_show(struct seq_file *s, void *data)
 		authorized++;
 		if (test_bit(MT_WCID_FLAG_PS, &wcid->flags))
 			sleeping++;
+		band = wcid->phy_idx;
+		if (band >= ARRAY_SIZE(priv->q))
+			continue;
+		for (tid = 0; tid < ARRAY_SIZE(wcid->aggr); tid++) {
+			struct mt76_rx_tid *rx = rcu_dereference(wcid->aggr[tid]);
+
+			if (!rx)
+				continue;
+			if (rx->size == 64)
+				ba64[band]++;
+			else if (rx->size == 256)
+				ba256[band]++;
+		}
 	}
 	rcu_read_unlock();
 	seq_printf(s, "authorized: %u sleeping: %u\n", authorized, sleeping);
@@ -819,6 +835,8 @@ static int mt7915_npu_status_show(struct seq_file *s, void *data)
 
 		if (!(priv->band_mask & BIT(i)))
 			continue;
+		seq_printf(s, "band%d: rx_ba64=%u rx_ba256=%u\n",
+			   i, ba64[i], ba256[i]);
 		seq_printf(s, "band%d: channel=%u irq=%d interrupts=%lld descriptors=%lld packets=%lld\n",
 			   i, q->band, q->irq, atomic64_read(&q->interrupts),
 			   atomic64_read(&q->descriptors), atomic64_read(&q->packets));
