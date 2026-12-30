@@ -685,6 +685,7 @@ struct ieee80211_sta_removed_link_stats {
  * @uploaded: set to true when sta is uploaded to the driver
  * @sta: station information we share with the driver
  * @sta_state: duplicates information about station state (for debug)
+ * @auth_timeout: expire abandoned RouterOS AP pre-authentication entries
  * @rcu_head: RCU head used for freeing this station struct
  * @reserved_tid: reserved TID (if any, otherwise IEEE80211_TID_UNRESERVED)
  * @amsdu_mesh_control: track the mesh A-MSDU format used by the peer:
@@ -746,6 +747,9 @@ struct sta_info {
 	bool uploaded;
 
 	enum ieee80211_sta_state sta_state;
+#ifdef CONFIG_ROUTEROS_COMPAT
+	struct wiphy_delayed_work auth_timeout;
+#endif
 
 	/* use the accessors defined below */
 	unsigned long _flags;

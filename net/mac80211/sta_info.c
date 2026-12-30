@@ -918,6 +918,39 @@ ieee80211_recalc_p2p_go_ps_allowed(struct ieee80211_sub_if_data *sdata)
 	}
 }
 
+#ifdef CONFIG_ROUTEROS_COMPAT
+/* ww2 can abandon a provisional AP entry before authentication completes.
+ * Give SAE retries time to finish. Serialize expiry with SET/DEL_STATION
+ * and bind the timeout to the original object, not a reused address.
+ */
+static bool sta_info_pending_auth(struct sta_info *sta)
+{
+	return sta->sdata->vif.type == NL80211_IFTYPE_AP &&
+	       !sta->sdata->vif.valid_links && !sta->sta.mlo &&
+	       sta->sta.aid && sta->sta_state == IEEE80211_STA_NONE;
+}
+
+static void sta_info_auth_timeout(struct wiphy *wiphy, struct wiphy_work *work)
+{
+	struct sta_info *sta = container_of(work, struct sta_info,
+					     auth_timeout.work);
+
+	lockdep_assert_wiphy(wiphy);
+	if (sta_info_pending_auth(sta) && __sta_info_destroy(sta))
+		wiphy_warn(wiphy, "Failed to expire pending AP station\n");
+}
+
+static void sta_info_update_auth_timeout(struct sta_info *sta)
+{
+	struct wiphy *wiphy = sta->local->hw.wiphy;
+
+	if (sta_info_pending_auth(sta))
+		wiphy_delayed_work_queue(wiphy, &sta->auth_timeout, 30 * HZ);
+	else
+		wiphy_delayed_work_cancel(wiphy, &sta->auth_timeout);
+}
+#endif
+
 static int sta_info_insert_finish(struct sta_info *sta) __acquires(RCU)
 {
 	struct ieee80211_local *local = sta->local;
@@ -976,6 +1009,10 @@ static int sta_info_insert_finish(struct sta_info *sta) __acquires(RCU)
 		goto out_remove;
 
 	set_sta_flag(sta, WLAN_STA_INSERTED);
+#ifdef CONFIG_ROUTEROS_COMPAT
+	wiphy_delayed_work_init(&sta->auth_timeout, sta_info_auth_timeout);
+	sta_info_update_auth_timeout(sta);
+#endif
 
 	/* accept BA sessions now */
 	clear_sta_flag(sta, WLAN_STA_BLOCK_BA);
@@ -1382,6 +1419,9 @@ static int __must_check __sta_info_destroy_part1(struct sta_info *sta)
 
 	list_del_rcu(&sta->list);
 	sta->removed = true;
+#ifdef CONFIG_ROUTEROS_COMPAT
+	wiphy_delayed_work_cancel(local->hw.wiphy, &sta->auth_timeout);
+#endif
 
 	if (sta->uploaded)
 		drv_sta_pre_rcu_remove(local, sta->sdata, sta);
@@ -1535,6 +1575,11 @@ static int _sta_info_move_state(struct sta_info *sta,
 	}
 
 	sta->sta_state = new_state;
+#ifdef CONFIG_ROUTEROS_COMPAT
+	if (test_sta_flag(sta, WLAN_STA_INSERTED) && !sta->removed &&
+	    new_state <= IEEE80211_STA_AUTH)
+		sta_info_update_auth_timeout(sta);
+#endif
 
 	return 0;
 }
