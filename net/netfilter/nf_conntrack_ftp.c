@@ -25,7 +25,7 @@
 #include <net/netfilter/nf_conntrack_ecache.h>
 #include <net/netfilter/nf_conntrack_helper.h>
 #include <linux/netfilter/nf_conntrack_ftp.h>
-#include "ros74/params.h"
+#include "ros/params.h"
 
 #define HELPER_NAME "ftp"
 

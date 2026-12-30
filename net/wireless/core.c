@@ -1835,7 +1835,7 @@ static int cfg80211_netdev_notifier_call(struct notifier_block *nb,
 		}
 		break;
 	case NETDEV_GOING_DOWN:
-		if (IS_ENABLED(CONFIG_ROUTEROS_74_COMPAT))
+		if (IS_ENABLED(CONFIG_ROUTEROS_COMPAT))
 			c2_ap_down(dev);
 		scoped_guard(wiphy, &rdev->wiphy)
 			wdev->is_running = false;

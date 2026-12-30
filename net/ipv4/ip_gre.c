@@ -377,7 +377,7 @@ static int __ipgre_rcv(struct sk_buff *skb, const struct tnl_ptk_info *tpi,
 	if (tunnel) {
 		const struct iphdr *tnl_params;
 
-#ifdef CONFIG_ROUTEROS_74_COMPAT
+#ifdef CONFIG_ROUTEROS_COMPAT
 		if (tpi->proto == htons(ETH_P_TEB) &&
 		    gre_is_eoip((const struct gre_base_hdr *)skb->data) !=
 		    (tunnel->ros_managed && tunnel->dev->type == ARPHRD_ETHER))
@@ -802,7 +802,7 @@ static netdev_tx_t gre_tap_xmit(struct sk_buff *skb,
 	if (skb_cow_head(skb, dev->needed_headroom))
 		goto free_skb;
 
-#ifdef CONFIG_ROUTEROS_74_COMPAT
+#ifdef CONFIG_ROUTEROS_COMPAT
 	if (tunnel->ros_managed) {
 		struct eoip_header *hdr = skb_push(skb, sizeof(*hdr));
 
@@ -1086,7 +1086,7 @@ static int ipgre_tunnel_init(struct net_device *dev)
 	netif_keep_dst(dev);
 	dev->addr_len		= 4;
 
-#ifdef CONFIG_ROUTEROS_74_COMPAT
+#ifdef CONFIG_ROUTEROS_COMPAT
 	if (tunnel->ros_managed)
 		return ip_tunnel_init(dev);
 #endif
@@ -1372,7 +1372,7 @@ static bool ipgre_netlink_encap_parms(struct nlattr *data[],
 static int gre_tap_init(struct net_device *dev)
 {
 	__gre_tunnel_init(dev);
-#ifdef CONFIG_ROUTEROS_74_COMPAT
+#ifdef CONFIG_ROUTEROS_COMPAT
 	/* EoIP carries the length of each individual Ethernet frame. */
 	if (((struct ip_tunnel *)netdev_priv(dev))->ros_managed) {
 		dev->features &= ~NETIF_F_GSO_SOFTWARE;

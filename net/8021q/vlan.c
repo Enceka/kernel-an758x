@@ -224,7 +224,7 @@ static int register_vlan_device(struct net_device *real_dev, u16 vlan_id,
 	if (vlan_id >= VLAN_VID_MASK)
 		return -ERANGE;
 
-	if (!IS_ENABLED(CONFIG_ROUTEROS_74_COMPAT) || !proto)
+	if (!IS_ENABLED(CONFIG_ROUTEROS_COMPAT) || !proto)
 		proto = htons(ETH_P_8021Q);
 	if (!eth_type_vlan(proto))
 		return -EPROTONOSUPPORT;
@@ -420,7 +420,7 @@ static int vlan_device_event(struct notifier_block *unused, unsigned long event,
 		}
 		break;
 
-#ifdef CONFIG_ROUTEROS_74_COMPAT
+#ifdef CONFIG_ROUTEROS_COMPAT
 	case NETDEV_CHANGEL2MTU:
 		vlan_group_for_each_dev(grp, i, vlandev) {
 			u16 mtu = vlan_lower_l2mtu(dev);

@@ -221,7 +221,7 @@ static void brd_submit_bio(struct bio *bio)
 	bio_endio(bio);
 }
 
-#ifdef CONFIG_ROUTEROS_74_COMPAT
+#ifdef CONFIG_ROUTEROS_COMPAT
 /*
  * The ARM32 disk probe uses ATA IDENTIFY even for a virtual boot disk.
  * Use the image's GPT disk GUID as the source of the serial number.
@@ -269,7 +269,7 @@ static int brd_ioctl(struct block_device *bdev, blk_mode_t mode,
 #endif
 
 static const struct block_device_operations brd_fops = {
-#ifdef CONFIG_ROUTEROS_74_COMPAT
+#ifdef CONFIG_ROUTEROS_COMPAT
 	.ioctl =		brd_ioctl,
 	.compat_ioctl =		blkdev_compat_ptr_ioctl,
 #endif

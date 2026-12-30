@@ -856,7 +856,7 @@ static int rtm_to_fib_config(struct net *net, struct sk_buff *skb,
 		}
 	}
 
-	if (IS_ENABLED(CONFIG_ROUTEROS_74_COMPAT) && in_compat_syscall() &&
+	if (IS_ENABLED(CONFIG_ROUTEROS_COMPAT) && in_compat_syscall() &&
 	    nlh->nlmsg_type == RTM_DELROUTE && cfg->fc_dst_len == 253)
 		return 0;
 
@@ -926,7 +926,7 @@ static int inet_rtm_delroute(struct sk_buff *skb, struct nlmsghdr *nlh,
 
 	rtnl_net_lock(net);
 
-	if (IS_ENABLED(CONFIG_ROUTEROS_74_COMPAT) && cfg.fc_dst_len == 253) {
+	if (IS_ENABLED(CONFIG_ROUTEROS_COMPAT) && cfg.fc_dst_len == 253) {
 		fib_flush_protocol(net, cfg.fc_protocol);
 		goto unlock;
 	}

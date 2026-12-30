@@ -874,7 +874,7 @@ int bond_opt_tryset_rtnl(struct bonding *bond, unsigned int option, char *buf)
 	if (!rtnl_trylock())
 		return restart_syscall();
 	/* RouterOS resets these defaults even in modes that lack them. */
-	if (IS_ENABLED(CONFIG_ROUTEROS_74_COMPAT) && in_compat_syscall() &&
+	if (IS_ENABLED(CONFIG_ROUTEROS_COMPAT) && in_compat_syscall() &&
 	    ((option == BOND_OPT_ARP_INTERVAL && !bond->params.arp_interval &&
 	      sysfs_streq(buf, "0")) ||
 	     (option == BOND_OPT_AD_ACTOR_SYSTEM && BOND_MODE(bond) != BOND_MODE_8023AD &&
@@ -1840,7 +1840,7 @@ static int bond_option_slaves_set(struct bonding *bond,
 		goto out;
 	}
 
-	restore_up = IS_ENABLED(CONFIG_ROUTEROS_74_COMPAT) &&
+	restore_up = IS_ENABLED(CONFIG_ROUTEROS_COMPAT) &&
 		     in_compat_syscall() && netif_running(dev);
 	switch (command[0]) {
 	case '+':

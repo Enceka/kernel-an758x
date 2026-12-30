@@ -623,7 +623,7 @@ static const struct fib_rules_ops __net_initconst fib6_rules_ops_template = {
 static int __net_init fib6_rules_net_init(struct net *net)
 {
 	struct fib_rules_ops *ops;
-	const bool ros = IS_ENABLED(CONFIG_ROUTEROS_74_COMPAT);
+	const bool ros = IS_ENABLED(CONFIG_ROUTEROS_COMPAT);
 	int err;
 
 	ops = fib_rules_register(&fib6_rules_ops_template, net);

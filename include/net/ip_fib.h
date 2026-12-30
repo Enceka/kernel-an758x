@@ -111,7 +111,7 @@ struct fib_nh {
 #ifdef CONFIG_IP_ROUTE_CLASSID
 	__u32			nh_tclassid;
 #endif
-#ifdef CONFIG_ROUTEROS_74_COMPAT
+#ifdef CONFIG_ROUTEROS_COMPAT
 	__be32			nh_src_hint;
 #endif
 	__be32			nh_saddr;

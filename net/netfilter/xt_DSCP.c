@@ -50,7 +50,7 @@ dscp_tg(struct sk_buff *skb, const struct xt_action_param *par)
 				    value << XT_DSCP_SHIFT);
 
 	}
-	return !IS_ENABLED(CONFIG_ROUTEROS_74_COMPAT) || dinfo->passthrough ?
+	return !IS_ENABLED(CONFIG_ROUTEROS_COMPAT) || dinfo->passthrough ?
 		XT_CONTINUE : NF_ACCEPT;
 }
 
@@ -68,7 +68,7 @@ dscp_tg6(struct sk_buff *skb, const struct xt_action_param *par)
 		ipv6_change_dsfield(ipv6_hdr(skb), XT_DSCP_ECN_MASK,
 				    value << XT_DSCP_SHIFT);
 	}
-	return !IS_ENABLED(CONFIG_ROUTEROS_74_COMPAT) || dinfo->passthrough ?
+	return !IS_ENABLED(CONFIG_ROUTEROS_COMPAT) || dinfo->passthrough ?
 		XT_CONTINUE : NF_ACCEPT;
 }
 

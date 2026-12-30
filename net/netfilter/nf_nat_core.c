@@ -1066,7 +1066,7 @@ static int nf_nat_ipv4_nlattr_to_range(struct nlattr *tb[],
 	if (tb[CTA_NAT_V4_MINIP]) {
 		range->min_addr.ip = nla_get_be32(tb[CTA_NAT_V4_MINIP]);
 		range->flags |= NF_NAT_RANGE_MAP_IPS;
-		if (IS_ENABLED(CONFIG_ROUTEROS_74_COMPAT))
+		if (IS_ENABLED(CONFIG_ROUTEROS_COMPAT))
 			range->flags |= NF_NAT_RANGE_FORCE_IPS;
 	}
 
@@ -1083,7 +1083,7 @@ static int nf_nat_ipv6_nlattr_to_range(struct nlattr *tb[],
 		nla_memcpy(&range->min_addr.ip6, tb[CTA_NAT_V6_MINIP],
 			   sizeof(struct in6_addr));
 		range->flags |= NF_NAT_RANGE_MAP_IPS;
-		if (IS_ENABLED(CONFIG_ROUTEROS_74_COMPAT))
+		if (IS_ENABLED(CONFIG_ROUTEROS_COMPAT))
 			range->flags |= NF_NAT_RANGE_FORCE_IPS;
 	}
 

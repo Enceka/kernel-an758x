@@ -2,7 +2,7 @@
 #include <linux/module.h>
 #include <net/netfilter/nf_conntrack.h>
 #include <net/netfilter/nf_conntrack_helper.h>
-#include "ros74/service.h"
+#include "ros/service.h"
 
 struct service_pair {
 	const char *name;

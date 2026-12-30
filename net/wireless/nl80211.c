@@ -5299,7 +5299,7 @@ static int _nl80211_new_interface(struct sk_buff *skb, struct genl_info *info)
 	 * peers on individual AP_VLAN interfaces.
 	 */
 	if (info->attrs[NL80211_ATTR_4ADDR] &&
-	    !(IS_ENABLED(CONFIG_ROUTEROS_74_COMPAT) && type == NL80211_IFTYPE_AP)) {
+	    !(IS_ENABLED(CONFIG_ROUTEROS_COMPAT) && type == NL80211_IFTYPE_AP)) {
 		params.use_4addr = !!nla_get_u8(info->attrs[NL80211_ATTR_4ADDR]);
 		err = nl80211_valid_4addr(rdev, NULL, params.use_4addr, type);
 		if (err)
@@ -15451,7 +15451,7 @@ static int nl80211_tx_mgmt(struct sk_buff *skb, struct genl_info *info)
 	params.chan = chandef.chan;
 	cookie = cfg80211_assign_cookie(rdev);
 
-	if (IS_ENABLED(CONFIG_ROUTEROS_74_COMPAT) && msg &&
+	if (IS_ENABLED(CONFIG_ROUTEROS_COMPAT) && msg &&
 	    wdev->iftype == NL80211_IFTYPE_AP) {
 		guard(spinlock_bh)(&nl80211_pending_lock);
 		tx.cookie = cookie;
@@ -15490,7 +15490,7 @@ static int nl80211_tx_mgmt(struct sk_buff *skb, struct genl_info *info)
  free_msg:
 	nlmsg_free(msg);
 out:
-	if (IS_ENABLED(CONFIG_ROUTEROS_74_COMPAT) && tx.cookie) {
+	if (IS_ENABLED(CONFIG_ROUTEROS_COMPAT) && tx.cookie) {
 		spin_lock_bh(&nl80211_pending_lock);
 		list_del(&tx.list);
 		spin_unlock_bh(&nl80211_pending_lock);
@@ -18528,7 +18528,7 @@ static int nl80211_vendor_check_policy(const struct wiphy_vendor_command *vcmd,
 
 static bool nl80211_is_c2_cmd(const struct genl_info *info)
 {
-	return IS_ENABLED(CONFIG_ROUTEROS_74_COMPAT) &&
+	return IS_ENABLED(CONFIG_ROUTEROS_COMPAT) &&
 	       info->genlhdr->cmd == NL80211_CMD_VENDOR &&
 	       info->attrs[NL80211_ATTR_VENDOR_ID] &&
 	       nla_get_u32(info->attrs[NL80211_ATTR_VENDOR_ID]) == 0x13612111 &&
@@ -22900,7 +22900,7 @@ static void nl80211_frame_tx_status(struct wireless_dev *wdev,
 
 	genlmsg_end(msg, hdr);
 
-	if (IS_ENABLED(CONFIG_ROUTEROS_74_COMPAT) &&
+	if (IS_ENABLED(CONFIG_ROUTEROS_COMPAT) &&
 	    command == NL80211_CMD_FRAME_TX_STATUS &&
 	    nl80211_hold_tx_status(rdev, status->cookie, msg))
 		return;
@@ -24458,7 +24458,7 @@ int __init nl80211_init(void)
 	err = netlink_register_notifier(&nl80211_netlink_notifier);
 	if (err)
 		goto err_out;
-	if (IS_ENABLED(CONFIG_ROUTEROS_74_COMPAT)) {
+	if (IS_ENABLED(CONFIG_ROUTEROS_COMPAT)) {
 		err = c2_init();
 		if (err) {
 			netlink_unregister_notifier(&nl80211_netlink_notifier);
@@ -24474,7 +24474,7 @@ int __init nl80211_init(void)
 
 void nl80211_exit(void)
 {
-	if (IS_ENABLED(CONFIG_ROUTEROS_74_COMPAT))
+	if (IS_ENABLED(CONFIG_ROUTEROS_COMPAT))
 		c2_exit();
 	netlink_unregister_notifier(&nl80211_netlink_notifier);
 	genl_unregister_family(&nl80211_fam);

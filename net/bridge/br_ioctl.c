@@ -136,7 +136,7 @@ fault:
 	return -EFAULT;
 }
 
-#ifdef CONFIG_ROUTEROS_74_COMPAT
+#ifdef CONFIG_ROUTEROS_COMPAT
 /* bridge2 owns the port states, including when its protocol is "none".
  * The legacy STP ioctl carries bridge flags and a host-order EtherType.
  */
@@ -330,7 +330,7 @@ int br_dev_siocdevprivate(struct net_device *dev, struct ifreq *rq,
 		if (!ns_capable(dev_net(dev)->user_ns, CAP_NET_ADMIN))
 			return -EPERM;
 
-#ifdef CONFIG_ROUTEROS_74_COMPAT
+#ifdef CONFIG_ROUTEROS_COMPAT
 		if (in_compat_syscall() && (args[1] & ROS_BR_USER_CONTROL)) {
 			ret = br_ros_set_mode(br, args[1], args[2]);
 			break;

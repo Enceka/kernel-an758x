@@ -930,7 +930,7 @@ static void acct_delta(struct nf_conn *ct, u32 dir, u64 packets, u64 bytes,
 	if (acct) {
 		struct nf_conn_counter *counter = acct->counter;
 
-#ifdef CONFIG_ROUTEROS_74_COMPAT
+#ifdef CONFIG_ROUTEROS_COMPAT
 		struct ros_ct_stats *stats = &ct->ros_stats[dir];
 		atomic64_t *slot;
 		u64 old, sum;
@@ -968,7 +968,7 @@ void nf_ct_acct_add(struct nf_conn *ct, u32 dir, u64 packets, u64 bytes)
 }
 EXPORT_SYMBOL_GPL(nf_ct_acct_add);
 
-#ifdef CONFIG_ROUTEROS_74_COMPAT
+#ifdef CONFIG_ROUTEROS_COMPAT
 void nf_ct_acct_slow(struct nf_conn *ct, u32 dir, unsigned int bytes)
 {
 	acct_delta(ct, dir, 1, bytes, false);
@@ -1874,7 +1874,7 @@ init_conntrack(struct net *net, struct nf_conn *tmpl,
 		}
 		spin_unlock_bh(&nf_conntrack_expect_lock);
 	}
-	if (!exp && (tmpl || IS_ENABLED(CONFIG_ROUTEROS_74_COMPAT)))
+	if (!exp && (tmpl || IS_ENABLED(CONFIG_ROUTEROS_COMPAT)))
 		__nf_ct_try_assign_helper(ct, tmpl, GFP_ATOMIC);
 
 	/* Other CPU might have obtained a pointer to this object before it was

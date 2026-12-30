@@ -112,7 +112,7 @@ static int ebt_vlan_mt_check(const struct xt_mtchk_param *par)
 					 info->id);
 				return -EINVAL;
 			}
-			if (!IS_ENABLED(CONFIG_ROUTEROS_74_COMPAT))
+			if (!IS_ENABLED(CONFIG_ROUTEROS_COMPAT))
 				info->bitmask &= ~EBT_VLAN_PRIO;
 		}
 		/* Else, id=0 (null VLAN ID)  => user_priority range (any?) */

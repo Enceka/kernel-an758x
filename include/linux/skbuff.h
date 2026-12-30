@@ -1053,7 +1053,7 @@ struct sk_buff {
 	};
 	__u32			priority;
 	int			skb_iif;
-#ifdef CONFIG_ROUTEROS_74_COMPAT
+#ifdef CONFIG_ROUTEROS_COMPAT
 	int			ros_imq_oif;
 #endif
 	__u32			hash;

@@ -44,7 +44,7 @@ static const struct nla_policy rtm_nh_policy_new[] = {
 	[NHA_HW_STATS_ENABLE]	= NLA_POLICY_MAX(NLA_U32, true),
 };
 
-#ifdef CONFIG_ROUTEROS_74_COMPAT
+#ifdef CONFIG_ROUTEROS_COMPAT
 /* An error ACK may reference the selected policy after rtm_new_nexthop returns. */
 static struct nla_policy ros_nh_policy[ARRAY_SIZE(rtm_nh_policy_new)] __ro_after_init;
 #endif
@@ -2055,7 +2055,7 @@ remove_nh_grp_entry(struct net *net, struct nh_grp_entry *nhge,
 	/* RouterOS reserves IDs 1 and 2 for per-family reject routes.
 	 * Publish the replacement through the normal spare group.
 	 */
-	if (IS_ENABLED(CONFIG_ROUTEROS_74_COMPAT) && nhg->num_nh == 1 &&
+	if (IS_ENABLED(CONFIG_ROUTEROS_COMPAT) && nhg->num_nh == 1 &&
 	    nhg->hash_threshold && !nhg->fdb_nh) {
 		struct nexthop *candidate;
 		struct nh_info *info;
@@ -2776,7 +2776,7 @@ static void nexthop_flush_dev(struct net_device *dev, unsigned long event)
 		    (event == NETDEV_DOWN || event == NETDEV_CHANGE))
 			continue;
 
-#ifdef CONFIG_ROUTEROS_74_COMPAT
+#ifdef CONFIG_ROUTEROS_COMPAT
 		/* RouterOS keeps a connected bridge route while its last port
 		 * loses carrier. It only resends the nexthop on address changes.
 		 */
@@ -2945,7 +2945,7 @@ static int nh_create_ipv4(struct net *net, struct nexthop *nh,
 	/* sets nh_dev if successful */
 	err = fib_check_nh(net, fib_nh, tb_id, 0, extack);
 	if (!err) {
-#ifdef CONFIG_ROUTEROS_74_COMPAT
+#ifdef CONFIG_ROUTEROS_COMPAT
 		fib_nh->nh_src_hint = cfg->nh_src_hint;
 #endif
 		nh->nh_flags = fib_nh->fib_nh_flags;
@@ -3166,7 +3166,7 @@ static int rtm_to_nh_config(struct net *net, struct sk_buff *skb,
 		NL_SET_ERR_MSG(extack, "Invalid values in ancillary header");
 		goto out;
 	}
-#ifdef CONFIG_ROUTEROS_74_COMPAT
+#ifdef CONFIG_ROUTEROS_COMPAT
 	/* RouterOS bit 6 requests software forwarding, unlike RTNH_F_TRAP. */
 	if ((tb[NHA_RES_GROUP] && !(tb[NHA_RES_GROUP]->nla_type & NLA_F_NESTED)) ||
 	    nhm->nh_family == AF_INET || nhm->nh_family == AF_INET6)
@@ -3358,7 +3358,7 @@ static int rtm_to_nh_config_rtnl(struct net *net, struct nlattr **tb,
 		}
 
 		/* RouterOS installs routes before the link has converged. */
-		if (!IS_ENABLED(CONFIG_ROUTEROS_74_COMPAT) &&
+		if (!IS_ENABLED(CONFIG_ROUTEROS_COMPAT) &&
 		    !netif_carrier_ok(cfg->dev)) {
 			NL_SET_ERR_MSG(extack, "Carrier for nexthop device is down");
 			return -ENETDOWN;
@@ -3378,7 +3378,7 @@ static int rtm_new_nexthop(struct sk_buff *skb, struct nlmsghdr *nlh,
 	struct nexthop *nh;
 	const struct nla_policy *policy = rtm_nh_policy_new;
 	int err;
-#ifdef CONFIG_ROUTEROS_74_COMPAT
+#ifdef CONFIG_ROUTEROS_COMPAT
 	struct nlattr *hint;
 
 	/* RouterOS uses plain attribute 12 for IPv4 source selection.
@@ -3395,7 +3395,7 @@ static int rtm_new_nexthop(struct sk_buff *skb, struct nlmsghdr *nlh,
 	if (err < 0)
 		goto out;
 
-#ifdef CONFIG_ROUTEROS_74_COMPAT
+#ifdef CONFIG_ROUTEROS_COMPAT
 	if (policy == ros_nh_policy &&
 	    (!tb[NHA_OIF] || tb[NHA_GROUP] || tb[NHA_BLACKHOLE] ||
 	     tb[NHA_RES_GROUP] != hint)) {
@@ -3408,7 +3408,7 @@ static int rtm_new_nexthop(struct sk_buff *skb, struct nlmsghdr *nlh,
 	if (err)
 		goto out;
 
-#ifdef CONFIG_ROUTEROS_74_COMPAT
+#ifdef CONFIG_ROUTEROS_COMPAT
 	if (policy == ros_nh_policy && cfg.nh_family == AF_INET)
 		cfg.nh_src_hint = nla_get_be32(hint);
 #endif
@@ -4077,7 +4077,7 @@ static int nh_netdev_event(struct notifier_block *this,
 		nexthop_flush_dev(dev, event);
 		break;
 	case NETDEV_CHANGE:
-		if (!IS_ENABLED(CONFIG_ROUTEROS_74_COMPAT) &&
+		if (!IS_ENABLED(CONFIG_ROUTEROS_COMPAT) &&
 		    !(netif_get_flags(dev) & (IFF_RUNNING | IFF_LOWER_UP)))
 			nexthop_flush_dev(dev, event);
 		break;
@@ -4297,12 +4297,12 @@ static const struct rtnl_msg_handler nexthop_rtnl_msg_handlers[] __initconst = {
 
 static int __init nexthop_init(void)
 {
-#ifdef CONFIG_ROUTEROS_74_COMPAT
+#ifdef CONFIG_ROUTEROS_COMPAT
 	static const struct nla_policy hint_policy = NLA_POLICY_EXACT_LEN(4);
 #endif
 	int err;
 
-#ifdef CONFIG_ROUTEROS_74_COMPAT
+#ifdef CONFIG_ROUTEROS_COMPAT
 	memcpy(ros_nh_policy, rtm_nh_policy_new, sizeof(ros_nh_policy));
 	memcpy(&ros_nh_policy[NHA_RES_GROUP], &hint_policy, sizeof(hint_policy));
 #endif

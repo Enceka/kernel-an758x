@@ -1275,7 +1275,7 @@ static int ppp_dev_configure(struct net *src_net, struct net_device *dev,
 	ppp->file.hdrlen = PPP_HDRLEN - 2; /* don't count proto bytes */
 
 	for (indx = 0; indx < NUM_NP; ++indx)
-		ppp->npmode[indx] = IS_ENABLED(CONFIG_ROUTEROS_74_COMPAT) ||
+		ppp->npmode[indx] = IS_ENABLED(CONFIG_ROUTEROS_COMPAT) ||
 			indx == NP_BRIDGE ? NPMODE_DROP : NPMODE_PASS;
 	INIT_LIST_HEAD(&ppp->channels);
 	spin_lock_init(&ppp->rlock);

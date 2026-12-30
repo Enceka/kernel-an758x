@@ -8,7 +8,7 @@ nf_conntrack-y	:= nf_conntrack_core.o nf_conntrack_standalone.o nf_conntrack_exp
 		   nf_conntrack_extend.o nf_conntrack_acct.o nf_conntrack_seqadj.o
 
 nf_conntrack-$(subst m,y,$(CONFIG_IPV6)) += nf_conntrack_proto_icmpv6.o
-nf_conntrack-$(CONFIG_ROUTEROS_74_COMPAT) += ros74_assign.o
+nf_conntrack-$(CONFIG_ROUTEROS_COMPAT) += ros_assign.o
 nf_conntrack-$(CONFIG_NF_CONNTRACK_TIMEOUT) += nf_conntrack_timeout.o
 nf_conntrack-$(CONFIG_NF_CONNTRACK_TIMESTAMP) += nf_conntrack_timestamp.o
 nf_conntrack-$(CONFIG_NF_CONNTRACK_EVENTS) += nf_conntrack_ecache.o
@@ -159,9 +159,9 @@ obj-$(CONFIG_NETFILTER_XTABLES) += x_tables.o xt_tcpudp.o
 
 # combos
 obj-$(CONFIG_NETFILTER_XT_MARK) += xt_mark.o
-ifeq ($(CONFIG_ROUTEROS_74_COMPAT),y)
+ifeq ($(CONFIG_ROUTEROS_COMPAT),y)
 obj-$(CONFIG_NETFILTER_XTABLES) += xt_PASSTHR.o
-obj-y += ros74/
+obj-y += ros/
 endif
 obj-$(CONFIG_NETFILTER_XT_CONNMARK) += xt_connmark.o
 obj-$(CONFIG_NETFILTER_XT_SET) += xt_set.o
@@ -237,7 +237,7 @@ obj-$(CONFIG_NETFILTER_XT_MATCH_STATISTIC) += xt_statistic.o
 obj-$(CONFIG_NETFILTER_XT_MATCH_STRING) += xt_string.o
 obj-$(CONFIG_NETFILTER_XT_MATCH_TCPMSS) += xt_tcpmss.o
 obj-$(CONFIG_NETFILTER_XT_MATCH_TIME) += xt_time.o
-obj-$(CONFIG_ROUTEROS_74_COMPAT) += xt_tls.o
+obj-$(CONFIG_ROUTEROS_COMPAT) += xt_tls.o
 obj-$(CONFIG_NETFILTER_XT_MATCH_U32) += xt_u32.o
 
 # ipset

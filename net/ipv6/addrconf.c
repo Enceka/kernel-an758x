@@ -3847,7 +3847,7 @@ static int addrconf_notify(struct notifier_block *this, unsigned long event,
 		}
 		break;
 
-#ifdef CONFIG_ROUTEROS_74_COMPAT
+#ifdef CONFIG_ROUTEROS_COMPAT
 	case NETDEV_CHANGEADDR: {
 		struct in6_addr lladdr;
 
@@ -6454,7 +6454,7 @@ static void dev_disable_change(struct inet6_dev *idev)
 		addrconf_notify(NULL, NETDEV_UP, &info);
 }
 
-#ifdef CONFIG_ROUTEROS_74_COMPAT
+#ifdef CONFIG_ROUTEROS_COMPAT
 int ros_disable_ipv6(struct net_device *dev, bool disable)
 {
 	struct inet6_dev *idev = __in6_dev_get_rtnl_net(dev);
@@ -6481,7 +6481,7 @@ static void addrconf_disable_change(struct net *net, __s32 newf)
 		if (idev) {
 			int changed = (!idev->cnf.disable_ipv6) ^ (!newf);
 
-#ifdef CONFIG_ROUTEROS_74_COMPAT
+#ifdef CONFIG_ROUTEROS_COMPAT
 			if (idev->ros_disable_ipv6)
 				continue;
 #endif

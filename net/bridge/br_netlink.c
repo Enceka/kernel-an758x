@@ -1206,7 +1206,7 @@ static int br_validate(struct nlattr *tb[], struct nlattr *data[],
 	if (!data)
 		return 0;
 
-#ifdef CONFIG_ROUTEROS_74_COMPAT
+#ifdef CONFIG_ROUTEROS_COMPAT
 	/* bridge2 sends the learning limit in slot 48 alongside the PVID.
 	 * Linux uses this slot for the read-only learned entry count.
 	 */
@@ -1300,7 +1300,7 @@ static const struct nla_policy br_policy[IFLA_BR_MAX + 1] = {
 	[IFLA_BR_VLAN_STATS_PER_PORT] = { .type = NLA_U8 },
 	[IFLA_BR_MULTI_BOOLOPT] =
 		NLA_POLICY_EXACT_LEN(sizeof(struct br_boolopt_multi)),
-#ifdef CONFIG_ROUTEROS_74_COMPAT
+#ifdef CONFIG_ROUTEROS_COMPAT
 	[IFLA_BR_FDB_N_LEARNED] = { .type = NLA_U32 },
 #else
 	[IFLA_BR_FDB_N_LEARNED] = { .type = NLA_REJECT },

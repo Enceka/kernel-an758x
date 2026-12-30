@@ -15,7 +15,7 @@
 
 static inline u16 vlan_lower_l2mtu(const struct net_device *lower)
 {
-#ifdef CONFIG_ROUTEROS_74_COMPAT
+#ifdef CONFIG_ROUTEROS_COMPAT
 	u16 mtu = READ_ONCE(lower->ros_l2mtu);
 
 	if (mtu > VLAN_HLEN)

@@ -5197,7 +5197,7 @@ static int virtnet_set_link_ksettings(struct net_device *dev,
 {
 	struct virtnet_info *vi = netdev_priv(dev);
 
-#ifdef CONFIG_ROUTEROS_74_COMPAT
+#ifdef CONFIG_ROUTEROS_COMPAT
 	if (in_compat_syscall() && cmd->base.link_mode_masks_nwords == 3) {
 		/* On a virtual link automatic mode follows the host. */
 		if (cmd->base.autoneg == AUTONEG_ENABLE) {
@@ -6855,7 +6855,7 @@ static int virtnet_probe(struct virtio_device *vdev)
 	dev->priv_flags |= IFF_UNICAST_FLT | IFF_LIVE_ADDR_CHANGE |
 			   IFF_TX_SKB_NO_LINEAR;
 	dev->netdev_ops = &virtnet_netdev;
-#ifdef CONFIG_ROUTEROS_74_COMPAT
+#ifdef CONFIG_ROUTEROS_COMPAT
 	/* A full virtqueue stops TX until descriptors are reclaimed. */
 	dev->ros_needs_qdisc = true;
 #endif

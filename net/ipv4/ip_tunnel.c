@@ -125,7 +125,7 @@ struct ip_tunnel *ip_tunnel_lookup(struct ip_tunnel_net *itn,
 	head = &itn->tunnels[hash];
 
 	hlist_for_each_entry_rcu(t, head, hash_node) {
-#ifdef CONFIG_ROUTEROS_74_COMPAT
+#ifdef CONFIG_ROUTEROS_COMPAT
 		/* ADD reserves a name. A pending peer is never a wildcard. */
 		if (t->ros_managed)
 			continue;
@@ -147,7 +147,7 @@ struct ip_tunnel *ip_tunnel_lookup(struct ip_tunnel_net *itn,
 	}
 
 	hlist_for_each_entry_rcu(t, head, hash_node) {
-#ifdef CONFIG_ROUTEROS_74_COMPAT
+#ifdef CONFIG_ROUTEROS_COMPAT
 		if (t->ros_managed)
 			continue;
 #endif
@@ -281,7 +281,7 @@ static struct net_device *__ip_tunnel_create(struct net *net,
 	tunnel = netdev_priv(dev);
 	tunnel->parms = *parms;
 	tunnel->net = net;
-#ifdef CONFIG_ROUTEROS_74_COMPAT
+#ifdef CONFIG_ROUTEROS_COMPAT
 	tunnel->ros_managed = ros;
 	if (ros)
 		dev->netns_immutable = true;
@@ -928,7 +928,7 @@ static void __ip_tunnel_dellink(struct net *net, struct net_device *dev,
 	unregister_netdevice_queue_net(net, dev, head);
 }
 
-#ifdef CONFIG_ROUTEROS_74_COMPAT
+#ifdef CONFIG_ROUTEROS_COMPAT
 enum ros_tunnel_type {
 	ROS_EOIP = 0,
 	ROS_GRE = 1,

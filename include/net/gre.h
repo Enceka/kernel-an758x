@@ -18,7 +18,7 @@ struct eoip_header {
 
 static inline bool gre_is_eoip(const struct gre_base_hdr *hdr)
 {
-	return IS_ENABLED(CONFIG_ROUTEROS_74_COMPAT) &&
+	return IS_ENABLED(CONFIG_ROUTEROS_COMPAT) &&
 	       hdr->flags == htons(0x2001) && hdr->protocol == htons(0x6400);
 }
 

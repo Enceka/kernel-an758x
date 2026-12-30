@@ -3312,7 +3312,7 @@ static int vxlan_change_mtu(struct net_device *dev, int new_mtu)
 	 */
 	if (lowerdev) {
 		int max_mtu = lowerdev->mtu - vxlan_headroom(cfg->flags);
-#ifdef CONFIG_ROUTEROS_74_COMPAT
+#ifdef CONFIG_ROUTEROS_COMPAT
 		max_mtu = READ_ONCE(dev->ros_l2mtu) ?: max_mtu;
 #endif
 		if (new_mtu > max_mtu)
@@ -4041,11 +4041,11 @@ static void vxlan_config_apply(struct net_device *dev,
 	}
 
 	dev->needed_tailroom = 0;
-#ifdef CONFIG_ROUTEROS_74_COMPAT
+#ifdef CONFIG_ROUTEROS_COMPAT
 	WRITE_ONCE(dev->ros_l2mtu, U16_MAX);
 #endif
 	if (lowerdev) {
-#ifdef CONFIG_ROUTEROS_74_COMPAT
+#ifdef CONFIG_ROUTEROS_COMPAT
 		int l2mtu = READ_ONCE(lowerdev->ros_l2mtu) - (int)vxlan_headroom(flags);
 
 		WRITE_ONCE(dev->ros_l2mtu, max(l2mtu, 0));
@@ -4061,7 +4061,7 @@ static void vxlan_config_apply(struct net_device *dev,
 		if (max_mtu < ETH_MIN_MTU)
 			max_mtu = ETH_MIN_MTU;
 
-#ifdef CONFIG_ROUTEROS_74_COMPAT
+#ifdef CONFIG_ROUTEROS_COMPAT
 		if (l2mtu > 0)
 			max_mtu = min(max_mtu, l2mtu);
 #endif
@@ -4537,7 +4537,7 @@ static int vxlan_nl2conf(struct nlattr *tb[], struct nlattr *data[],
 	 * to a filter that is only meaningful in metadata mode.
 	 */
 	if (data[IFLA_VXLAN_VNIFILTER] &&
-	    !(IS_ENABLED(CONFIG_ROUTEROS_74_COMPAT) && in_compat_syscall() &&
+	    !(IS_ENABLED(CONFIG_ROUTEROS_COMPAT) && in_compat_syscall() &&
 	      data[IFLA_VXLAN_ID] && !(conf->flags & VXLAN_F_COLLECT_METADATA))) {
 		err = vxlan_nl2flag(conf, data, IFLA_VXLAN_VNIFILTER,
 				    VXLAN_F_VNIFILTER, changelink, false,

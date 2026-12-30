@@ -198,7 +198,7 @@ static struct ip6_tnl *ip6gre_tunnel_lookup(struct net_device *dev,
 
 	head = &ign->tunnels_wc[h1];
 	hlist_for_each_entry_rcu(t, head, hash_node) {
-#ifdef CONFIG_ROUTEROS_74_COMPAT
+#ifdef CONFIG_ROUTEROS_COMPAT
 		if (t->ros_managed)
 			continue;
 #endif

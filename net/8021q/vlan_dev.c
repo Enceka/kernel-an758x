@@ -569,7 +569,7 @@ static int vlan_dev_init(struct net_device *dev)
 	struct vlan_dev_priv *vlan = vlan_dev_priv(dev);
 	struct net_device *real_dev = vlan->real_dev;
 
-#ifdef CONFIG_ROUTEROS_74_COMPAT
+#ifdef CONFIG_ROUTEROS_COMPAT
 	dev->ros_l2mtu = vlan_lower_l2mtu(real_dev);
 	if (dev->ros_l2mtu)
 		dev->mtu = min_t(unsigned int, dev->mtu, dev->ros_l2mtu);

@@ -490,7 +490,7 @@ static const struct fib_rules_ops __net_initconst fib4_rules_ops_template = {
 
 static int fib_default_rules_init(struct fib_rules_ops *ops)
 {
-	const bool ros = IS_ENABLED(CONFIG_ROUTEROS_74_COMPAT);
+	const bool ros = IS_ENABLED(CONFIG_ROUTEROS_COMPAT);
 	int err;
 
 	err = fib_default_rule_add(ops, ros ? 200 : 0, RT_TABLE_LOCAL);
@@ -523,7 +523,7 @@ int __net_init fib4_rules_init(struct net *net)
 	if (err < 0)
 		goto fail;
 	net->ipv4.rules_ops = ops;
-	net->ipv4.fib_has_custom_rules = IS_ENABLED(CONFIG_ROUTEROS_74_COMPAT);
+	net->ipv4.fib_has_custom_rules = IS_ENABLED(CONFIG_ROUTEROS_COMPAT);
 	net->ipv4.fib_rules_require_fldissect = 0;
 	return 0;
 

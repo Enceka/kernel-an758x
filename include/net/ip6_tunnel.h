@@ -65,14 +65,14 @@ struct ip6_tnl {
 	int encap_hlen; /* Encap header length (FOU,GUE) */
 	struct ip_tunnel_encap encap;
 	int mlink;
-#ifdef CONFIG_ROUTEROS_74_COMPAT
+#ifdef CONFIG_ROUTEROS_COMPAT
 	bool ros_managed;
 #endif
 };
 
 static inline bool ip6_tnl_ros_pending(const struct ip6_tnl *t)
 {
-#ifdef CONFIG_ROUTEROS_74_COMPAT
+#ifdef CONFIG_ROUTEROS_COMPAT
 	return t->ros_managed && !memchr_inv(&t->parms.raddr, 0, sizeof(t->parms.raddr));
 #else
 	return false;

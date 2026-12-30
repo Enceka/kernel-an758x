@@ -167,7 +167,7 @@ ip6_tnl_lookup(struct net *net, int link,
 		return t;
 
 	t = rcu_dereference(ip6n->tnls_wc[0]);
-#ifdef CONFIG_ROUTEROS_74_COMPAT
+#ifdef CONFIG_ROUTEROS_COMPAT
 	while (t && t->ros_managed)
 		t = rcu_dereference(t->next);
 #endif

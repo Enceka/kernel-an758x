@@ -1074,7 +1074,7 @@ static bool htb_ros_request(struct nlattr *opt)
 {
 	struct nlattr *qlen;
 
-	if (!IS_ENABLED(CONFIG_ROUTEROS_74_COMPAT) || !in_compat_syscall())
+	if (!IS_ENABLED(CONFIG_ROUTEROS_COMPAT) || !in_compat_syscall())
 		return false;
 	qlen = nla_find_nested(opt, ROS_HTB_DIRECT_QLEN);
 	return qlen && nla_len(qlen) == sizeof(u32);

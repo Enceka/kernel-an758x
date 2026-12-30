@@ -598,7 +598,7 @@ static int pppoe_connect(struct socket *sock, struct sockaddr_unsized *uservaddr
 
 	/* ARM RouterOS passes the packed PPPoE address with a trailing word. */
 	if (sockaddr_len != sizeof(*sp) &&
-	    !(IS_ENABLED(CONFIG_ROUTEROS_74_COMPAT) && in_compat_syscall() &&
+	    !(IS_ENABLED(CONFIG_ROUTEROS_COMPAT) && in_compat_syscall() &&
 	      sockaddr_len == sizeof(*sp) + sizeof(__u32)))
 		goto end;
 

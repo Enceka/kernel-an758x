@@ -59,7 +59,7 @@ ttl_tg(struct sk_buff *skb, const struct xt_action_param *par)
 		iph->ttl = new_ttl;
 	}
 
-	return !IS_ENABLED(CONFIG_ROUTEROS_74_COMPAT) || info->passthrough ?
+	return !IS_ENABLED(CONFIG_ROUTEROS_COMPAT) || info->passthrough ?
 		XT_CONTINUE : NF_ACCEPT;
 }
 
@@ -96,7 +96,7 @@ hl_tg6(struct sk_buff *skb, const struct xt_action_param *par)
 
 	ip6h->hop_limit = new_hl;
 
-	return !IS_ENABLED(CONFIG_ROUTEROS_74_COMPAT) || info->passthrough ?
+	return !IS_ENABLED(CONFIG_ROUTEROS_COMPAT) || info->passthrough ?
 		XT_CONTINUE : NF_ACCEPT;
 }
 

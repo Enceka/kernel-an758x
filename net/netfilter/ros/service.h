@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
-#ifndef _ROS74_SERVICE_H
-#define _ROS74_SERVICE_H
+#ifndef _ROS_SERVICE_H
+#define _ROS_SERVICE_H
 #include <linux/types.h>
 
 struct nf_conn;

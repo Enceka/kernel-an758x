@@ -1326,7 +1326,7 @@ __be32 fib_info_update_nhc_saddr(struct net *net, struct fib_nh_common *nhc,
 
 	nh = container_of(nhc, struct fib_nh, nh_common);
 	saddr = nh->fib_nh_gw4;
-#ifdef CONFIG_ROUTEROS_74_COMPAT
+#ifdef CONFIG_ROUTEROS_COMPAT
 	if (!saddr)
 		saddr = nh->nh_src_hint;
 #endif

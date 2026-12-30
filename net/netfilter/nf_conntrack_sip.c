@@ -26,8 +26,8 @@
 #include <net/netfilter/nf_conntrack_helper.h>
 #include <net/netfilter/nf_conntrack_zones.h>
 #include <linux/netfilter/nf_conntrack_sip.h>
-#include "ros74/params.h"
-#include "ros74/service.h"
+#include "ros/params.h"
+#include "ros/service.h"
 
 #define HELPER_NAME "sip"
 
@@ -51,7 +51,7 @@ module_param(sip_direct_media, int, 0600);
 MODULE_PARM_DESC(sip_direct_media, "Expect Media streams between signalling "
 				   "endpoints only (default 1)");
 
-#ifdef CONFIG_ROUTEROS_74_COMPAT
+#ifdef CONFIG_ROUTEROS_COMPAT
 void ros_sip_configure(unsigned int timeout, int direct_media)
 {
 	WRITE_ONCE(sip_timeout, timeout);

@@ -170,7 +170,7 @@ static int dev_ifsioc_locked(struct net *net, struct ifreq *ifr, unsigned int cm
 	case SIOCGIFMAP:
 		return dev_getifmap(dev, ifr);
 
-#ifdef CONFIG_ROUTEROS_74_COMPAT
+#ifdef CONFIG_ROUTEROS_COMPAT
 	case SIOCGDEVID:
 		ifr->ifr_ifru.ifru_ivalue = READ_ONCE(dev->ros_devid);
 		return 0;
@@ -562,7 +562,7 @@ static int dev_ifsioc(struct net *net, struct ifreq *ifr, void __user *data,
 		return -EOPNOTSUPP;
 
 	case SIOCSIFMTU:	/* Set the MTU of a device */
-#if defined(CONFIG_ROUTEROS_74_COMPAT) && IS_BUILTIN(CONFIG_NET_IP_TUNNEL)
+#if defined(CONFIG_ROUTEROS_COMPAT) && IS_BUILTIN(CONFIG_NET_IP_TUNNEL)
 		/* Zero selects the path MTU computed by the tunnel ioctl. */
 		if (!ifr->ifr_mtu && in_compat_syscall() && dev->rtnl_link_ops) {
 			const char *kind = dev->rtnl_link_ops->kind;
@@ -631,7 +631,7 @@ static int dev_ifsioc(struct net *net, struct ifreq *ifr, void __user *data,
 		netdev_unlock_ops(dev);
 		return err;
 
-#ifdef CONFIG_ROUTEROS_74_COMPAT
+#ifdef CONFIG_ROUTEROS_COMPAT
 	case SIOCSIFMPLSMTU:
 		if (!netif_device_present(dev))
 			return -ENODEV;
@@ -797,7 +797,7 @@ int dev_ioctl(struct net *net, unsigned int cmd, struct ifreq *ifr,
 
 	ifr->ifr_name[IFNAMSIZ-1] = 0;
 
-	if (IS_ENABLED(CONFIG_ROUTEROS_74_COMPAT) &&
+	if (IS_ENABLED(CONFIG_ROUTEROS_COMPAT) &&
 	    IS_BUILTIN(CONFIG_NET_IP_TUNNEL) && in_compat_syscall() &&
 	    cmd >= SIOCADDTUNNEL && cmd <= SIOCCHGTUNNEL &&
 	    !strcmp(ifr->ifr_name, "tunnel") && net_eq(net, &init_net))
@@ -830,13 +830,13 @@ int dev_ioctl(struct net *net, unsigned int cmd, struct ifreq *ifr,
 	case SIOCGIFMTU:
 	case SIOCGIFSLAVE:
 	case SIOCGIFMAP:
-#ifdef CONFIG_ROUTEROS_74_COMPAT
+#ifdef CONFIG_ROUTEROS_COMPAT
 	case SIOCGDEVID:
 #endif
 	case SIOCGIFINDEX:
 	case SIOCGIFTXQLEN:
 		/* The 5.6 bonding module took devname= on first use. */
-		if (IS_ENABLED(CONFIG_ROUTEROS_74_COMPAT) &&
+		if (IS_ENABLED(CONFIG_ROUTEROS_COMPAT) &&
 		    IS_BUILTIN(CONFIG_BONDING) && in_compat_syscall() &&
 		    cmd == SIOCGIFINDEX && net_eq(net, &init_net) &&
 		    ros_bond_missing(net, ifr->ifr_name) && capable(CAP_NET_ADMIN)) {
@@ -897,7 +897,7 @@ int dev_ioctl(struct net *net, unsigned int cmd, struct ifreq *ifr,
 	 *	- require strict serialization.
 	 *	- do not return a value
 	 */
-#ifdef CONFIG_ROUTEROS_74_COMPAT
+#ifdef CONFIG_ROUTEROS_COMPAT
 	case SIOCSPROXYARP:
 	case SIOCSARPACCEPT:
 	case SIOCSDEVID:

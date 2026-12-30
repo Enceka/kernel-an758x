@@ -31,7 +31,7 @@ mark_tg(struct sk_buff *skb, const struct xt_action_param *par)
 	return XT_CONTINUE;
 }
 
-#ifdef CONFIG_ROUTEROS_74_COMPAT
+#ifdef CONFIG_ROUTEROS_COMPAT
 static unsigned int mark_tg_v3(struct sk_buff *skb, const struct xt_action_param *par)
 {
 	const struct xt_mark_tginfo3 *info = par->targinfo;
@@ -50,7 +50,7 @@ mark_mt(const struct sk_buff *skb, struct xt_action_param *par)
 }
 
 static struct xt_target mark_tg_reg[] __read_mostly = {
-#ifdef CONFIG_ROUTEROS_74_COMPAT
+#ifdef CONFIG_ROUTEROS_COMPAT
 	{
 		.name           = "MARK",
 		.revision       = 3,
@@ -79,7 +79,7 @@ static struct xt_target mark_tg_reg[] __read_mostly = {
 	},
 #endif
 #if IS_ENABLED(CONFIG_IP6_NF_IPTABLES)
-#ifdef CONFIG_ROUTEROS_74_COMPAT
+#ifdef CONFIG_ROUTEROS_COMPAT
 	{
 		.name           = "MARK",
 		.revision       = 3,

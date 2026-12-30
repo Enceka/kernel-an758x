@@ -538,7 +538,7 @@ store_link_ksettings_for_user(void __user *to,
 	return 0;
 }
 
-#ifdef CONFIG_ROUTEROS_74_COMPAT
+#ifdef CONFIG_ROUTEROS_COMPAT
 /* 7.25 always passes three 32-bit words per mask, even when the
  * native handshake requests more. The masks are consecutive on wire.
  */
@@ -605,7 +605,7 @@ static int ethtool_get_link_ksettings(struct net_device *dev,
 			   sizeof(link_ksettings.base)))
 		return -EFAULT;
 
-#ifdef CONFIG_ROUTEROS_74_COMPAT
+#ifdef CONFIG_ROUTEROS_COMPAT
 	if (in_compat_syscall() && link_ksettings.base.link_mode_masks_nwords == ROS_LINK_WORDS)
 		return ros_get_link_settings(dev, useraddr);
 #endif
@@ -667,7 +667,7 @@ static int ethtool_set_link_ksettings(struct net_device *dev,
 			   sizeof(link_ksettings.base)))
 		return -EFAULT;
 
-#ifdef CONFIG_ROUTEROS_74_COMPAT
+#ifdef CONFIG_ROUTEROS_COMPAT
 	if (in_compat_syscall() && link_ksettings.base.link_mode_masks_nwords == ROS_LINK_WORDS) {
 		err = ros_load_link_settings(&link_ksettings, useraddr);
 		if (err)
@@ -695,7 +695,7 @@ static int ethtool_set_link_ksettings(struct net_device *dev,
 	    link_ksettings.base.master_slave_state)
 		return -EINVAL;
 
-#ifdef CONFIG_ROUTEROS_74_COMPAT
+#ifdef CONFIG_ROUTEROS_COMPAT
 apply:
 #endif
 	err = dev->ethtool_ops->set_link_ksettings(dev, &link_ksettings);

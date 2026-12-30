@@ -484,7 +484,7 @@ int wg_set_device_doit(struct sk_buff *skb, struct genl_info *info)
 		goto out_nodev;
 	}
 
-	if (IS_ENABLED(CONFIG_ROUTEROS_74_COMPAT) &&
+	if (IS_ENABLED(CONFIG_ROUTEROS_COMPAT) &&
 	    info->attrs[ROS_WGDEVICE_ATTR] && !in_compat_syscall()) {
 		dev_put(wg->dev);
 		ret = -EINVAL;
@@ -603,7 +603,7 @@ static struct genl_family genl_family __ro_after_init = {
 	.netnsok = true
 };
 
-#ifdef CONFIG_ROUTEROS_74_COMPAT
+#ifdef CONFIG_ROUTEROS_COMPAT
 static const struct genl_multicast_group wglog_groups[] = {
 	{ .name = WGLOG_GENL_NAME, .flags = GENL_MCAST_CAP_NET_ADMIN },
 };
@@ -652,7 +652,7 @@ int __init wg_genetlink_init(void)
 	BUILD_BUG_ON(WG_KEY_LEN != NOISE_PUBLIC_KEY_LEN);
 	BUILD_BUG_ON(WG_KEY_LEN != NOISE_SYMMETRIC_KEY_LEN);
 
-#ifdef CONFIG_ROUTEROS_74_COMPAT
+#ifdef CONFIG_ROUTEROS_COMPAT
 	/* RouterOS appends a one-byte option to SET_DEVICE. Keep the
 	 * generated policy for all standard attributes and nested peers.
 	 */
@@ -689,7 +689,7 @@ int __init wg_genetlink_init(void)
 void wg_genetlink_uninit(void)
 {
 	genl_unregister_family(&genl_family);
-#ifdef CONFIG_ROUTEROS_74_COMPAT
+#ifdef CONFIG_ROUTEROS_COMPAT
 	genl_unregister_family(&wglog_family);
 #endif
 }

@@ -213,7 +213,7 @@ tcpmss_tg4(struct sk_buff *skb, const struct xt_action_param *par)
 		csum_replace2(&iph->check, iph->tot_len, newlen);
 		iph->tot_len = newlen;
 	}
-	return !IS_ENABLED(CONFIG_ROUTEROS_74_COMPAT) || info->passthrough ?
+	return !IS_ENABLED(CONFIG_ROUTEROS_COMPAT) || info->passthrough ?
 		XT_CONTINUE : NF_ACCEPT;
 }
 
@@ -247,7 +247,7 @@ tcpmss_tg6(struct sk_buff *skb, const struct xt_action_param *par)
 					     (__force __wsum)newlen);
 		ipv6h->payload_len = newlen;
 	}
-	return !IS_ENABLED(CONFIG_ROUTEROS_74_COMPAT) || info->passthrough ?
+	return !IS_ENABLED(CONFIG_ROUTEROS_COMPAT) || info->passthrough ?
 		XT_CONTINUE : NF_ACCEPT;
 }
 #endif

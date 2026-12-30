@@ -76,7 +76,7 @@ connmark_tg_shift(struct sk_buff *skb, const struct xt_connmark_tginfo2 *info)
 		skb->mark = newmark;
 		break;
 	}
-	return !IS_ENABLED(CONFIG_ROUTEROS_74_COMPAT) || info->passthrough ?
+	return !IS_ENABLED(CONFIG_ROUTEROS_COMPAT) || info->passthrough ?
 		XT_CONTINUE : NF_ACCEPT;
 }
 

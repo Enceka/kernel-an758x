@@ -2262,7 +2262,7 @@ static void airoha_ppe_wifi_stats(int ifindex, bool rx, u64 packets, u64 bytes)
 #endif
 }
 
-#ifdef CONFIG_ROUTEROS_74_COMPAT
+#ifdef CONFIG_ROUTEROS_COMPAT
 static void airoha_ppe_link_stats(const struct airoha_flow_table_entry *e,
 				  u64 packets, u64 bytes)
 {
@@ -2321,7 +2321,7 @@ static int airoha_ppe_flow_offload_stats(struct airoha_eth *eth,
 		} else {
 			airoha_ppe_foe_entry_get_stats(eth->ppe, e->hash, &stats);
 		}
-#ifdef CONFIG_ROUTEROS_74_COMPAT
+#ifdef CONFIG_ROUTEROS_COMPAT
 		airoha_ppe_link_stats(e, stats.packets - e->stats.packets,
 				      stats.bytes - e->stats.bytes);
 #endif

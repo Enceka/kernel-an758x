@@ -66,14 +66,14 @@ static inline void nf_ct_set_acct(struct net *net, bool enable)
 }
 
 void nf_ct_acct_add(struct nf_conn *ct, u32 dir, u64 packets, u64 bytes);
-#ifdef CONFIG_ROUTEROS_74_COMPAT
+#ifdef CONFIG_ROUTEROS_COMPAT
 void nf_ct_acct_slow(struct nf_conn *ct, u32 dir, unsigned int bytes);
 #endif
 
 static inline void nf_ct_acct_update(struct nf_conn *ct, u32 dir,
 				     unsigned int bytes)
 {
-#if defined(CONFIG_ROUTEROS_74_COMPAT) && IS_ENABLED(CONFIG_NF_CONNTRACK)
+#if defined(CONFIG_ROUTEROS_COMPAT) && IS_ENABLED(CONFIG_NF_CONNTRACK)
 	nf_ct_acct_slow(ct, dir, bytes);
 #elif IS_ENABLED(CONFIG_NF_CONNTRACK)
 	nf_ct_acct_add(ct, dir, 1, bytes);

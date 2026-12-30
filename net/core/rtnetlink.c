@@ -1364,7 +1364,7 @@ static noinline size_t if_nlmsg_size(const struct net_device *dev,
 	       + nla_total_size(4) /* IFLA_TXQLEN */
 	       + nla_total_size(4) /* IFLA_WEIGHT */
 	       + nla_total_size(4) /* IFLA_MTU */
-#ifdef CONFIG_ROUTEROS_74_COMPAT
+#ifdef CONFIG_ROUTEROS_COMPAT
 	       + 3 * nla_total_size(4) /* L2MTU, MPLSMTU and private flags */
 #endif
 	       + nla_total_size(4) /* IFLA_LINK */
@@ -2057,7 +2057,7 @@ static int rtnl_fill_proto_down(struct sk_buff *skb,
 		goto nla_put_failure;
 
 	preason = READ_ONCE(dev->proto_down_reason);
-	if (!preason || (IS_ENABLED(CONFIG_ROUTEROS_74_COMPAT) && in_compat_syscall()))
+	if (!preason || (IS_ENABLED(CONFIG_ROUTEROS_COMPAT) && in_compat_syscall()))
 		return 0;
 
 	pr = nla_nest_start(skb, IFLA_PROTO_DOWN_REASON);
@@ -2122,7 +2122,7 @@ nest_cancel:
 	return ret;
 }
 
-#ifdef CONFIG_ROUTEROS_74_COMPAT
+#ifdef CONFIG_ROUTEROS_COMPAT
 #define RTEXT_FILTER_COMPACT BIT(31)
 #define ROS_IFLA_L2MTU (IFLA_PERM_ADDRESS + 1)
 #define ROS_IFLA_MPLSMTU (IFLA_PERM_ADDRESS + 2)
@@ -2240,7 +2240,7 @@ static int rtnl_fill_ifinfo(struct sk_buff *skb,
 	struct nlmsghdr *nlh;
 	struct Qdisc *qdisc;
 
-#ifdef CONFIG_ROUTEROS_74_COMPAT
+#ifdef CONFIG_ROUTEROS_COMPAT
 	if ((ext_filter_mask & RTEXT_FILTER_COMPACT) &&
 	    !(ext_filter_mask & RTEXT_FILTER_NAME_ONLY))
 		return ros_fill_link(skb, dev, type, pid, seq, change, flags);
@@ -2388,7 +2388,7 @@ static int rtnl_fill_ifinfo(struct sk_buff *skb,
 		goto nla_put_failure_rcu;
 	rcu_read_unlock();
 
-#ifdef CONFIG_ROUTEROS_74_COMPAT
+#ifdef CONFIG_ROUTEROS_COMPAT
 	/* The legacy attributes overlap protocol-down and parent metadata. */
 	if (in_compat_syscall()) {
 		u16 mplsmtu = READ_ONCE(dev->ros_mplsmtu);
@@ -7356,7 +7356,7 @@ static int rtnetlink_event(struct notifier_block *this, unsigned long event, voi
 
 	switch (event) {
 	case NETDEV_REBOOT:
-#ifdef CONFIG_ROUTEROS_74_COMPAT
+#ifdef CONFIG_ROUTEROS_COMPAT
 	case NETDEV_CHANGEL2MTU:
 	case NETDEV_CHANGEMPLSMTU:
 #endif

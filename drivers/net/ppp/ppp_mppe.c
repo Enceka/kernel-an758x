@@ -368,7 +368,7 @@ mppe_decomp_init(void *arg, unsigned char *options, int optlen, int unit,
 		return 0;
 	if (state->window)
 		memzero_explicit(state->window, sizeof(*state->window));
-	if (IS_ENABLED(CONFIG_ROUTEROS_74_COMPAT) && !state->stateful &&
+	if (IS_ENABLED(CONFIG_ROUTEROS_COMPAT) && !state->stateful &&
 	    !state->window) {
 		state->window = kzalloc(sizeof(*state->window), GFP_ATOMIC);
 		if (!state->window)

@@ -61,7 +61,7 @@ struct ifb_dev_private {
 	unsigned int imq_slot;	/* one-based, zero for a normal IFB */
 };
 
-#if defined(CONFIG_ROUTEROS_74_COMPAT) && IS_BUILTIN(CONFIG_IFB)
+#if defined(CONFIG_ROUTEROS_COMPAT) && IS_BUILTIN(CONFIG_IFB)
 /* RouterOS configures eight global and sixteen simple queue stages.
  * Only enter stages with an installed root qdisc. The IFB tasklet
  * breaks recursion between stages and preserves the ingress ifindex.
@@ -144,7 +144,7 @@ static void ifb_ri_tasklet(struct tasklet_struct *t)
 	}
 
 	while ((skb = __skb_dequeue(&txp->tq)) != NULL) {
-#if defined(CONFIG_ROUTEROS_74_COMPAT) && IS_BUILTIN(CONFIG_IFB)
+#if defined(CONFIG_ROUTEROS_COMPAT) && IS_BUILTIN(CONFIG_IFB)
 		struct ifb_dev_private *dp = netdev_priv(txp->dev);
 
 		if (dp->imq_slot) {
@@ -394,7 +394,7 @@ static netdev_tx_t ifb_xmit(struct sk_buff *skb, struct net_device *dev)
 
 	ifb_update_q_stats(&txp->rx_stats, skb->len);
 
-#if defined(CONFIG_ROUTEROS_74_COMPAT) && IS_BUILTIN(CONFIG_IFB)
+#if defined(CONFIG_ROUTEROS_COMPAT) && IS_BUILTIN(CONFIG_IFB)
 	if (dp->imq_slot)
 		valid = skb->ros_imq_oif;
 #endif
@@ -418,7 +418,7 @@ static netdev_tx_t ifb_xmit(struct sk_buff *skb, struct net_device *dev)
 
 static int ifb_close(struct net_device *dev)
 {
-#if defined(CONFIG_ROUTEROS_74_COMPAT) && IS_BUILTIN(CONFIG_IFB)
+#if defined(CONFIG_ROUTEROS_COMPAT) && IS_BUILTIN(CONFIG_IFB)
 	struct ifb_dev_private *dp = netdev_priv(dev);
 
 	if (dp->imq_slot)
@@ -430,7 +430,7 @@ static int ifb_close(struct net_device *dev)
 
 static int ifb_open(struct net_device *dev)
 {
-#if defined(CONFIG_ROUTEROS_74_COMPAT) && IS_BUILTIN(CONFIG_IFB)
+#if defined(CONFIG_ROUTEROS_COMPAT) && IS_BUILTIN(CONFIG_IFB)
 	struct ifb_dev_private *dp = netdev_priv(dev);
 
 	if (dp->imq_slot)
@@ -463,7 +463,7 @@ static struct rtnl_link_ops ifb_link_ops __read_mostly = {
  * Note that these legacy devices have one queue.
  * Prefer something like : ip link add ifb10 numtxqueues 8 type ifb
  */
-static int numifbs = IS_ENABLED(CONFIG_ROUTEROS_74_COMPAT) ? 0 : 2;
+static int numifbs = IS_ENABLED(CONFIG_ROUTEROS_COMPAT) ? 0 : 2;
 module_param(numifbs, int, 0);
 MODULE_PARM_DESC(numifbs, "Number of ifb devices");
 
@@ -490,7 +490,7 @@ err:
 	return err;
 }
 
-#if defined(CONFIG_ROUTEROS_74_COMPAT) && IS_BUILTIN(CONFIG_IFB)
+#if defined(CONFIG_ROUTEROS_COMPAT) && IS_BUILTIN(CONFIG_IFB)
 static int __init ros_imq_init(void)
 {
 	struct ifb_dev_private *dp;
@@ -538,7 +538,7 @@ static int __init ifb_init_module(void)
 		cond_resched();
 	}
 
-#if defined(CONFIG_ROUTEROS_74_COMPAT) && IS_BUILTIN(CONFIG_IFB)
+#if defined(CONFIG_ROUTEROS_COMPAT) && IS_BUILTIN(CONFIG_IFB)
 	if (!err)
 		err = ros_imq_init();
 #endif

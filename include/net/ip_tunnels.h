@@ -179,7 +179,7 @@ struct ip_tunnel {
 	struct dst_cache dst_cache;
 
 	struct ip_tunnel_parm_kern parms;
-#ifdef CONFIG_ROUTEROS_74_COMPAT
+#ifdef CONFIG_ROUTEROS_COMPAT
 	bool ros_managed;
 #endif
 

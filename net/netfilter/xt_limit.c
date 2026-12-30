@@ -16,7 +16,7 @@
 struct xt_limit_priv {
 	unsigned long prev;
 	u32 credit;
-#ifdef CONFIG_ROUTEROS_74_COMPAT
+#ifdef CONFIG_ROUTEROS_COMPAT
 	spinlock_t lock;
 	u64 remainder;
 #endif
@@ -63,7 +63,7 @@ MODULE_ALIAS("ip6t_limit");
 
 #define CREDITS_PER_JIFFY POW2_BELOW32(MAX_CPJ)
 
-#ifdef CONFIG_ROUTEROS_74_COMPAT
+#ifdef CONFIG_ROUTEROS_COMPAT
 /*
  * ARM RouterOS sends a 64-bit rate followed by seconds, burst and mode.
  * The high word of supported rates is zero, invalid as a Linux burst.
@@ -119,7 +119,7 @@ limit_mt(const struct sk_buff *skb, struct xt_action_param *par)
 	u32 old_credit, new_credit, credit_increase = 0;
 	bool ret;
 
-#ifdef CONFIG_ROUTEROS_74_COMPAT
+#ifdef CONFIG_ROUTEROS_COMPAT
 	if (!r->burst)
 		return ros_limit_match(r, skb->len);
 #endif
@@ -163,7 +163,7 @@ static int limit_mt_check(const struct xt_mtchk_param *par)
 	struct xt_rateinfo *r = par->matchinfo;
 	struct xt_limit_priv *priv;
 
-#ifdef CONFIG_ROUTEROS_74_COMPAT
+#ifdef CONFIG_ROUTEROS_COMPAT
 	if (!r->burst && in_compat_syscall()) {
 		const struct ros_limit *rule = (const void *)r;
 
@@ -238,7 +238,7 @@ static void limit_mt_compat_from_user(void *dst, const void *src)
 		.credit_cap	= cm->credit_cap,
 		.cost		= cm->cost,
 	};
-#ifdef CONFIG_ROUTEROS_74_COMPAT
+#ifdef CONFIG_ROUTEROS_COMPAT
 	if (!cm->burst) {
 		memset(dst, 0, sizeof(m));
 		memcpy(dst, src, offsetofend(struct ros_limit, bits));
@@ -260,7 +260,7 @@ static int limit_mt_compat_to_user(void __user *dst, const void *src)
 		.cost		= m->cost,
 		.master		= m->prev >> 32,
 	};
-#ifdef CONFIG_ROUTEROS_74_COMPAT
+#ifdef CONFIG_ROUTEROS_COMPAT
 	if (!m->burst) {
 		struct ros_limit_dump {
 			struct ros_limit rule;

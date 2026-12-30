@@ -11,7 +11,7 @@
 struct net_device;
 struct wg_peer;
 
-#ifdef CONFIG_ROUTEROS_74_COMPAT
+#ifdef CONFIG_ROUTEROS_COMPAT
 void wg_log_event(struct net_device *dev, const struct wg_peer *peer,
 		  enum wglog_level level, const char *message);
 #else

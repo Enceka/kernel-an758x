@@ -1446,7 +1446,7 @@ static int ipmr_copy_mfc(struct mfcctl *mfc, sockptr_t optval, unsigned int len)
 	u32 outputs[MAXVIFS];
 	unsigned int i, count;
 
-	if (!IS_ENABLED(CONFIG_ROUTEROS_74_COMPAT) || !in_compat_syscall()) {
+	if (!IS_ENABLED(CONFIG_ROUTEROS_COMPAT) || !in_compat_syscall()) {
 		if (len != sizeof(*mfc))
 			return -EINVAL;
 		return copy_from_sockptr(mfc, optval, len) ? -EFAULT : 0;

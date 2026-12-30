@@ -64,7 +64,7 @@ int fib_default_rule_add(struct fib_rules_ops *ops,
 		return -ENOMEM;
 
 	refcount_set(&r->refcnt, 1);
-	r->action = IS_ENABLED(CONFIG_ROUTEROS_74_COMPAT) && !table ?
+	r->action = IS_ENABLED(CONFIG_ROUTEROS_COMPAT) && !table ?
 		FR_ACT_FWMARK_TBL : FR_ACT_TO_TBL;
 	r->pref = pref;
 	r->table = table;

@@ -401,7 +401,7 @@ config LEDS_PCA9532_GPIO
 
 config LEDS_ROUTEROS_GROUP
 	tristate "RouterOS LED groups"
-	depends on ROUTEROS_74_COMPAT && LEDS_CLASS && LEDS_TRIGGERS
+	depends on ROUTEROS_COMPAT && LEDS_CLASS && LEDS_TRIGGERS
 	help
 	  Provide group LEDs and ordered output triggers for RouterOS
 	  /system/leds actions that drive one or more panel LEDs.

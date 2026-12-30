@@ -1623,7 +1623,7 @@ struct compat_ebt_entry_mwt {
 		compat_uptr_t ptr;
 	} u;
 	compat_uint_t match_size;
-#ifdef CONFIG_ROUTEROS_74_COMPAT
+#ifdef CONFIG_ROUTEROS_COMPAT
 	compat_uint_t data[] __aligned(__alignof__(struct _xt_align));
 #else
 	compat_uint_t data[] __aligned(__alignof__(struct compat_ebt_replace));

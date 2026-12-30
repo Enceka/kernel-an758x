@@ -2349,7 +2349,7 @@ struct net_device {
 	u8			threaded;
 
 	unsigned short		neigh_priv_len;
-#ifdef CONFIG_ROUTEROS_74_COMPAT
+#ifdef CONFIG_ROUTEROS_COMPAT
 	bool			ros_needs_qdisc;
 	u16			ros_l2mtu;
 	u16			ros_mplsmtu;
@@ -3306,7 +3306,7 @@ enum netdev_cmd {
 	NETDEV_OFFLOAD_XSTATS_REPORT_USED,
 	NETDEV_OFFLOAD_XSTATS_REPORT_DELTA,
 	NETDEV_XDP_FEAT_CHANGE,
-#ifdef CONFIG_ROUTEROS_74_COMPAT
+#ifdef CONFIG_ROUTEROS_COMPAT
 	NETDEV_CHANGEL2MTU,
 	NETDEV_CHANGEMPLSMTU,
 #endif

@@ -10,7 +10,7 @@
 #include <linux/compiler.h>		/* __user			*/
 #include <uapi/linux/socket.h>
 
-#ifdef CONFIG_ROUTEROS_74_COMPAT
+#ifdef CONFIG_ROUTEROS_COMPAT
 /* Private RouterOS socket ioctls shared by compat and dev_ioctl. */
 #define SIOCSPROXYARP	0x8939
 #define SIOCSARPACCEPT	0x893a

@@ -316,7 +316,7 @@ static int fw_change(struct net *net, struct sk_buff *in_skb,
 	}
 
 	/* RouterOS assigns an explicit class to the no-mark value. */
-	if (!handle && !(IS_ENABLED(CONFIG_ROUTEROS_74_COMPAT) &&
+	if (!handle && !(IS_ENABLED(CONFIG_ROUTEROS_COMPAT) &&
 			 in_compat_syscall() && tb[TCA_FW_CLASSID]))
 		return -EINVAL;
 

@@ -950,7 +950,7 @@ static netdev_tx_t dsa_user_xmit(struct sk_buff *skb, struct net_device *dev)
 
 static bool dsa_user_has_ros_name(const struct dsa_port *dp)
 {
-	return IS_ENABLED(CONFIG_ROUTEROS_74_COMPAT) &&
+	return IS_ENABLED(CONFIG_ROUTEROS_COMPAT) &&
 	       of_property_present(dp->dn, "ros-name");
 }
 

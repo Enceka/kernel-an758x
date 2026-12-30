@@ -169,7 +169,7 @@ nla_put_failure:
  */
 static u32 ctnetlink_status_bits(u32 status)
 {
-	if (!IS_ENABLED(CONFIG_ROUTEROS_74_COMPAT))
+	if (!IS_ENABLED(CONFIG_ROUTEROS_COMPAT))
 		return status;
 
 	return (status & ~(IPS_HW_OFFLOAD | IPS_FASTPATH)) |
@@ -270,7 +270,7 @@ nla_put_failure:
 /* RouterOS 7.25.3 adds the fast counters to 1/2 when displaying totals.
  * Its FP packet ID overlaps upstream PAD, so keep padding out of that slot.
  */
-#ifdef CONFIG_ROUTEROS_74_COMPAT
+#ifdef CONFIG_ROUTEROS_COMPAT
 enum {
 	ROS_CTA_COUNTERS_FP_PACKETS = 5,
 	ROS_CTA_COUNTERS_FP_BYTES = 6,
@@ -290,7 +290,7 @@ dump_counters(struct sk_buff *skb, const struct nf_conn *ct, struct nf_conn_acct
 	struct nlattr *nest_count;
 	bool zero = type == IPCTNL_MSG_CT_GET_CTRZERO;
 	u64 pkts, bytes;
-#ifdef CONFIG_ROUTEROS_74_COMPAT
+#ifdef CONFIG_ROUTEROS_COMPAT
 	struct ros_ct_stats *stats = &((struct nf_conn *)ct)->ros_stats[dir];
 	u32 sec = ktime_get_seconds() - 1;
 	u64 sample = atomic64_read(&stats->samples[sec & 1]);
@@ -310,7 +310,7 @@ dump_counters(struct sk_buff *skb, const struct nf_conn *ct, struct nf_conn_acct
 		bytes = atomic64_read(&counter[dir].bytes);
 	}
 
-#ifdef CONFIG_ROUTEROS_74_COMPAT
+#ifdef CONFIG_ROUTEROS_COMPAT
 	if (zero) {
 		fp_pkts = atomic64_xchg(&stats->fp_packets, 0);
 		fp_bytes = atomic64_xchg(&stats->fp_bytes, 0);
@@ -325,7 +325,7 @@ dump_counters(struct sk_buff *skb, const struct nf_conn *ct, struct nf_conn_acct
 	if (nla_put_be64(skb, CTA_COUNTERS_PACKETS, cpu_to_be64(pkts), ACCT_PAD) ||
 	    nla_put_be64(skb, CTA_COUNTERS_BYTES, cpu_to_be64(bytes), ACCT_PAD))
 		goto nla_put_failure;
-#ifdef CONFIG_ROUTEROS_74_COMPAT
+#ifdef CONFIG_ROUTEROS_COMPAT
 	if (nla_put_be64(skb, ROS_CTA_COUNTERS_FP_PACKETS,
 			 cpu_to_be64(fp_pkts), ACCT_PAD) ||
 	    nla_put_be64(skb, ROS_CTA_COUNTERS_FP_BYTES,
@@ -726,7 +726,7 @@ static inline size_t ctnetlink_acct_size(const struct nf_conn *ct)
 	return 2 * nla_total_size(0) /* CTA_COUNTERS_ORIG|REPL */
 	       + 2 * nla_total_size_64bit(sizeof(uint64_t)) /* CTA_COUNTERS_PACKETS */
 	       + 2 * nla_total_size_64bit(sizeof(uint64_t)) /* CTA_COUNTERS_BYTES */
-#ifdef CONFIG_ROUTEROS_74_COMPAT
+#ifdef CONFIG_ROUTEROS_COMPAT
 	       + 4 * nla_total_size_64bit(sizeof(u64))
 	       + 2 * nla_total_size(sizeof(u32))
 #endif
@@ -3846,7 +3846,7 @@ static struct nf_ct_event_notifier ctnl_notifier = {
 };
 #endif
 
-#ifdef CONFIG_ROUTEROS_74_COMPAT
+#ifdef CONFIG_ROUTEROS_COMPAT
 /* RouterOS 7.25 requests the connection table with message 0x108. */
 #define ROS_CT_GET_DUMP 8
 static_assert(IPCTNL_MSG_MAX == ROS_CT_GET_DUMP);
@@ -3903,7 +3903,7 @@ static const struct nfnl_callback ctnl_cb[] = {
 		.call		= ctnetlink_get_ct_unconfirmed,
 		.type		= NFNL_CB_MUTEX,
 	},
-#ifdef CONFIG_ROUTEROS_74_COMPAT
+#ifdef CONFIG_ROUTEROS_COMPAT
 	[ROS_CT_GET_DUMP] = {
 		.call		= ctnetlink_ros_dump,
 		.type		= NFNL_CB_MUTEX,

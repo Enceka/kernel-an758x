@@ -1347,7 +1347,7 @@ int cfg80211_change_iface(struct cfg80211_registered_device *rdev,
 		return -EOPNOTSUPP;
 
 	if (ntype != otype) {
-		if (IS_ENABLED(CONFIG_ROUTEROS_74_COMPAT) && c2_ap_bound(dev))
+		if (IS_ENABLED(CONFIG_ROUTEROS_COMPAT) && c2_ap_bound(dev))
 			return -EBUSY;
 
 		/* if it's part of a bridge, reject changing type to station/ibss */

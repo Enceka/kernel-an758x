@@ -154,7 +154,7 @@ int gen_new_estimator(struct gnet_stats_basic_sync *bstats,
 
 	/* RouterOS requests the last interval without EWMA smoothing. */
 	if (parm->ewma_log >= 31 ||
-	    (!parm->ewma_log && !(IS_ENABLED(CONFIG_ROUTEROS_74_COMPAT) &&
+	    (!parm->ewma_log && !(IS_ENABLED(CONFIG_ROUTEROS_COMPAT) &&
 				   in_compat_syscall())))
 		return -EINVAL;
 

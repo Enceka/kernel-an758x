@@ -1939,7 +1939,7 @@ const char *netdev_cmd_to_name(enum netdev_cmd cmd)
 	N(PRE_CHANGEADDR) N(OFFLOAD_XSTATS_ENABLE) N(OFFLOAD_XSTATS_DISABLE)
 	N(OFFLOAD_XSTATS_REPORT_USED) N(OFFLOAD_XSTATS_REPORT_DELTA)
 	N(XDP_FEAT_CHANGE)
-#ifdef CONFIG_ROUTEROS_74_COMPAT
+#ifdef CONFIG_ROUTEROS_COMPAT
 	N(CHANGEL2MTU) N(CHANGEMPLSMTU)
 #endif
 	}
@@ -5020,7 +5020,7 @@ int __dev_queue_xmit(struct sk_buff *skb, struct net_device *sb_dev)
 	 */
 	rcu_read_lock_bh();
 
-#if defined(CONFIG_ROUTEROS_74_COMPAT) && IS_BUILTIN(CONFIG_IFB)
+#if defined(CONFIG_ROUTEROS_COMPAT) && IS_BUILTIN(CONFIG_IFB)
 	if (!sb_dev && !skb->ros_imq_oif && !skb_is_redirected(skb) &&
 	    net_eq(dev_net(dev), &init_net) &&
 	    (skb->protocol == htons(ETH_P_IP) || skb->protocol == htons(ETH_P_IPV6)))
@@ -6258,7 +6258,7 @@ static int __netif_receive_skb_core(struct sk_buff **pskb, bool pfmemalloc,
 
 another_round:
 	skb->skb_iif = skb->dev->ifindex;
-#if defined(CONFIG_ROUTEROS_74_COMPAT) && IS_BUILTIN(CONFIG_IFB)
+#if defined(CONFIG_ROUTEROS_COMPAT) && IS_BUILTIN(CONFIG_IFB)
 	/* Stacked transmit devices share a pass. Receive starts a new one. */
 	skb->ros_imq_oif = 0;
 #endif
@@ -10154,7 +10154,7 @@ int dev_validate_mtu(struct net_device *dev, int new_mtu,
 		return -EINVAL;
 	}
 
-#ifdef CONFIG_ROUTEROS_74_COMPAT
+#ifdef CONFIG_ROUTEROS_COMPAT
 	if (dev->ros_l2mtu && new_mtu > dev->ros_l2mtu)
 		return -EINVAL;
 #endif

@@ -178,9 +178,9 @@ static struct neigh_table arp_tbl = {
 		},
 	},
 	.gc_interval	= 30 * HZ,
-	.gc_thresh1	= IS_ENABLED(CONFIG_ROUTEROS_74_COMPAT) ? 1024 : 128,
-	.gc_thresh2	= IS_ENABLED(CONFIG_ROUTEROS_74_COMPAT) ? 4096 : 512,
-	.gc_thresh3	= IS_ENABLED(CONFIG_ROUTEROS_74_COMPAT) ? 8192 : 1024,
+	.gc_thresh1	= IS_ENABLED(CONFIG_ROUTEROS_COMPAT) ? 1024 : 128,
+	.gc_thresh2	= IS_ENABLED(CONFIG_ROUTEROS_COMPAT) ? 4096 : 512,
+	.gc_thresh3	= IS_ENABLED(CONFIG_ROUTEROS_COMPAT) ? 8192 : 1024,
 };
 
 int arp_mc_map(__be32 addr, u8 *haddr, struct net_device *dev, int dir)
@@ -1281,7 +1281,7 @@ static int arp_req_delete(struct net *net, struct arpreq *r)
 	ip = ((struct sockaddr_in *)&r->arp_pa)->sin_addr.s_addr;
 
 	return __arp_invalidate(dev, ip, true,
-				IS_ENABLED(CONFIG_ROUTEROS_74_COMPAT) &&
+				IS_ENABLED(CONFIG_ROUTEROS_COMPAT) &&
 				!r->arp_dev[0] && r->arp_flags == ATF_PERM);
 }
 

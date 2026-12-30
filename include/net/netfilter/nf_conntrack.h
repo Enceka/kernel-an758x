@@ -71,7 +71,7 @@ struct nf_conntrack_net {
 #include <net/netfilter/ipv4/nf_conntrack_ipv4.h>
 #include <net/netfilter/ipv6/nf_conntrack_ipv6.h>
 
-#ifdef CONFIG_ROUTEROS_74_COMPAT
+#ifdef CONFIG_ROUTEROS_COMPAT
 /* Keep the variable-length extension area within its u8 offset range. */
 struct ros_ct_stats {
 	atomic64_t fp_packets;
@@ -116,7 +116,7 @@ struct nf_conn {
 	/* all members below initialized via memset */
 	struct { } __nfct_init_offset;
 
-#ifdef CONFIG_ROUTEROS_74_COMPAT
+#ifdef CONFIG_ROUTEROS_COMPAT
 	struct ros_ct_stats ros_stats[IP_CT_DIR_MAX];
 #endif
 

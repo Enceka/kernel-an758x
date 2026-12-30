@@ -112,14 +112,14 @@ static int airoha_set_macaddr(struct airoha_gdm_dev *dev, const u8 *addr)
 				continue;
 
 			/* Temporary UBI addresses must not constrain the LAN prefix. */
-			if (IS_ENABLED(CONFIG_ROUTEROS_74_COMPAT) && airoha_is_7581(eth) &&
+			if (IS_ENABLED(CONFIG_ROUTEROS_COMPAT) && airoha_is_7581(eth) &&
 			    netdev->addr_assign_type == NET_ADDR_RANDOM)
 				continue;
 
 			/* A cloned address can be outside the shared FE range.
 			 * Check every sibling before extending either limit.
 			 */
-			if (IS_ENABLED(CONFIG_ROUTEROS_74_COMPAT) &&
+			if (IS_ENABLED(CONFIG_ROUTEROS_COMPAT) &&
 			    memcmp(netdev->dev_addr, addr, 3)) {
 				dev_warn_once(eth->dev,
 					      "%s: MAC prefix differs from %s, keeping FE range\n",
@@ -667,7 +667,7 @@ static int airoha_fe_init(struct airoha_eth *eth)
 
 	airoha_fe_set(eth, REG_GDM_FWD_CFG(AIROHA_GDM3_IDX), GDM_PAD_EN_MASK);
 	airoha_fe_set(eth, REG_GDM_FWD_CFG(AIROHA_GDM4_IDX), GDM_PAD_EN_MASK);
-	if (IS_ENABLED(CONFIG_ROUTEROS_74_COMPAT) && airoha_is_7581(eth)) {
+	if (IS_ENABLED(CONFIG_ROUTEROS_COMPAT) && airoha_is_7581(eth)) {
 		airoha_fe_set(eth, REG_GDM_FWD_CFG(AIROHA_GDM4_IDX),
 			      GDM_STRIP_CRC_MASK);
 		airoha_fe_set(eth, REG_GDM_INGRESS_CFG(AIROHA_GDM4_IDX),
@@ -3120,7 +3120,7 @@ static void airoha_ethtool_get_drvinfo(struct net_device *netdev,
 	struct airoha_eth *eth = dev->eth;
 
 	strscpy(info->driver, eth->dev->driver->name, sizeof(info->driver));
-	if (IS_ENABLED(CONFIG_ROUTEROS_74_COMPAT) &&
+	if (IS_ENABLED(CONFIG_ROUTEROS_COMPAT) &&
 	    of_property_present(netdev->dev.of_node, "ros-name"))
 		snprintf(info->bus_info, sizeof(info->bus_info), "airoha-gdm%u", dev->port->id);
 	else
@@ -4440,11 +4440,11 @@ static int airoha_alloc_gdm_device(struct airoha_eth *eth,
 	}
 
 	/* Keep the internal switch conduit out of RouterOS ethN discovery. */
-	if (IS_ENABLED(CONFIG_ROUTEROS_74_COMPAT) && airoha_is_7581(eth) &&
+	if (IS_ENABLED(CONFIG_ROUTEROS_COMPAT) && airoha_is_7581(eth) &&
 	    port->id == AIROHA_GDM1_IDX && !nbq && !of_property_present(np, "ros-name"))
 		snprintf(netdev->name, IFNAMSIZ, "gdm%u", port->id);
 
-#ifdef CONFIG_ROUTEROS_74_COMPAT
+#ifdef CONFIG_ROUTEROS_COMPAT
 	/* Both WAN and Ethernet TX queues can stop under backpressure. */
 	netdev->ros_needs_qdisc = airoha_is_7581(eth) &&
 		(port->id == AIROHA_GDM2_IDX || port->id == AIROHA_GDM4_IDX);
@@ -4464,7 +4464,7 @@ static int airoha_alloc_gdm_device(struct airoha_eth *eth,
 		return err;
 
 	err = of_get_ethdev_address(np, netdev);
-	if (err && IS_ENABLED(CONFIG_ROUTEROS_74_COMPAT) && airoha_is_7581(eth)) {
+	if (err && IS_ENABLED(CONFIG_ROUTEROS_COMPAT) && airoha_is_7581(eth)) {
 		if (of_property_match_string(np, "nvmem-cell-names", "mac-address") >= 0) {
 			/* RouterOS attaches UBI after the switch conduit registers. */
 			eth_hw_addr_random(netdev);

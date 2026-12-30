@@ -50,7 +50,7 @@ do {						\
 
 #define PNEIGH_HASHMASK		0xF
 
-#ifdef CONFIG_ROUTEROS_74_COMPAT
+#ifdef CONFIG_ROUTEROS_COMPAT
 static atomic_long_t arp_bytes = ATOMIC_LONG_INIT(0);
 static unsigned int arp_bytes_limit = SZ_8M;
 
@@ -88,7 +88,7 @@ static const struct proc_ops arp_bytes_ops = {
 
 static bool neigh_queue_at_limit(void)
 {
-#ifdef CONFIG_ROUTEROS_74_COMPAT
+#ifdef CONFIG_ROUTEROS_COMPAT
 	return atomic_long_read(&arp_bytes) >= READ_ONCE(arp_bytes_limit);
 #else
 	return false;
@@ -97,7 +97,7 @@ static bool neigh_queue_at_limit(void)
 
 static void neigh_queue_reset_bytes(struct neighbour *neigh)
 {
-#ifdef CONFIG_ROUTEROS_74_COMPAT
+#ifdef CONFIG_ROUTEROS_COMPAT
 	atomic_long_sub(neigh->arp_queue_len_bytes, &arp_bytes);
 #endif
 	neigh->arp_queue_len_bytes = 0;
@@ -1319,7 +1319,7 @@ int __neigh_event_send(struct neighbour *neigh, struct sk_buff *skb,
 				if (!buff)
 					break;
 				neigh->arp_queue_len_bytes -= buff->truesize;
-#ifdef CONFIG_ROUTEROS_74_COMPAT
+#ifdef CONFIG_ROUTEROS_COMPAT
 				atomic_long_sub(buff->truesize, &arp_bytes);
 #endif
 				kfree_skb_reason(buff, SKB_DROP_REASON_NEIGH_QUEUEFULL);
@@ -1328,7 +1328,7 @@ int __neigh_event_send(struct neighbour *neigh, struct sk_buff *skb,
 			skb_dst_force(skb);
 			__skb_queue_tail(&neigh->arp_queue, skb);
 			neigh->arp_queue_len_bytes += skb->truesize;
-#ifdef CONFIG_ROUTEROS_74_COMPAT
+#ifdef CONFIG_ROUTEROS_COMPAT
 			atomic_long_add(skb->truesize, &arp_bytes);
 #endif
 		}
@@ -4044,7 +4044,7 @@ static const struct rtnl_msg_handler neigh_rtnl_msg_handlers[] __initconst = {
 
 static int __init neigh_init(void)
 {
-#ifdef CONFIG_ROUTEROS_74_COMPAT
+#ifdef CONFIG_ROUTEROS_COMPAT
 	if (!proc_create("arp_bytes", 0600, NULL, &arp_bytes_ops))
 		return -ENOMEM;
 #endif

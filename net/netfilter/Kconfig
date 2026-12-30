@@ -510,7 +510,7 @@ config NFT_FLOW_OFFLOAD
 
 config ROS_FLOW_OFFLOAD
 	def_bool y
-	depends on ROUTEROS_74_COMPAT && NFT_FLOW_OFFLOAD=y && NF_FLOW_TABLE_INET=y
+	depends on ROUTEROS_COMPAT && NFT_FLOW_OFFLOAD=y && NF_FLOW_TABLE_INET=y
 
 config NFT_CONNLIMIT
 	tristate "Netfilter nf_tables connlimit module"
@@ -1060,7 +1060,7 @@ config NETFILTER_XT_TARGET_MASQUERADE
 
 config NETFILTER_XT_TARGET_EINAT
 	bool "RouterOS endpoint-independent UDP NAT"
-	depends on ROUTEROS_74_COMPAT && IP_NF_NAT=y
+	depends on ROUTEROS_COMPAT && IP_NF_NAT=y
 	depends on NETFILTER_XT_TARGET_MASQUERADE=y
 	help
 	  Support the RouterOS EINAT target in IPv4 nat rules. Paired source

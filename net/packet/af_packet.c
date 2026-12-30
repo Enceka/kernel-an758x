@@ -2783,7 +2783,7 @@ static int tpacket_parse_header(struct packet_sock *po, void *frame,
 
 static unsigned int packet_tx_mtu(const struct net_device *dev)
 {
-#ifdef CONFIG_ROUTEROS_74_COMPAT
+#ifdef CONFIG_ROUTEROS_COMPAT
 	u16 l2mtu = READ_ONCE(dev->ros_l2mtu);
 
 	if (l2mtu)

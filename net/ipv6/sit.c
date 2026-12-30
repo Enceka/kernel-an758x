@@ -139,7 +139,7 @@ static struct ip_tunnel *ipip6_tunnel_lookup(struct net *net,
 			return t;
 	}
 	t = rcu_dereference(sitn->tunnels_wc[0]);
-#ifdef CONFIG_ROUTEROS_74_COMPAT
+#ifdef CONFIG_ROUTEROS_COMPAT
 	while (t && t->ros_managed)
 		t = rcu_dereference(t->next);
 #endif
@@ -1255,7 +1255,7 @@ static int ipip6_tunnel_update(struct ip_tunnel *t,
 		memcpy(t->dev->broadcast, &p->iph.daddr, 4);
 		ipip6_tunnel_link(sitn, t);
 	}
-#ifdef CONFIG_ROUTEROS_74_COMPAT
+#ifdef CONFIG_ROUTEROS_COMPAT
 	if (move && t->ros_managed) {
 		if (p->iph.daddr)
 			t->dev->flags |= IFF_POINTOPOINT;
@@ -1700,7 +1700,7 @@ static bool ipip6_netlink_6rd_parms(struct nlattr *data[],
 
 static bool sit_ros_managed(const struct ip_tunnel *t)
 {
-#ifdef CONFIG_ROUTEROS_74_COMPAT
+#ifdef CONFIG_ROUTEROS_COMPAT
 	return t->ros_managed;
 #else
 	return false;

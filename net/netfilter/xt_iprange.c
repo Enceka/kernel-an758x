@@ -34,7 +34,7 @@ static bool iprange_match4(const struct iphdr *iph, __be32 src_min,
 	return true;
 }
 
-#ifdef CONFIG_ROUTEROS_74_COMPAT
+#ifdef CONFIG_ROUTEROS_COMPAT
 /* RouterOS uses the original IPv4-only layout, before nf_inet_addr. */
 struct iprange_mtinfo_v0 {
 	__be32 src_min, src_max;
@@ -98,7 +98,7 @@ iprange_mt6(const struct sk_buff *skb, struct xt_action_param *par)
 }
 
 static struct xt_match iprange_mt_reg[] __read_mostly = {
-#ifdef CONFIG_ROUTEROS_74_COMPAT
+#ifdef CONFIG_ROUTEROS_COMPAT
 	{
 		.name      = "iprange",
 		.revision  = 0,

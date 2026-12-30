@@ -109,7 +109,7 @@ struct inet6_fill_args {
 	bool force_rt_scope_universe;
 };
 
-#ifdef CONFIG_ROUTEROS_74_COMPAT
+#ifdef CONFIG_ROUTEROS_COMPAT
 int ros_disable_ipv6(struct net_device *dev, bool disable);
 #endif
 int addrconf_init(void);

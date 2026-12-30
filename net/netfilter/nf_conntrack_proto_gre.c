@@ -290,7 +290,7 @@ int nf_conntrack_gre_packet(struct nf_conn *ct,
 		nf_ct_refresh_acct(ct, ctinfo, skb,
 				   ct->proto.gre.stream_timeout);
 
-		if (IS_ENABLED(CONFIG_ROUTEROS_74_COMPAT) && master_ct(ct))
+		if (IS_ENABLED(CONFIG_ROUTEROS_COMPAT) && master_ct(ct))
 			nf_ct_refresh_acct(master_ct(ct), ctinfo, skb,
 					   ct->proto.gre.stream_timeout);
 

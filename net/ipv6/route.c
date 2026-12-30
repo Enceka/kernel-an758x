@@ -5676,7 +5676,7 @@ static int inet6_rtm_delroute(struct sk_buff *skb, struct nlmsghdr *nlh,
 	if (err < 0)
 		return err;
 
-	if (IS_ENABLED(CONFIG_ROUTEROS_74_COMPAT) && in_compat_syscall() &&
+	if (IS_ENABLED(CONFIG_ROUTEROS_COMPAT) && in_compat_syscall() &&
 	    cfg.fc_dst_len == 253) {
 		fib6_clean_all(sock_net(skb->sk), fib6_clean_static, NULL);
 		return 0;
