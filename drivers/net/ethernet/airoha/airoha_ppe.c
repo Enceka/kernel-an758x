@@ -8,6 +8,7 @@
 #include <linux/ipv6.h>
 #include <net/ip.h>
 #include <linux/tcp.h>
+#include <linux/udp.h>
 #include <linux/of_platform.h>
 #include <linux/platform_device.h>
 #include <linux/rhashtable.h>
@@ -1333,6 +1334,8 @@ static void airoha_ppe_foe_insert_entry(struct airoha_ppe *ppe,
 		ppe->offload_adds++;
 		if (rx_wlan || airoha_foe_wifi_out(&e->data))
 			ppe->wifi_binds[!rx_wlan][rate]++;
+		if (e->bridge_expires)
+			e->bridge_expires = (jiffies + 30 * HZ) ?: 1;
 		e->bind_id = ++ppe->bind_id;
 		e->rx_wlan = rx_wlan;
 		e->hash = hash;
@@ -1366,6 +1369,75 @@ airoha_ppe_foe_l2_flow_commit_entry(struct airoha_ppe *ppe,
 				       airoha_l2_flow_table_params);
 }
 
+static int airoha_ppe_get_entry_idle_time(struct airoha_ppe *ppe, u32 ib1)
+{
+	u32 state = FIELD_GET(AIROHA_FOE_IB1_BIND_STATE, ib1);
+	u32 ts, ts_mask, now = airoha_ppe_get_timestamp(ppe);
+	int idle;
+
+	if (state == AIROHA_FOE_STATE_BIND) {
+		ts = FIELD_GET(AIROHA_FOE_IB1_BIND_TIMESTAMP, ib1);
+		ts_mask = AIROHA_FOE_IB1_BIND_TIMESTAMP;
+	} else {
+		ts = FIELD_GET(AIROHA_FOE_IB1_UNBIND_TIMESTAMP, ib1);
+		now = FIELD_GET(AIROHA_FOE_IB1_UNBIND_TIMESTAMP, now);
+		ts_mask = AIROHA_FOE_IB1_UNBIND_TIMESTAMP;
+	}
+	idle = now - ts;
+
+	return idle < 0 ? idle + ts_mask + 1 : idle;
+}
+
+/* Called with ppe_lock held. Only invalidate a slot still owned by this
+ * lease. Hardware updates the BIND timestamp even for uncounted TDMA.
+ */
+static bool airoha_bridge_reap(struct airoha_ppe *ppe, int slot, bool force)
+{
+	struct airoha_flow_table_entry *e = ppe->bridge[slot];
+	struct airoha_foe_entry *hw;
+
+	if (e->hash != 0xffff) {
+		hw = airoha_ppe_foe_get_entry_locked(ppe, e->hash);
+		if (!hw && !force)
+			return false;
+		if (hw && (!airoha_ppe_foe_compare_entry(e, hw) ||
+			   ((e->data.ib1 ^ hw->ib1) & AIROHA_FOE_IB1_BIND_PACKET_TYPE))) {
+			e->hash = 0xffff;
+		} else if (!force &&
+			   FIELD_GET(AIROHA_FOE_IB1_BIND_STATE, hw->ib1) == AIROHA_FOE_STATE_BIND &&
+			   airoha_ppe_get_entry_idle_time(ppe, hw->ib1) < 30) {
+			e->bridge_expires = (jiffies + 30 * HZ) ?: 1;
+			return false;
+		}
+	}
+	ppe->bridge[slot] = NULL;
+	airoha_ppe_foe_remove_flow(ppe, e);
+	kfree(e);
+	return true;
+}
+
+static int airoha_bridge_slot(struct airoha_ppe *ppe)
+{
+	int i, oldest = -1;
+
+	for (i = 0; i < ARRAY_SIZE(ppe->bridge); i++) {
+		struct airoha_flow_table_entry *e = ppe->bridge[i];
+
+		if (!e)
+			return i;
+		if (time_after_eq(jiffies, e->bridge_expires) &&
+		    airoha_bridge_reap(ppe, i, false))
+			return i;
+		if (e->hash == 0xffff &&
+		    (oldest < 0 || time_before(e->bridge_expires,
+					      ppe->bridge[oldest]->bridge_expires)))
+			oldest = i;
+	}
+	if (oldest >= 0)
+		airoha_bridge_reap(ppe, oldest, true);
+	return oldest;
+}
+
 enum airoha_bridge_purge {
 	BRIDGE_EXPIRED,
 	BRIDGE_PEERS,
@@ -1383,23 +1455,12 @@ static void airoha_bridge_purge(struct airoha_ppe *ppe, enum airoha_bridge_purge
 		WRITE_ONCE(ppe->dev.bridge_gen, ppe->dev.bridge_gen + 1);
 	for (i = 0; i < ARRAY_SIZE(ppe->bridge); i++) {
 		struct airoha_flow_table_entry *e = ppe->bridge[i];
-		struct airoha_foe_entry *hwe;
 
 		if (!e || (mode == BRIDGE_PEERS && !e->wifi_peer))
 			continue;
-		if (mode == BRIDGE_EXPIRED && time_before(jiffies, e->bridge_expires)) {
+		if ((mode == BRIDGE_EXPIRED && time_before(jiffies, e->bridge_expires)) ||
+		    !airoha_bridge_reap(ppe, i, mode != BRIDGE_EXPIRED))
 			pending = true;
-			continue;
-		}
-		if (e->hash != 0xffff) {
-			hwe = airoha_ppe_foe_get_entry_locked(ppe, e->hash);
-			if (hwe && (!airoha_ppe_foe_compare_entry(e, hwe) ||
-				    ((e->data.ib1 ^ hwe->ib1) & AIROHA_FOE_IB1_BIND_PACKET_TYPE)))
-				e->hash = 0xffff;
-		}
-		ppe->bridge[i] = NULL;
-		airoha_ppe_foe_remove_flow(ppe, e);
-		kfree(e);
 	}
 	if (pending)
 		mod_timer(&ppe->bridge_gc, jiffies + HZ);
@@ -1427,7 +1488,8 @@ static bool airoha_bridge_prepare(struct airoha_ppe *ppe, struct sk_buff *skb,
 				  struct airoha_foe_entry *entry)
 {
 	struct airoha_flow_data data = { .eth = *eth_hdr(skb) };
-	const struct tcphdr *tcp;
+	unsigned int offset, len, hlen;
+	u8 proto;
 	int type;
 
 	if (skb_vlan_tag_present(skb) || skb_network_offset(skb))
@@ -1435,38 +1497,66 @@ static bool airoha_bridge_prepare(struct airoha_ppe *ppe, struct sk_buff *skb,
 	if (skb->protocol == htons(ETH_P_IP)) {
 		const struct iphdr *ip = ip_hdr(skb);
 
-		if (skb_headlen(skb) < sizeof(*ip) + sizeof(*tcp) ||
-		    ip->version != 4 || ip->ihl != 5 || ip_is_fragment(ip) ||
-		    ip->protocol != IPPROTO_TCP || ipv4_is_multicast(ip->daddr))
+		if (skb_headlen(skb) < sizeof(*ip) || ip->version != 4 ||
+		    ip->ihl != 5 || ip_is_fragment(ip) ||
+		    ipv4_is_multicast(ip->saddr) || ipv4_is_multicast(ip->daddr) ||
+		    ipv4_is_zeronet(ip->saddr) || ipv4_is_zeronet(ip->daddr) ||
+		    ipv4_is_lbcast(ip->saddr) || ipv4_is_lbcast(ip->daddr))
 			return false;
 		type = PPE_PKT_TYPE_IPV4_HNAPT;
 		data.v4.src_addr = ip->saddr;
 		data.v4.dst_addr = ip->daddr;
-		tcp = (const void *)(ip + 1);
-		/* Keep pure ACKs and short control exchanges on the AP path.
-		 * Learn each IPv4 peer direction from bulk data independently.
-		 */
-		if (wifi_peer && ntohs(ip->tot_len) < sizeof(*ip) + tcp->doff * 4 + 256)
-			return false;
+		proto = ip->protocol;
+		offset = sizeof(*ip);
+		len = ntohs(ip->tot_len);
 	} else if (skb->protocol == htons(ETH_P_IPV6)) {
 		const struct ipv6hdr *ip = ipv6_hdr(skb);
 
-		if (skb_headlen(skb) < sizeof(*ip) + sizeof(*tcp) ||
-		    ip->version != 6 || ip->nexthdr != IPPROTO_TCP ||
-		    ipv6_addr_is_multicast(&ip->daddr))
+		if (skb_headlen(skb) < sizeof(*ip) || ip->version != 6 ||
+		    ipv6_addr_is_multicast(&ip->saddr) || ipv6_addr_is_multicast(&ip->daddr) ||
+		    ipv6_addr_any(&ip->saddr) || ipv6_addr_any(&ip->daddr))
 			return false;
 		type = PPE_PKT_TYPE_IPV6_ROUTE_5T;
 		data.v6.src_addr = ip->saddr;
 		data.v6.dst_addr = ip->daddr;
-		tcp = (const void *)(ip + 1);
+		proto = ip->nexthdr;
+		offset = sizeof(*ip);
+		len = offset + ntohs(ip->payload_len);
 	} else {
 		return false;
 	}
-	if (!tcp->ack || tcp->syn || tcp->fin || tcp->rst || tcp->doff < 5)
+
+	if (len > skb->len)
 		return false;
-	data.src_port = tcp->source;
-	data.dst_port = tcp->dest;
-	if (airoha_ppe_foe_entry_prepare(ppe->eth, entry, out, type, &data, IPPROTO_TCP, 0))
+	if (proto == IPPROTO_UDP) {
+		const struct udphdr *udp = (const void *)(skb->data + offset);
+
+		hlen = offset + sizeof(*udp);
+		if (len < hlen || skb_headlen(skb) < hlen ||
+		    ntohs(udp->len) != len - offset || !udp->dest ||
+		    (type == PPE_PKT_TYPE_IPV6_ROUTE_5T && !udp->check))
+			return false;
+		data.src_port = udp->source;
+		data.dst_port = udp->dest;
+	} else if (proto == IPPROTO_TCP) {
+		const struct tcphdr *tcp = (const void *)(skb->data + offset);
+
+		if (skb_headlen(skb) < offset + sizeof(*tcp) || !tcp->ack ||
+		    tcp->syn || tcp->fin || tcp->rst || tcp->doff < 5)
+			return false;
+		hlen = offset + tcp->doff * 4;
+		if (len < hlen || skb_headlen(skb) < hlen)
+			return false;
+		data.src_port = tcp->source;
+		data.dst_port = tcp->dest;
+	} else {
+		return false;
+	}
+
+	/* Keep short IPv4 peer control exchanges on the AP path. */
+	if (wifi_peer && type == PPE_PKT_TYPE_IPV4_HNAPT && len - hlen < 256)
+		return false;
+	if (airoha_ppe_foe_entry_prepare(ppe->eth, entry, out, type, &data, proto, 0))
 		return false;
 	entry->ib1 &= ~AIROHA_FOE_IB1_BIND_TTL;
 	if (type == PPE_PKT_TYPE_IPV4_HNAPT) {
@@ -1501,10 +1591,8 @@ void airoha_ppe_bridge_learn(struct airoha_ppe_dev *dev, struct sk_buff *skb,
 	hlist_for_each_entry(e, &ppe->foe_flow[index], list)
 		if (airoha_ppe_foe_compare_entry(e, &entry))
 			goto unlock;
-	for (slot = 0; slot < ARRAY_SIZE(ppe->bridge); slot++)
-		if (!ppe->bridge[slot])
-			break;
-	if (slot == ARRAY_SIZE(ppe->bridge))
+	slot = airoha_bridge_slot(ppe);
+	if (slot < 0)
 		goto unlock;
 	e = kzalloc_obj(*e, GFP_ATOMIC);
 	if (!e)
@@ -1551,25 +1639,6 @@ static int airoha_ppe_foe_flow_commit_entry(struct airoha_ppe *ppe,
 	spin_unlock_bh(&ppe_lock);
 
 	return err;
-}
-
-static int airoha_ppe_get_entry_idle_time(struct airoha_ppe *ppe, u32 ib1)
-{
-	u32 state = FIELD_GET(AIROHA_FOE_IB1_BIND_STATE, ib1);
-	u32 ts, ts_mask, now = airoha_ppe_get_timestamp(ppe);
-	int idle;
-
-	if (state == AIROHA_FOE_STATE_BIND) {
-		ts = FIELD_GET(AIROHA_FOE_IB1_BIND_TIMESTAMP, ib1);
-		ts_mask = AIROHA_FOE_IB1_BIND_TIMESTAMP;
-	} else {
-		ts = FIELD_GET(AIROHA_FOE_IB1_UNBIND_TIMESTAMP, ib1);
-		now = FIELD_GET(AIROHA_FOE_IB1_UNBIND_TIMESTAMP, now);
-		ts_mask = AIROHA_FOE_IB1_UNBIND_TIMESTAMP;
-	}
-	idle = now - ts;
-
-	return idle < 0 ? idle + ts_mask + 1 : idle;
 }
 
 static void

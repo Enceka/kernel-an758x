@@ -761,7 +761,7 @@ struct airoha_ppe {
 	u64 hw_bytes;
 	u64 hw_packets;
 	/* Bridge leases can outlive their IFC assignment. */
-	struct airoha_flow_table_entry *bridge[16];
+	struct airoha_flow_table_entry *bridge[64];
 	struct timer_list bridge_gc;
 	u32 bind_id;
 	u64 offload_adds;
