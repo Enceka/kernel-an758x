@@ -675,6 +675,7 @@ static int mt7915_npu_status_show(struct seq_file *s, void *data)
 {
 	struct mt7915_dev *dev = s->private;
 	struct mt7915_npu *priv = dev->npu;
+	struct airoha_npu_pool pool;
 	unsigned int authorized = 0, sleeping = 0;
 	int i;
 
@@ -682,6 +683,11 @@ static int mt7915_npu_status_show(struct seq_file *s, void *data)
 		seq_puts(s, "inactive\n");
 		return 0;
 	}
+
+	if (!airoha_npu_read_pool(priv->npu, &pool))
+		seq_printf(s, "pool: alloc=%u free=%u in_use=%u tail=%u head=%u\n",
+			   pool.alloc, pool.free, pool.alloc - pool.free,
+			   pool.tail, pool.head);
 
 	if (mtk_wed_device_active(&dev->mt76.mmio.wed))
 		seq_printf(s, "wed_tx ctxd_2bc=0x%08x ext1_2b4=0x%08x\n",

@@ -642,6 +642,9 @@ static int airoha_fe_init(struct airoha_eth *eth)
 	airoha_fe_wr(eth, REG_FE_CDM1_OQ_MAP3, BIT(28));
 
 	airoha_fe_vip_setup(eth);
+	/* Allow TDMA to borrow shared buffers before sizing port 7. */
+	if (airoha_is_7581(eth))
+		airoha_fe_clear(eth, REG_FE_PSE_FC_CFG, PSE_FC_TDMA_SHARE_DIS);
 	airoha_fe_pse_ports_init(eth);
 
 	airoha_fe_set(eth, REG_GDM_MISC_CFG,

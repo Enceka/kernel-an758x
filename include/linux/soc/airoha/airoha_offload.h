@@ -266,6 +266,11 @@ struct airoha_npu {
 };
 
 #if (IS_BUILTIN(CONFIG_NET_AIROHA_NPU) || IS_MODULE(CONFIG_NET_AIROHA_NPU))
+struct airoha_npu_pool {
+	u32 alloc, free, tail, head;
+};
+
+int airoha_npu_read_pool(struct airoha_npu *npu, struct airoha_npu_pool *pool);
 struct airoha_npu *airoha_npu_get(struct device *dev);
 void airoha_npu_put(struct airoha_npu *npu);
 

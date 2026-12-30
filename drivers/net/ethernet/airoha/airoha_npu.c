@@ -694,6 +694,28 @@ error_pdev_put:
 }
 EXPORT_SYMBOL_GPL(airoha_npu_get);
 
+/* Live 98K MT7916 SRAM counters. Firmware may advance between reads. */
+int airoha_npu_read_pool(struct airoha_npu *npu, struct airoha_npu_pool *pool)
+{
+	int ret;
+
+	if (!npu->rx_pages)
+		return -EOPNOTSUPP;
+
+	ret = regmap_read(npu->regmap, 0x2a74, &pool->alloc);
+	if (ret)
+		return ret;
+	ret = regmap_read(npu->regmap, 0x2a70, &pool->free);
+	if (ret)
+		return ret;
+	ret = regmap_read(npu->regmap, 0x2a68, &pool->tail);
+	if (ret)
+		return ret;
+
+	return regmap_read(npu->regmap, 0x2a80, &pool->head);
+}
+EXPORT_SYMBOL_GPL(airoha_npu_read_pool);
+
 void airoha_npu_put(struct airoha_npu *npu)
 {
 	module_put(THIS_MODULE);
