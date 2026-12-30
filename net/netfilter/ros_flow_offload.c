@@ -104,32 +104,67 @@ static void ros_bridge_learn(struct sk_buff *skb, struct net_device *in,
 	bool wifi_in, wifi_out;
 	u32 generation;
 
-	if (!ppe || !READ_ONCE(ros_filter_gen) || !READ_ONCE(ros_enabled) ||
-	    !READ_ONCE(ros_ppe_l2) || !in || !out ||
-	    skb->mark || skb_nfct(skb) || !is_valid_ether_addr(eth_hdr(skb)->h_dest))
+	if (!ppe)
 		return;
+	if (!READ_ONCE(ros_filter_gen) || !READ_ONCE(ros_enabled) ||
+	    !READ_ONCE(ros_ppe_l2) || !in || !out) {
+		atomic64_inc(&ppe->l2.policy);
+		return;
+	}
+	if (skb->mark) {
+		atomic64_inc(&ppe->l2.mark);
+		return;
+	}
+	if (skb_nfct(skb)) {
+		atomic64_inc(&ppe->l2.ct);
+		return;
+	}
+	if (!is_valid_ether_addr(eth_hdr(skb)->h_dest)) {
+		atomic64_inc(&ppe->l2.multicast);
+		return;
+	}
 	generation = READ_ONCE(ppe->bridge_gen);
 	wifi_in = str_has_prefix(in->name, "wifi");
 	wifi_out = str_has_prefix(out->name, "wifi");
-	if ((wifi_in || wifi_out) && !READ_ONCE(ros_wifi))
+	if ((wifi_in || wifi_out) && !READ_ONCE(ros_wifi)) {
+		atomic64_inc(&ppe->l2.policy);
 		return;
-	if (wifi_in && wifi_out && !READ_ONCE(ros_wifi_peer))
+	}
+	if (wifi_in && wifi_out && !READ_ONCE(ros_wifi_peer)) {
+		atomic64_inc(&ppe->l2.policy);
 		return;
+	}
 	if (in == out && (!wifi_in ||
-			  (!intra_bss && !br_port_flag_is_set(in, BR_HAIRPIN_MODE))))
+			  (!intra_bss && !br_port_flag_is_set(in, BR_HAIRPIN_MODE)))) {
+		atomic64_inc(&ppe->l2.port);
 		return;
+	}
 	if ((!wifi_in && !ros_ether_port(in->dev.of_node)) ||
 	    (!wifi_out && !ros_ether_port(out->dev.of_node)) ||
-	    !ros_port_attached(in) || !ros_port_attached(out))
+	    !ros_port_attached(in) || !ros_port_attached(out)) {
+		atomic64_inc(&ppe->l2.port);
 		return;
+	}
 	br = netdev_master_upper_dev_get_rcu(in);
-	if (!br || !netif_is_bridge_master(br) || br_vlan_enabled(br) ||
-	    br != netdev_master_upper_dev_get_rcu(out) ||
-	    br_port_flag_is_set(in, BR_ISOLATED | BR_PORT_LOCKED) ||
-	    br_port_flag_is_set(out, BR_ISOLATED | BR_PORT_LOCKED) ||
-	    !br_port_has_fdb_rcu(in, eth_hdr(skb)->h_source) ||
-	    !br_port_has_fdb_rcu(out, eth_hdr(skb)->h_dest))
+	if (!br || !netif_is_bridge_master(br) ||
+	    br != netdev_master_upper_dev_get_rcu(out)) {
+		atomic64_inc(&ppe->l2.port);
 		return;
+	}
+	if (br_vlan_enabled(br)) {
+		atomic64_inc(&ppe->l2.vlan);
+		return;
+	}
+	if (br_port_flag_is_set(in, BR_ISOLATED | BR_PORT_LOCKED) ||
+	    br_port_flag_is_set(out, BR_ISOLATED | BR_PORT_LOCKED)) {
+		atomic64_inc(&ppe->l2.locked);
+		return;
+	}
+	if (!br_port_has_fdb_rcu(in, eth_hdr(skb)->h_source) ||
+	    !br_port_has_fdb_rcu(out, eth_hdr(skb)->h_dest)) {
+		atomic64_inc(&ppe->l2.fdb);
+		return;
+	}
 
 	airoha_ppe_bridge_learn(ppe, skb, out, wifi_in, wifi_out, generation);
 }

@@ -33,6 +33,25 @@ static inline bool ros_ppe_wifi_enabled(void) { return true; }
 struct airoha_ppe_dev {
 	u32 bridge_gen;
 	struct {
+		atomic64_t policy;
+		atomic64_t mark;
+		atomic64_t ct;
+		atomic64_t multicast;
+		atomic64_t port;
+		atomic64_t vlan;
+		atomic64_t locked;
+		atomic64_t fdb;
+		atomic64_t headers;
+		atomic64_t path;
+		atomic64_t stale;
+		atomic64_t duplicate;
+		atomic64_t full;
+		atomic64_t nomem;
+		atomic64_t admitted;
+		atomic64_t bound;
+		atomic64_t renewed;
+	} l2;
+	struct {
 		int (*setup_tc_block_cb)(struct airoha_ppe_dev *dev,
 					 void *type_data);
 		void (*check_skb)(struct airoha_ppe_dev *dev,

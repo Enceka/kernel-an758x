@@ -1334,8 +1334,10 @@ static void airoha_ppe_foe_insert_entry(struct airoha_ppe *ppe,
 		ppe->offload_adds++;
 		if (rx_wlan || airoha_foe_wifi_out(&e->data))
 			ppe->wifi_binds[!rx_wlan][rate]++;
-		if (e->bridge_expires)
+		if (e->bridge_expires) {
+			atomic64_inc(&ppe->dev.l2.bound);
 			e->bridge_expires = (jiffies + 30 * HZ) ?: 1;
+		}
 		e->bind_id = ++ppe->bind_id;
 		e->rx_wlan = rx_wlan;
 		e->hash = hash;
@@ -1406,6 +1408,7 @@ static bool airoha_bridge_reap(struct airoha_ppe *ppe, int slot, bool force)
 		} else if (!force &&
 			   FIELD_GET(AIROHA_FOE_IB1_BIND_STATE, hw->ib1) == AIROHA_FOE_STATE_BIND &&
 			   airoha_ppe_get_entry_idle_time(ppe, hw->ib1) < 30) {
+			atomic64_inc(&ppe->dev.l2.renewed);
 			e->bridge_expires = (jiffies + 30 * HZ) ?: 1;
 			return false;
 		}
@@ -1493,7 +1496,7 @@ static bool airoha_bridge_prepare(struct airoha_ppe *ppe, struct sk_buff *skb,
 	int type;
 
 	if (skb_vlan_tag_present(skb) || skb_network_offset(skb))
-		return false;
+		goto reject;
 	if (skb->protocol == htons(ETH_P_IP)) {
 		const struct iphdr *ip = ip_hdr(skb);
 
@@ -1502,7 +1505,7 @@ static bool airoha_bridge_prepare(struct airoha_ppe *ppe, struct sk_buff *skb,
 		    ipv4_is_multicast(ip->saddr) || ipv4_is_multicast(ip->daddr) ||
 		    ipv4_is_zeronet(ip->saddr) || ipv4_is_zeronet(ip->daddr) ||
 		    ipv4_is_lbcast(ip->saddr) || ipv4_is_lbcast(ip->daddr))
-			return false;
+			goto reject;
 		type = PPE_PKT_TYPE_IPV4_HNAPT;
 		data.v4.src_addr = ip->saddr;
 		data.v4.dst_addr = ip->daddr;
@@ -1515,7 +1518,7 @@ static bool airoha_bridge_prepare(struct airoha_ppe *ppe, struct sk_buff *skb,
 		if (skb_headlen(skb) < sizeof(*ip) || ip->version != 6 ||
 		    ipv6_addr_is_multicast(&ip->saddr) || ipv6_addr_is_multicast(&ip->daddr) ||
 		    ipv6_addr_any(&ip->saddr) || ipv6_addr_any(&ip->daddr))
-			return false;
+			goto reject;
 		type = PPE_PKT_TYPE_IPV6_ROUTE_5T;
 		data.v6.src_addr = ip->saddr;
 		data.v6.dst_addr = ip->daddr;
@@ -1523,11 +1526,11 @@ static bool airoha_bridge_prepare(struct airoha_ppe *ppe, struct sk_buff *skb,
 		offset = sizeof(*ip);
 		len = offset + ntohs(ip->payload_len);
 	} else {
-		return false;
+		goto reject;
 	}
 
 	if (len > skb->len)
-		return false;
+		goto reject;
 	if (proto == IPPROTO_UDP) {
 		const struct udphdr *udp = (const void *)(skb->data + offset);
 
@@ -1535,7 +1538,7 @@ static bool airoha_bridge_prepare(struct airoha_ppe *ppe, struct sk_buff *skb,
 		if (len < hlen || skb_headlen(skb) < hlen ||
 		    ntohs(udp->len) != len - offset || !udp->dest ||
 		    (type == PPE_PKT_TYPE_IPV6_ROUTE_5T && !udp->check))
-			return false;
+			goto reject;
 		data.src_port = udp->source;
 		data.dst_port = udp->dest;
 	} else if (proto == IPPROTO_TCP) {
@@ -1543,21 +1546,23 @@ static bool airoha_bridge_prepare(struct airoha_ppe *ppe, struct sk_buff *skb,
 
 		if (skb_headlen(skb) < offset + sizeof(*tcp) || !tcp->ack ||
 		    tcp->syn || tcp->fin || tcp->rst || tcp->doff < 5)
-			return false;
+			goto reject;
 		hlen = offset + tcp->doff * 4;
 		if (len < hlen || skb_headlen(skb) < hlen)
-			return false;
+			goto reject;
 		data.src_port = tcp->source;
 		data.dst_port = tcp->dest;
 	} else {
-		return false;
+		goto reject;
 	}
 
 	/* Keep short IPv4 peer control exchanges on the AP path. */
 	if (wifi_peer && type == PPE_PKT_TYPE_IPV4_HNAPT && len - hlen < 256)
+		goto reject;
+	if (airoha_ppe_foe_entry_prepare(ppe->eth, entry, out, type, &data, proto, 0)) {
+		atomic64_inc(&ppe->dev.l2.path);
 		return false;
-	if (airoha_ppe_foe_entry_prepare(ppe->eth, entry, out, type, &data, proto, 0))
-		return false;
+	}
 	entry->ib1 &= ~AIROHA_FOE_IB1_BIND_TTL;
 	if (type == PPE_PKT_TYPE_IPV4_HNAPT) {
 		airoha_ppe_foe_entry_set_ipv4_tuple(entry, &data, false);
@@ -1567,6 +1572,9 @@ static bool airoha_bridge_prepare(struct airoha_ppe *ppe, struct sk_buff *skb,
 		entry->ipv6.l2.src_mac_hi = FIELD_PREP(AIROHA_FOE_MAC_SMAC_ID, 0xf);
 	}
 	return true;
+reject:
+	atomic64_inc(&ppe->dev.l2.headers);
+	return false;
 }
 
 void airoha_ppe_bridge_learn(struct airoha_ppe_dev *dev, struct sk_buff *skb,
@@ -1586,17 +1594,27 @@ void airoha_ppe_bridge_learn(struct airoha_ppe_dev *dev, struct sk_buff *skb,
 	index = airoha_ppe_foe_get_entry_hash(ppe, &entry);
 
 	spin_lock_bh(&ppe_lock);
-	if (generation != dev->bridge_gen || !ppe->hw_initialized)
+	if (generation != dev->bridge_gen || !ppe->hw_initialized) {
+		atomic64_inc(&dev->l2.stale);
 		goto unlock;
-	hlist_for_each_entry(e, &ppe->foe_flow[index], list)
-		if (airoha_ppe_foe_compare_entry(e, &entry))
+	}
+	hlist_for_each_entry(e, &ppe->foe_flow[index], list) {
+		if (airoha_ppe_foe_compare_entry(e, &entry)) {
+			atomic64_inc(&dev->l2.duplicate);
 			goto unlock;
+		}
+	}
 	slot = airoha_bridge_slot(ppe);
-	if (slot < 0)
+	if (slot < 0) {
+		atomic64_inc(&dev->l2.full);
 		goto unlock;
+	}
 	e = kzalloc_obj(*e, GFP_ATOMIC);
-	if (!e)
+	if (!e) {
+		atomic64_inc(&dev->l2.nomem);
 		goto unlock;
+	}
+	atomic64_inc(&dev->l2.admitted);
 	e->data = entry;
 	e->type = FLOW_TYPE_L4;
 	e->hash = 0xffff;
@@ -2081,6 +2099,23 @@ int airoha_ppe_stats_show(struct seq_file *m, void *unused)
 	dels = ppe->offload_dels;
 	errors = ppe->offload_errs;
 	spin_unlock_bh(&ppe_lock);
+	seq_printf(m, "l2_policy %lld\n", atomic64_read(&ppe->dev.l2.policy));
+	seq_printf(m, "l2_mark %lld\n", atomic64_read(&ppe->dev.l2.mark));
+	seq_printf(m, "l2_ct %lld\n", atomic64_read(&ppe->dev.l2.ct));
+	seq_printf(m, "l2_multicast %lld\n", atomic64_read(&ppe->dev.l2.multicast));
+	seq_printf(m, "l2_port %lld\n", atomic64_read(&ppe->dev.l2.port));
+	seq_printf(m, "l2_vlan %lld\n", atomic64_read(&ppe->dev.l2.vlan));
+	seq_printf(m, "l2_locked %lld\n", atomic64_read(&ppe->dev.l2.locked));
+	seq_printf(m, "l2_fdb %lld\n", atomic64_read(&ppe->dev.l2.fdb));
+	seq_printf(m, "l2_headers %lld\n", atomic64_read(&ppe->dev.l2.headers));
+	seq_printf(m, "l2_path %lld\n", atomic64_read(&ppe->dev.l2.path));
+	seq_printf(m, "l2_stale %lld\n", atomic64_read(&ppe->dev.l2.stale));
+	seq_printf(m, "l2_duplicate %lld\n", atomic64_read(&ppe->dev.l2.duplicate));
+	seq_printf(m, "l2_full %lld\n", atomic64_read(&ppe->dev.l2.full));
+	seq_printf(m, "l2_nomem %lld\n", atomic64_read(&ppe->dev.l2.nomem));
+	seq_printf(m, "l2_admitted %lld\n", atomic64_read(&ppe->dev.l2.admitted));
+	seq_printf(m, "l2_bound %lld\n", atomic64_read(&ppe->dev.l2.bound));
+	seq_printf(m, "l2_renewed %lld\n", atomic64_read(&ppe->dev.l2.renewed));
 	seq_printf(m, "unbind_min_pkts %u\ncold_hits %llu\n",
 		   READ_ONCE(ppe->min_pkts), READ_ONCE(ppe->cold_hits));
 	seq_printf(m, "wifi_ul_bind_0e %llu\nwifi_ul_bind_0f %llu\n",
