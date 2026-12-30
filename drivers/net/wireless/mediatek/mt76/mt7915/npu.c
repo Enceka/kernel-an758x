@@ -302,8 +302,8 @@ int mt7915_npu_stop(struct mt7915_dev *dev)
 		if (ret && !err)
 			err = ret;
 	}
-	/* Drain bridge leases and routed WDMA redirects after NAPI quiesces. */
-	if (priv->published)
+	/* Recovery already drained redirects before taking the device mutex. */
+	if (priv->published && !READ_ONCE(dev->mt76.mmio.wed.quiescing))
 		ros_flow_filter_changed(&init_net);
 	priv->published = false;
 	priv->started = false;
@@ -659,7 +659,7 @@ void mt7915_npu_rx_status(struct mt7915_dev *dev, struct sk_buff *skb, u32 info)
 		return;
 
 	msta = container_of(status->wcid, struct mt7915_sta, wcid);
-	if (!READ_ONCE(msta->npu_authorized))
+	if (READ_ONCE(dev->mt76.mmio.wed.quiescing) || !READ_ONCE(msta->npu_authorized))
 		return;
 	if (reason == PPE_CPU_REASON_HIT_UNBIND ||
 	    reason == PPE_CPU_REASON_HIT_UNBIND_RATE_REACHED) {

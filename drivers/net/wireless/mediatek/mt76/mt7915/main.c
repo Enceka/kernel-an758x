@@ -1808,7 +1808,8 @@ mt7915_net_fill_forward_path(struct ieee80211_hw *hw,
 	if (!mtk_wed_device_active(wed))
 		return -ENODEV;
 
-	if (dev->npu && (!READ_ONCE(msta->npu_authorized) ||
+	if (dev->npu && (READ_ONCE(wed->quiescing) ||
+			 !READ_ONCE(msta->npu_authorized) ||
 			 !READ_ONCE(wed->running) || msta->vif != mvif))
 		return -ENODEV;
 	if (msta->wcid.idx > 0xff)

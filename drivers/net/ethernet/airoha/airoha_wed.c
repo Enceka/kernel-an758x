@@ -44,6 +44,7 @@
 #define MTK_WED_WDMA_RING_SIZE		1024
 #define MTK_WED_DLY_INT_CFG		0x210
 #define MTK_WED_DLY_INT_VALUE		0xc014c014
+#define AIROHA_WED_MT7916_MCU_CMD	BIT(29)
 #define AIROHA_WED_EXT_INT_MASK_VENDOR	0x2c008003
 #define AIROHA_WED_PCIE_OFST		0x564
 #define AIROHA_WED_WPDMA_OFST0		0x584
@@ -145,6 +146,10 @@ mtk_wed_core_irq_mask(struct mtk_wed_device *dev, u32 mask)
 static u32
 mtk_wed_ext_irq_mask(struct mtk_wed_device *dev, u32 mask)
 {
+	/* During L1 only the WLAN MCU command needs to reach the host. */
+	if (READ_ONCE(dev->quiescing) && mask == AIROHA_WED_MT7916_MCU_CMD)
+		return 0;
+
 	return mask ? AIROHA_WED_EXT_INT_MASK_VENDOR : 0;
 }
 
@@ -1389,6 +1394,11 @@ int airoha_wed_flow_add(int index)
 	hw = hw_list[index];
 	if (!hw || !hw->wed_dev) {
 		ret = -ENODEV;
+		goto out;
+	}
+
+	if (READ_ONCE(hw->wed_dev->quiescing)) {
+		ret = -EBUSY;
 		goto out;
 	}
 

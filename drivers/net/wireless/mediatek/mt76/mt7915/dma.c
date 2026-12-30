@@ -344,6 +344,10 @@ int mt7915_dma_start(struct mt7915_dev *dev, bool reset, bool wed_reset)
 			return ret;
 
 		mtk_wed_device_start(&dev->mt76.mmio.wed, wed_irq_mask);
+#ifdef CONFIG_NET_MEDIATEK_WED_COMMON
+		if (dev->npu && !READ_ONCE(dev->mt76.mmio.wed.running))
+			return -EIO;
+#endif
 	} else if (mtk_wed_device_active(&dev->mt76.mmio.wed)) {
 		mt7915_wed_tx_config(dev);
 	}
@@ -619,9 +623,7 @@ int mt7915_dma_init(struct mt7915_dev *dev, struct mt7915_phy *phy2)
 			  mt7915_poll_tx);
 	napi_enable(&dev->mt76.tx_napi);
 
-	mt7915_dma_enable(dev, false);
-
-	return 0;
+	return mt7915_dma_enable(dev, false);
 }
 
 int mt7915_dma_reset(struct mt7915_dev *dev, bool force)
@@ -680,9 +682,7 @@ int mt7915_dma_reset(struct mt7915_dev *dev, bool force)
 			 MT_WFDMA0_EXT0_RXWB_KEEP);
 
 	mt7915_npu_restore_rings(dev);
-	mt7915_dma_enable(dev, !force);
-
-	return 0;
+	return mt7915_dma_enable(dev, !force);
 }
 
 void mt7915_dma_cleanup(struct mt7915_dev *dev)

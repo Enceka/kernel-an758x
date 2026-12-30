@@ -190,6 +190,7 @@ struct mtk_wed_device {
 		void (*reset_complete)(struct mtk_wed_device *wed);
 	} wlan;
 #endif
+	bool quiescing;
 };
 
 struct mtk_wed_ops {

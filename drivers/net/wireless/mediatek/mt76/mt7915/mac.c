@@ -2,6 +2,7 @@
 /* Copyright (C) 2020 MediaTek Inc. */
 
 #include <linux/etherdevice.h>
+#include <linux/netfilter/x_tables.h>
 #include <linux/timekeeping.h>
 #include "coredump.h"
 #include "mt7915.h"
@@ -752,6 +753,9 @@ int mt7915_tx_prepare_skb(struct mt76_dev *mdev, void *txwi_ptr,
 	u8 *txwi = (u8 *)txwi_ptr;
 	int pid;
 
+	if (unlikely(READ_ONCE(mdev->mmio.wed.quiescing)))
+		return -EBUSY;
+
 	if (unlikely(tx_info->skb->len <= ETH_HLEN))
 		return -EINVAL;
 
@@ -1278,14 +1282,10 @@ void mt7915_update_channel(struct mt76_phy *mphy)
 static bool
 mt7915_wait_reset_state(struct mt7915_dev *dev, u32 state)
 {
-	bool ret;
+	unsigned long timeout = dev->npu ? 3 * HZ : MT7915_RESET_TIMEOUT;
 
-	ret = wait_event_timeout(dev->reset_wait,
-				 (READ_ONCE(dev->recovery.state) & state),
-				 MT7915_RESET_TIMEOUT);
-
-	WARN(!ret, "Timeout waiting for MCU reset state %x\n", state);
-	return ret;
+	return wait_event_timeout(dev->reset_wait,
+				  READ_ONCE(dev->recovery.state) & state, timeout);
 }
 
 static void
@@ -1373,14 +1373,18 @@ mt7915_mac_restart(struct mt7915_dev *dev)
 	idr_init(&dev->mt76.token);
 
 	ret = mt7915_npu_stop(dev);
-	if (ret)
-		goto out;
-	mt7915_dma_reset(dev, true);
+	if (!ret)
+		ret = mt7915_dma_reset(dev, true);
 
 	mt76_for_each_q_rx(mdev, i) {
 		if (mdev->q_rx[i].ndesc) {
 			napi_enable(&dev->mt76.napi[i]);
 		}
+	}
+
+	if (ret) {
+		clear_bit(MT76_MCU_RESET, &dev->mphy.state);
+		goto out;
 	}
 
 	local_bh_disable();
@@ -1496,6 +1500,8 @@ mt7915_mac_full_reset(struct mt7915_dev *dev)
 
 	if (i == 10)
 		dev_err(dev->mt76.dev, "chip full reset failed\n");
+	else
+		WRITE_ONCE(dev->mt76.mmio.wed.quiescing, false);
 
 	dev->phy.omac_mask = 0;
 	if (phy2)
@@ -1527,11 +1533,25 @@ void mt7915_mac_reset_work(struct work_struct *work)
 	struct mt7915_phy *phy2;
 	struct mt76_phy *ext_phy;
 	struct mt7915_dev *dev;
-	int i;
+	struct mtk_wed_device *wed;
+	u32 state = MT_MCU_CMD_RESET_DONE;
+	int i, ret;
 
 	dev = container_of(work, struct mt7915_dev, reset_work);
 	ext_phy = dev->mt76.phys[MT_BAND1];
 	phy2 = ext_phy ? ext_phy->priv : NULL;
+
+	wed = &dev->mt76.mmio.wed;
+	if (!dev->recovery.restart &&
+	    !(READ_ONCE(dev->recovery.state) & MT_MCU_CMD_STOP_DMA))
+		return;
+
+	/* Block TX and new PPE paths before draining old redirects. */
+	if (dev->npu && !READ_ONCE(wed->quiescing)) {
+		WRITE_ONCE(wed->quiescing, true);
+		synchronize_net();
+		ros_flow_filter_changed(&init_net);
+	}
 
 	/* chip full reset */
 	if (dev->recovery.restart) {
@@ -1559,9 +1579,6 @@ void mt7915_mac_reset_work(struct work_struct *work)
 	}
 
 	/* chip partial reset */
-	if (!(READ_ONCE(dev->recovery.state) & MT_MCU_CMD_STOP_DMA))
-		return;
-
 	ieee80211_stop_queues(mt76_hw(dev));
 	if (ext_phy)
 		ieee80211_stop_queues(ext_phy->hw);
@@ -1582,55 +1599,82 @@ void mt7915_mac_reset_work(struct work_struct *work)
 		napi_disable(&dev->mt76.napi[i]);
 	napi_disable(&dev->mt76.tx_napi);
 
-
-	if (mtk_wed_device_active(&dev->mt76.mmio.wed))
-		mtk_wed_device_stop(&dev->mt76.mmio.wed);
-
-	if (mt7915_npu_stop(dev))
-		dev_warn(dev->mt76.dev, "NPU stop failed during recovery\n");
-	mt76_wr(dev, MT_MCU_INT_EVENT, MT_MCU_INT_EVENT_DMA_STOPPED);
-
-	if (mt7915_wait_reset_state(dev, MT_MCU_CMD_RESET_DONE)) {
-		mt7915_dma_reset(dev, false);
-
-		mt76_connac2_tx_token_put(&dev->mt76);
-		idr_init(&dev->mt76.token);
-
-		mt76_wr(dev, MT_MCU_INT_EVENT, MT_MCU_INT_EVENT_DMA_INIT);
-		mt7915_wait_reset_state(dev, MT_MCU_CMD_RECOVERY_DONE);
+	if (mtk_wed_device_active(wed)) {
+		if (dev->npu) {
+			/* Keep the WPDMA interrupt agent live until RESET_DONE. */
+			if (dev->hif2)
+				mt7915_dual_hif_set_irq_mask(dev, true, ~0,
+							     MT_INT_MCU_CMD);
+			else
+				mt76_set_irq_mask(&dev->mt76, MT_INT_MASK_CSR, ~0,
+						  MT_INT_MCU_CMD);
+		} else {
+			mtk_wed_device_stop(wed);
+		}
 	}
 
-	mt76_wr(dev, MT_MCU_INT_EVENT, MT_MCU_INT_EVENT_RESET_DONE);
-	mt7915_wait_reset_state(dev, MT_MCU_CMD_NORMAL_STATE);
+	ret = mt7915_npu_stop(dev);
+	if (ret)
+		goto resume;
 
-	/* enable DMA Tx/Rx and interrupt */
-	mt7915_dma_start(dev, false, false);
+	mt76_wr(dev, MT_MCU_INT_EVENT, MT_MCU_INT_EVENT_DMA_STOPPED);
+	ret = -ETIMEDOUT;
+	if (!mt7915_wait_reset_state(dev, state))
+		goto resume;
+
+	ret = mt7915_dma_reset(dev, false);
+	if (ret)
+		goto resume;
+
+	/* token_put destroys the IDR and leaves it ready for reuse. */
+	mt76_connac2_tx_token_put(&dev->mt76);
+
+	state = MT_MCU_CMD_RECOVERY_DONE;
+	mt76_wr(dev, MT_MCU_INT_EVENT, MT_MCU_INT_EVENT_DMA_INIT);
+	ret = -ETIMEDOUT;
+	if (!mt7915_wait_reset_state(dev, state))
+		goto resume;
+
+	state = MT_MCU_CMD_NORMAL_STATE;
+	mt76_wr(dev, MT_MCU_INT_EVENT, MT_MCU_INT_EVENT_RESET_DONE);
+	if (!mt7915_wait_reset_state(dev, state))
+		goto resume;
+
+	ret = mt7915_dma_start(dev, false, false);
+	if (!ret)
+		ret = mt7915_npu_start(dev);
+
+resume:
+	if (ret)
+		dev_err(dev->mt76.dev,
+			"L1 recovery failed: %d requested=%#x state=%#x MT_MCU_CMD=%#x\n",
+			ret, state, READ_ONCE(dev->recovery.state), mt76_rr(dev, MT_MCU_CMD));
 
 	clear_bit(MT76_MCU_RESET, &dev->mphy.state);
 	clear_bit(MT76_RESET, &dev->mphy.state);
 	if (phy2)
 		clear_bit(MT76_RESET, &phy2->mt76->state);
 
-	mt76_for_each_q_rx(&dev->mt76, i) {
+	mt76_for_each_q_rx(&dev->mt76, i)
 		napi_enable(&dev->mt76.napi[i]);
+	napi_enable(&dev->mt76.tx_napi);
+	mt76_worker_enable(&dev->mt76.tx_worker);
+
+	if (ret) {
+		dev->recovery.restart = true;
+		mutex_unlock(&dev->mt76.mutex);
+		queue_work(dev->mt76.wq, &dev->reset_work);
+		return;
 	}
 
+	WRITE_ONCE(wed->quiescing, false);
 	local_bh_disable();
-	mt76_for_each_q_rx(&dev->mt76, i) {
+	mt76_for_each_q_rx(&dev->mt76, i)
 		napi_schedule(&dev->mt76.napi[i]);
-	}
+	napi_schedule(&dev->mt76.tx_napi);
 	local_bh_enable();
 
 	tasklet_schedule(&dev->mt76.irq_tasklet);
-
-	if (mt7915_npu_start(dev))
-		dev_err(dev->mt76.dev, "NPU restart failed after recovery\n");
-	mt76_worker_enable(&dev->mt76.tx_worker);
-
-	napi_enable(&dev->mt76.tx_napi);
-	local_bh_disable();
-	napi_schedule(&dev->mt76.tx_napi);
-	local_bh_enable();
 
 	ieee80211_wake_queues(mt76_hw(dev));
 	if (ext_phy)
