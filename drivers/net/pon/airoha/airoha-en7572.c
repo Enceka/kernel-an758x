@@ -1270,7 +1270,21 @@ static int en7572_probe(struct i2c_client *client)
 			dev, PTR_ERR(en->tx_disable),
 			"failed to acquire exclusive ownership of the board TX_DISABLE GPIO\n");
 
-	/* The dummy client reserves EN7572's second I2C address, 0x50. */
+	/*
+	 * Acquire deferrable resources before registering the dummy 0x51 I2C
+	 * client. Binding the dummy driver re-triggers deferred probe work,
+	 * which livelocks deferred_probe_initcall() if en7572_load_bob() later
+	 * returns -EPROBE_DEFER waiting for UBI NVMEM.
+	 */
+	en->bob = devm_kzalloc(dev, EN7572_BOB_SIZE, GFP_KERNEL);
+	if (!en->bob)
+		return -ENOMEM;
+
+	ret = en7572_load_bob(dev, en);
+	if (ret)
+		return ret;
+
+	/* The dummy client reserves EN7572's second I2C address, 0x51. */
 	en->runtime = devm_i2c_new_dummy_device(dev, client->adapter,
 						EN7572_RUNTIME_ADDR);
 	if (IS_ERR(en->runtime))
@@ -1296,8 +1310,7 @@ static int en7572_probe(struct i2c_client *client)
 
 	en->pm = devm_kzalloc(dev, EN7572_PM_SIZE, GFP_KERNEL);
 	en->dm = devm_kzalloc(dev, EN7572_DM_SIZE, GFP_KERNEL);
-	en->bob = devm_kzalloc(dev, EN7572_BOB_SIZE, GFP_KERNEL);
-	if (!en->pm || !en->dm || !en->bob)
+	if (!en->pm || !en->dm)
 		return -ENOMEM;
 
 	/* MD32 starts after firmware and BOB loading complete. */
@@ -1306,10 +1319,6 @@ static int en7572_probe(struct i2c_client *client)
 		return ret;
 
 	ret = en7572_load_blob(dev, EN7572_FW_DM_NAME, en->dm, EN7572_DM_SIZE);
-	if (ret)
-		return ret;
-
-	ret = en7572_load_bob(dev, en);
 	if (ret)
 		return ret;
 
