@@ -77,8 +77,28 @@ void ros_bridge_changed(void)
 
 static int ros_fdb_event(struct notifier_block *nb, unsigned long event, void *ptr)
 {
-	if (event == SWITCHDEV_FDB_DEL_TO_DEVICE)
+	const struct switchdev_notifier_fdb_info *fdb = ptr;
+	struct net_device *dev;
+
+	if (event != SWITCHDEV_FDB_DEL_TO_DEVICE)
+		return NOTIFY_DONE;
+
+	dev = switchdev_notifier_info_to_dev(&fdb->info);
+	if (dev && !net_eq(dev_net(dev), &init_net))
+		return NOTIFY_DONE;
+
+	/* Only VLAN-unaware bridges can own leases. */
+	if (fdb->vid)
+		return NOTIFY_DONE;
+	if (!dev || !fdb->addr ||
+	    (!netif_is_bridge_master(dev) && !netif_is_bridge_port(dev))) {
 		ros_bridge_flush(false);
+		return NOTIFY_DONE;
+	}
+
+	rcu_read_lock();
+	airoha_ppe_bridge_fdb_del(rcu_dereference(ros_bridge_ppe), dev->ifindex, fdb->addr);
+	rcu_read_unlock();
 	return NOTIFY_DONE;
 }
 
@@ -166,7 +186,7 @@ static void ros_bridge_learn(struct sk_buff *skb, struct net_device *in,
 		return;
 	}
 
-	airoha_ppe_bridge_learn(ppe, skb, out, wifi_in, wifi_out, generation);
+	airoha_ppe_bridge_learn(ppe, skb, br, in, out, wifi_in, wifi_out, generation);
 }
 
 /* Called under RCU for unicast already selected for intra-BSS forwarding.

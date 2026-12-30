@@ -543,6 +543,7 @@ struct airoha_flow_table_entry {
 	u32 hash;
 
 	unsigned long bridge_expires;
+	int bridge_ifindex;
 	struct ethhdr bridge_eth;
 	bool rx_wlan;
 	bool wifi_peer;

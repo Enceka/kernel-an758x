@@ -65,7 +65,9 @@ struct airoha_ppe_dev {
 #if (IS_BUILTIN(CONFIG_NET_AIROHA) || IS_MODULE(CONFIG_NET_AIROHA))
 struct airoha_ppe_dev *airoha_ppe_bridge_start(struct net_device *dev);
 void airoha_ppe_bridge_flush(struct airoha_ppe_dev *dev, bool peers_only);
+void airoha_ppe_bridge_fdb_del(struct airoha_ppe_dev *dev, int ifindex, const u8 *addr);
 void airoha_ppe_bridge_learn(struct airoha_ppe_dev *dev, struct sk_buff *skb,
+			     struct net_device *br, struct net_device *in,
 			     struct net_device *out, bool wifi_in, bool wifi_out,
 			     u32 generation);
 struct airoha_ppe_dev *airoha_ppe_get_dev(struct device *dev);

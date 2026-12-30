@@ -273,6 +273,28 @@ bool br_port_has_fdb_rcu(const struct net_device *dev, const u8 *addr)
 	       !test_bit(BR_FDB_LOCKED, &f->flags);
 }
 
+/* Caller holds rcu_read_lock(). Never create, move or notify from here. */
+void br_fdb_refresh_rcu(const struct net_device *dev, int br_ifindex, const u8 *addr)
+{
+	struct net_bridge_port *p = br_port_get_check_rcu(dev);
+	struct net_bridge_fdb_entry *f;
+
+	if (!p || p->br->dev->ifindex != br_ifindex ||
+	    READ_ONCE(p->state) != BR_STATE_FORWARDING || br_vlan_enabled(p->br->dev))
+		return;
+
+	f = br_fdb_find_rcu(p->br, addr, 0);
+	if (!f || br_fdb_dst_port(f) != p ||
+	    !test_bit(BR_FDB_DYNAMIC_LEARNED, &f->flags) ||
+	    test_bit(BR_FDB_LOCAL, &f->flags) || test_bit(BR_FDB_LOCKED, &f->flags) ||
+	    test_bit(BR_FDB_STATIC, &f->flags) ||
+	    test_bit(BR_FDB_ADDED_BY_EXT_LEARN, &f->flags))
+		return;
+
+	WRITE_ONCE(f->updated, jiffies);
+}
+EXPORT_SYMBOL_GPL(br_fdb_refresh_rcu);
+
 struct net_bridge_fdb_entry *br_fdb_find_rcu(struct net_bridge *br,
 					     const unsigned char *addr,
 					     __u16 vid)

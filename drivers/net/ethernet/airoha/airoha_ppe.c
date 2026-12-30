@@ -4,6 +4,7 @@
  * Author: Lorenzo Bianconi <lorenzo@kernel.org>
  */
 
+#include <linux/if_bridge.h>
 #include <linux/ip.h>
 #include <linux/ipv6.h>
 #include <net/ip.h>
@@ -1405,6 +1406,25 @@ static int airoha_ppe_get_entry_idle_time(struct airoha_ppe *ppe, u32 ib1)
 	return idle < 0 ? idle + ts_mask + 1 : idle;
 }
 
+static void airoha_bridge_refresh(struct airoha_flow_table_entry *e)
+{
+#if IS_REACHABLE(CONFIG_BRIDGE)
+	struct net_device *in, *out;
+
+	/* FDB deletion can hold the bridge hash lock while taking ppe_lock.
+	 * Only perform RCU lookups and timestamp updates in this direction.
+	 */
+	rcu_read_lock();
+	in = dev_get_by_index_rcu(&init_net, e->ingress_ifindex);
+	out = dev_get_by_index_rcu(&init_net, e->egress_ifindex);
+	if (in && out) {
+		br_fdb_refresh_rcu(in, e->bridge_ifindex, e->bridge_eth.h_source);
+		br_fdb_refresh_rcu(out, e->bridge_ifindex, e->bridge_eth.h_dest);
+	}
+	rcu_read_unlock();
+#endif
+}
+
 /* Called with ppe_lock held. Only invalidate a slot still owned by this
  * lease. Hardware updates the BIND timestamp even for uncounted TDMA.
  */
@@ -1423,6 +1443,11 @@ static bool airoha_bridge_reap(struct airoha_ppe *ppe, int slot, bool force)
 		} else if (!force &&
 			   FIELD_GET(AIROHA_FOE_IB1_BIND_STATE, hw->ib1) == AIROHA_FOE_STATE_BIND &&
 			   airoha_ppe_get_entry_idle_time(ppe, hw->ib1) < 30) {
+			if ((hw->ib1 ^ e->data.ib1) & AIROHA_FOE_IB1_BIND_TIMESTAMP) {
+				e->data.ib1 &= ~AIROHA_FOE_IB1_BIND_TIMESTAMP;
+				e->data.ib1 |= hw->ib1 & AIROHA_FOE_IB1_BIND_TIMESTAMP;
+				airoha_bridge_refresh(e);
+			}
 			atomic64_inc(&ppe->dev.l2.renewed);
 			e->bridge_expires = (jiffies + 30 * HZ) ?: 1;
 			return false;
@@ -1501,6 +1526,32 @@ void airoha_ppe_bridge_flush(struct airoha_ppe_dev *dev, bool peers_only)
 {
 	if (dev)
 		airoha_bridge_purge(dev->priv, peers_only ? BRIDGE_PEERS : BRIDGE_ALL);
+}
+
+void airoha_ppe_bridge_fdb_del(struct airoha_ppe_dev *dev, int ifindex, const u8 *addr)
+{
+	struct airoha_ppe *ppe;
+	int i;
+
+	if (!dev)
+		return;
+
+	ppe = dev->priv;
+	spin_lock_bh(&ppe_lock);
+	/* Reject in-flight admissions that checked the old FDB. */
+	WRITE_ONCE(dev->bridge_gen, dev->bridge_gen + 1);
+	for (i = 0; i < ARRAY_SIZE(ppe->bridge); i++) {
+		struct airoha_flow_table_entry *e = ppe->bridge[i];
+
+		if (!e)
+			continue;
+		if (((ifindex == e->bridge_ifindex || ifindex == e->ingress_ifindex) &&
+		     ether_addr_equal(addr, e->bridge_eth.h_source)) ||
+		    ((ifindex == e->bridge_ifindex || ifindex == e->egress_ifindex) &&
+		     ether_addr_equal(addr, e->bridge_eth.h_dest)))
+			airoha_bridge_reap(ppe, i, true);
+	}
+	spin_unlock_bh(&ppe_lock);
 }
 
 /* Use IP five-tuples without translation or TTL decrement. The IPv6
@@ -1598,6 +1649,7 @@ reject:
 }
 
 void airoha_ppe_bridge_learn(struct airoha_ppe_dev *dev, struct sk_buff *skb,
+			     struct net_device *br, struct net_device *in,
 			     struct net_device *out, bool wifi_in, bool wifi_out,
 			     u32 generation)
 {
@@ -1639,6 +1691,9 @@ void airoha_ppe_bridge_learn(struct airoha_ppe_dev *dev, struct sk_buff *skb,
 	e->type = FLOW_TYPE_L4;
 	e->hash = 0xffff;
 	e->bridge_eth = *eth_hdr(skb);
+	e->bridge_ifindex = br->ifindex;
+	e->ingress_ifindex = in->ifindex;
+	e->egress_ifindex = out->ifindex;
 	e->rx_wlan = wifi_in;
 	e->wifi_peer = wifi_in && wifi_out;
 	e->bridge_expires = (jiffies + 30 * HZ) ?: 1;

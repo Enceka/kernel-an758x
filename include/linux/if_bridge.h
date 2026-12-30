@@ -217,6 +217,7 @@ struct net_device *br_fdb_find_port(const struct net_device *br_dev,
 void br_fdb_clear_offload(const struct net_device *dev, u16 vid);
 bool br_port_flag_is_set(const struct net_device *dev, unsigned long flag);
 bool br_port_has_fdb_rcu(const struct net_device *dev, const u8 *addr);
+void br_fdb_refresh_rcu(const struct net_device *dev, int br_ifindex, const u8 *addr);
 u8 br_port_get_stp_state(const struct net_device *dev);
 clock_t br_get_ageing_time(const struct net_device *br_dev);
 #else
