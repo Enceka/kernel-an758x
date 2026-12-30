@@ -376,8 +376,15 @@ static int mt7915_set_key(struct ieee80211_hw *hw, enum set_key_cmd cmd,
 				  &mvif->sta;
 	struct mt76_wcid *wcid = &msta->wcid;
 	u8 *wcid_keyidx = &wcid->hw_key_idx;
+	bool pairwise = sta && (key->flags & IEEE80211_KEY_FLAG_PAIRWISE);
 	int idx = key->keyidx;
-	int err = 0;
+	int err;
+
+	guard(mutex)(&dev->mt76.mutex);
+
+	/* A late disable for the previous PTK must not retire its replacement. */
+	if (pairwise && (cmd == SET_KEY || idx == wcid->hw_key_idx))
+		mt7915_npu_retry_key(dev, msta, false);
 
 	if (sta && !wcid->sta) {
 		if (cmd != SET_KEY)
@@ -415,27 +422,24 @@ static int mt7915_set_key(struct ieee80211_hw *hw, enum set_key_cmd cmd,
 		return -EOPNOTSUPP;
 	}
 
-	mutex_lock(&dev->mt76.mutex);
-
 	if (cmd == SET_KEY && !sta && !mvif->mt76.cipher) {
 		mvif->mt76.cipher = mt76_connac_mcu_get_cipher(key->cipher);
 		mt7915_mcu_add_bss_info(phy, vif, true);
 	}
 
-	if (cmd == SET_KEY) {
-		*wcid_keyidx = idx;
-	} else {
+	if (cmd != SET_KEY) {
 		if (idx == *wcid_keyidx)
 			*wcid_keyidx = -1;
-		goto out;
+		return 0;
 	}
 
+	*wcid_keyidx = idx;
 	mt76_wcid_key_setup(&dev->mt76, wcid, key);
 	err = mt76_connac_mcu_add_key(&dev->mt76, vif, &msta->bip,
 				      key, MCU_EXT_CMD(STA_REC_UPDATE),
 				      &msta->wcid, cmd);
-out:
-	mutex_unlock(&dev->mt76.mutex);
+	if (!err && pairwise)
+		mt7915_npu_retry_key(dev, msta, true);
 
 	return err;
 }
@@ -772,7 +776,7 @@ mt7915_sta_state(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 	int ret;
 
 	if (dev->npu && old_state == IEEE80211_STA_AUTHORIZED) {
-		WRITE_ONCE(msta->npu_authorized, false);
+		mt7915_npu_sta_auth(dev, msta, false);
 		/* Drain outstanding WDMA redirects before WCID reuse. */
 		ros_flow_filter_changed(&init_net);
 		/* Filter invalidation skips the grace period when disabled. */
@@ -784,7 +788,7 @@ mt7915_sta_state(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 		return ret;
 
 	msta->npu_cleared = false;
-	WRITE_ONCE(msta->npu_authorized, true);
+	mt7915_npu_sta_auth(dev, msta, true);
 	for (tid = 0; tid < IEEE80211_NUM_TIDS; tid++)
 		if (rcu_access_pointer(msta->wcid.aggr[tid]))
 			rx_ba |= BIT(tid);
@@ -814,6 +818,7 @@ int mt7915_mac_sta_add(struct mt76_dev *mdev, struct ieee80211_vif *vif,
 	msta->wcid.sta_disabled = 1;
 	msta->wcid.idx = idx;
 	msta->wcid.phy_idx = ext_phy;
+	mt7915_npu_retry_key(dev, msta, false);
 	msta->jiffies = jiffies;
 
 	if (sta->tdls)
@@ -845,11 +850,22 @@ __mt7915_drop_sta(void *ptr, u8 *mac, struct ieee80211_vif *vif)
 	if (vif == data->vif || vif->type != NL80211_IFTYPE_AP)
 		return;
 
-	sta = ieee80211_find_sta_by_ifaddr(data->hw, data->sta_addr, mac);
-	if (!sta)
-		return;
+	/* Serialize the other PHY's disconnect with PTK installation. Once
+	 * published, the WCID stays pinned until mt76_sta_pre_rcu_remove()
+	 * takes the same mutex. The MCU command below can sleep.
+	 */
+	guard(mutex)(&data->dev->mt76.mutex);
+	scoped_guard(rcu) {
+		sta = ieee80211_find_sta_by_ifaddr(data->hw, data->sta_addr, mac);
+		if (!sta)
+			return;
 
-	msta = (struct mt7915_sta *)sta->drv_priv;
+		msta = (struct mt7915_sta *)sta->drv_priv;
+		if (rcu_dereference(data->dev->mt76.wcid[msta->wcid.idx]) != &msta->wcid)
+			return;
+	}
+
+	mt7915_npu_retry_key(data->dev, msta, false);
 	mt7915_mcu_add_sta(data->dev, vif, sta, CONN_STATE_DISCONNECT, false);
 	msta->wcid.tx_info &= ~MT_WCID_TX_INFO_SET;
 	msta->wcid.sta_disabled = 1;
@@ -912,6 +928,7 @@ int mt7915_mac_sta_event(struct mt76_dev *mdev, struct ieee80211_vif *vif,
 		return mt7915_mcu_add_sta(dev, vif, sta, CONN_STATE_PORT_SECURE, false);
 
 	case MT76_STA_EVENT_DISASSOC:
+		mt7915_npu_retry_key(dev, msta, false);
 		mutex_lock(&dev->mt76.mutex);
 		for (i = 0; i < ARRAY_SIZE(msta->twt.flow); i++)
 			mt7915_mac_twt_teardown_flow(dev, msta, i);
@@ -934,6 +951,7 @@ void mt7915_mac_sta_remove(struct mt76_dev *mdev, struct ieee80211_vif *vif,
 	struct mt7915_sta *msta = (struct mt7915_sta *)sta->drv_priv;
 
 	WRITE_ONCE(msta->npu_authorized, false);
+	mt7915_npu_retry_key(dev, msta, false);
 	if (dev->npu && !msta->npu_cleared)
 		mt7915_sta_clear_npu(dev, msta);
 

@@ -22,7 +22,7 @@
 #define MT7915_NPU_RX_LAST	NPU_RX_DMA_DESC_LAST_MASK
 #define MT7915_NPU_RX_PART	GENMASK(28, 26)
 #define MT7915_NPU_RX_PARTS	GENMASK(31, 29)
-#define MT7915_NPU_STA_MAX	150
+#define MT7915_NPU_STA_MAX	AIROHA_NPU_MT7916_STA_MAX
 #define MT7916_NPU_98K_DRIVER_MODEL	2
 
 /* NPU host receive descriptor, 24 bytes on the wire. */
@@ -62,6 +62,7 @@ struct mt7915_npu {
 	struct airoha_ppe_dev *ppe;
 	struct net_device *napi_dev;
 	struct mt7915_npu_queue q[2];
+	spinlock_t retry_lock; /* Serialize both PHYs with NPU stop/restart. */
 	bool published;
 	bool started;
 	bool direct;
@@ -75,6 +76,100 @@ struct mt7915_npu {
 	atomic64_t ppe_watch_reason[32];
 	u32 ppe_watch_hash;
 };
+
+/* Both rings bypass zero and odd generations. Never wrap into old history. */
+static void mt7915_retry_epoch(struct mt7915_npu *priv, u16 idx, bool enable)
+{
+	u16 __iomem *word = &priv->npu->mt7916_retry->generation[idx];
+	u16 old;
+
+	lockdep_assert_held(&priv->retry_lock);
+	old = readw(word);
+	if (old == U16_MAX || enable == (old && !(old & 1)))
+		return;
+
+	writew(old ? old + 1 : 2, word);
+	readw(word); /* Flush before changing the key or recycling the WCID. */
+}
+
+static void mt7915_retry_sync(struct mt7915_dev *dev, struct mt7915_sta *msta)
+{
+	struct mt7915_npu *priv = dev->npu;
+	struct mt76_wcid *owner;
+	u16 idx = msta->wcid.idx;
+
+	lockdep_assert_held(&priv->retry_lock);
+	if (!priv->npu->mt7916_retry || !idx || idx > MT7915_NPU_STA_MAX)
+		return;
+
+	/* Add precedes WCID publication and removal follows RCU unlink. */
+	owner = rcu_access_pointer(dev->mt76.wcid[idx]);
+	if (owner && owner != &msta->wcid)
+		return;
+
+	mt7915_retry_epoch(priv, idx, priv->started && owner &&
+			   READ_ONCE(msta->npu_authorized) && msta->npu_retry_key);
+}
+
+void mt7915_npu_retry_key(struct mt7915_dev *dev, struct mt7915_sta *msta,
+			  bool installed)
+{
+	struct mt7915_npu *priv = dev->npu;
+
+	if (!priv || !priv->npu->mt7916_retry)
+		return;
+
+	spin_lock_bh(&priv->retry_lock);
+	msta->npu_retry_key = installed;
+	mt7915_retry_sync(dev, msta);
+	spin_unlock_bh(&priv->retry_lock);
+}
+
+void mt7915_npu_sta_auth(struct mt7915_dev *dev, struct mt7915_sta *msta,
+			 bool authorized)
+{
+	struct mt7915_npu *priv = dev->npu;
+
+	spin_lock_bh(&priv->retry_lock);
+	WRITE_ONCE(msta->npu_authorized, authorized);
+	mt7915_retry_sync(dev, msta);
+	spin_unlock_bh(&priv->retry_lock);
+}
+
+static void mt7915_npu_set_started(struct mt7915_dev *dev, bool started)
+{
+	struct mt7915_npu *priv = dev->npu;
+	int i;
+
+	guard(spinlock_bh)(&priv->retry_lock);
+	WRITE_ONCE(priv->started, started);
+	if (!priv->npu->mt7916_retry)
+		return;
+
+	if (!started) {
+		for (i = 1; i <= MT7915_NPU_STA_MAX; i++)
+			mt7915_retry_epoch(priv, i, false);
+		return;
+	}
+
+	/* A full reset discards WCIDs after the rings restart. Only a DMA
+	 * restart retains the stations and their installed keys.
+	 */
+	rcu_read_lock();
+	for (i = 1; i <= MT7915_NPU_STA_MAX; i++) {
+		struct mt76_wcid *wcid;
+		struct mt7915_sta *msta;
+
+		wcid = rcu_dereference(dev->mt76.wcid[i]);
+		if (!wcid || !wcid->sta)
+			continue;
+		msta = container_of(wcid, struct mt7915_sta, wcid);
+		if (dev->recovery.hw_full_reset)
+			msta->npu_retry_key = false;
+		mt7915_retry_sync(dev, msta);
+	}
+	rcu_read_unlock();
+}
 
 static bool npu_enable;
 module_param(npu_enable, bool, 0644);
@@ -281,6 +376,7 @@ int mt7915_npu_stop(struct mt7915_dev *dev)
 	if (!priv)
 		return 0;
 
+	mt7915_npu_set_started(dev, false);
 	for (i = 0; i < ARRAY_SIZE(priv->q); i++) {
 		struct mt7915_npu_queue *q = &priv->q[i];
 		int ret;
@@ -307,7 +403,6 @@ int mt7915_npu_stop(struct mt7915_dev *dev)
 	if (priv->published && !READ_ONCE(dev->mt76.mmio.wed.quiescing))
 		ros_flow_filter_changed(&init_net);
 	priv->published = false;
-	priv->started = false;
 	priv->direct = false;
 	return err;
 }
@@ -377,8 +472,9 @@ int mt7915_npu_init(struct mt7915_dev *dev)
 		airoha_npu_put(npu);
 		return -ENOMEM;
 	}
-	dev->npu = priv;
+	spin_lock_init(&priv->retry_lock);
 	priv->npu = npu;
+	dev->npu = priv;
 	priv->ppe = airoha_ppe_get_dev(device);
 	if (IS_ERR(priv->ppe)) {
 		err = PTR_ERR(priv->ppe);
@@ -519,9 +615,10 @@ int mt7915_npu_start(struct mt7915_dev *dev)
 
 	if (!priv)
 		return 0;
-	if (priv->started)
+	if (READ_ONCE(priv->started))
 		return 0;
 
+	mt7915_npu_set_started(dev, false);
 	for (i = 0; i < ARRAY_SIZE(priv->q); i++) {
 		struct mt7915_npu_queue *q = &priv->q[i];
 		u32 producer = 0;
@@ -583,7 +680,7 @@ int mt7915_npu_start(struct mt7915_dev *dev)
 		airoha_npu_wlan_enable_irq(priv->npu, q->band);
 	}
 	priv->direct = true;
-	priv->started = true;
+	mt7915_npu_set_started(dev, true);
 	return 0;
 }
 
@@ -712,7 +809,7 @@ static int mt7915_npu_status_show(struct seq_file *s, void *data)
 	rcu_read_unlock();
 	seq_printf(s, "authorized: %u sleeping: %u\n", authorized, sleeping);
 	seq_printf(s, "model: %u\nport: %u\nstarted: %u\ndirect: %u\nfast_pipeline: %u\nppe_learn: %lld\nlast_crsn: 0x%02x\n",
-		   priv->model, priv->port, priv->started, priv->direct,
+		   priv->model, priv->port, READ_ONCE(priv->started), priv->direct,
 		   priv->fast_pipeline,
 		   atomic64_read(&priv->ppe_learn), priv->last_crsn);
 	for (i = 0; i < ARRAY_SIZE(priv->q); i++) {
@@ -744,6 +841,21 @@ static int mt7915_npu_status_show(struct seq_file *s, void *data)
 }
 DEFINE_SHOW_ATTRIBUTE(mt7915_npu_status);
 
+static int mt7915_npu_retry_show(struct seq_file *s, void *data)
+{
+	struct airoha_npu *npu = s->private;
+	struct airoha_npu_mt7916_retry __iomem *retry = npu->mt7916_retry;
+
+	seq_printf(s, "inspected=%u\n", readl(&retry->inspected));
+	seq_printf(s, "eligible=%u\n", readl(&retry->eligible));
+	seq_printf(s, "matches=%u\n", readl(&retry->matches));
+	seq_printf(s, "drops=%u\n", readl(&retry->drops));
+	seq_printf(s, "failures=%u\n", readl(&retry->failures));
+	seq_printf(s, "probes=%u\n", readl(&retry->probes));
+	return 0;
+}
+DEFINE_SHOW_ATTRIBUTE(mt7915_npu_retry);
+
 static int mt7915_npu_ppe_show(struct seq_file *s, void *data)
 {
 	struct mt7915_dev *dev = s->private;
@@ -768,6 +880,9 @@ DEFINE_SHOW_ATTRIBUTE(mt7915_npu_ppe);
 void mt7915_npu_debugfs(struct mt7915_dev *dev, struct dentry *dir)
 {
 	if (dev->npu) {
+		if (dev->npu->npu->mt7916_retry)
+			debugfs_create_file("npu_retry", 0400, dir, dev->npu->npu,
+					    &mt7915_npu_retry_fops);
 		debugfs_create_file("npu_rx", 0400, dir, dev, &mt7915_npu_status_fops);
 		debugfs_create_file("npu_ppe", 0400, dir, dev, &mt7915_npu_ppe_fops);
 		debugfs_create_u32("npu_ppe_watch_hash", 0600, dir,

@@ -139,6 +139,7 @@ struct mt7915_sta {
 	struct mt76_wcid wcid; /* must be first */
 	bool npu_authorized;
 	bool npu_cleared;
+	bool npu_retry_key;
 
 	struct mt7915_vif *vif;
 
@@ -453,6 +454,10 @@ struct mt7915_dev *mt7915_mmio_probe(struct device *pdev,
 				     void __iomem *mem_base, u32 device_id);
 
 #if IS_REACHABLE(CONFIG_NET_AIROHA) && IS_REACHABLE(CONFIG_NET_AIROHA_NPU)
+void mt7915_npu_retry_key(struct mt7915_dev *dev, struct mt7915_sta *msta,
+			  bool installed);
+void mt7915_npu_sta_auth(struct mt7915_dev *dev, struct mt7915_sta *msta,
+			 bool authorized);
 int mt7915_npu_init(struct mt7915_dev *dev);
 int mt7915_npu_rx_ring(struct mt7915_dev *dev, enum mt76_rxq_id qid,
 			unsigned int count, u32 regs);
@@ -468,6 +473,16 @@ void mt7915_npu_rx_status(struct mt7915_dev *dev, struct sk_buff *skb, u32 info)
 void mt7915_npu_debugfs(struct mt7915_dev *dev, struct dentry *dir);
 void mt7915_npu_restore_rings(struct mt7915_dev *dev);
 #else
+static inline void mt7915_npu_retry_key(struct mt7915_dev *dev,
+					struct mt7915_sta *msta, bool installed)
+{
+}
+
+static inline void mt7915_npu_sta_auth(struct mt7915_dev *dev,
+				       struct mt7915_sta *msta, bool authorized)
+{
+}
+
 static inline int mt7915_npu_init(struct mt7915_dev *dev)
 {
 	return 0;
