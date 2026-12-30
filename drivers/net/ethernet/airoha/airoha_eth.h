@@ -546,6 +546,7 @@ struct airoha_flow_table_entry {
 	struct ethhdr bridge_eth;
 	bool rx_wlan;
 	bool wifi_peer;
+	bool ifc_attempted;
 	u32 bind_id;
 	int ingress_ifindex;
 	int egress_ifindex;
@@ -731,6 +732,16 @@ struct airoha_gdm_port {
 #define AIROHA_RXD4_PPE_CPU_REASON	GENMASK(20, 16)
 #define AIROHA_RXD4_FOE_ENTRY		GENMASK(15, 0)
 
+struct airoha_ppe_errors {
+	u64 ifc_enospc;
+	u64 ifc_unsupported;
+	u64 ifc_program_errors;
+	u64 ifc_poll_errors;
+	u64 ifc_release_errors;
+	u64 foe_sram_commit_errors;
+	u64 foe_sram_read_errors;
+};
+
 struct airoha_ppe {
 	struct airoha_ppe_dev dev;
 	struct airoha_eth *eth;
@@ -766,7 +777,7 @@ struct airoha_ppe {
 	u32 bind_id;
 	u64 offload_adds;
 	u64 offload_dels;
-	u64 offload_errs;
+	struct airoha_ppe_errors errors;
 	bool ifc_enabled;
 	u32 ifc_added_ports;
 	bool cpu_init;
