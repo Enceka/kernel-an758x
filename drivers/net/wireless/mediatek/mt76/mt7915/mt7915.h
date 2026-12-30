@@ -138,6 +138,7 @@ DECLARE_EWMA(avg_signal, 10, 8)
 struct mt7915_sta {
 	struct mt76_wcid wcid; /* must be first */
 	bool npu_authorized;
+	bool npu_cleared;
 
 	struct mt7915_vif *vif;
 
