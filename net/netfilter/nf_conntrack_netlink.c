@@ -267,16 +267,42 @@ nla_put_failure:
 	return -1;
 }
 
+/* RouterOS 7.25.3 adds the fast counters to 1/2 when displaying totals.
+ * Its FP packet ID overlaps upstream PAD, so keep padding out of that slot.
+ */
+#ifdef CONFIG_ROUTEROS_74_COMPAT
+enum {
+	ROS_CTA_COUNTERS_FP_PACKETS = 5,
+	ROS_CTA_COUNTERS_FP_BYTES = 6,
+	ROS_CTA_COUNTERS_RATE = 7,
+	ACCT_PAD = 10,
+};
+#else
+#define ACCT_PAD CTA_COUNTERS_PAD
+#endif
+
 static int
-dump_counters(struct sk_buff *skb, struct nf_conn_acct *acct,
+dump_counters(struct sk_buff *skb, const struct nf_conn *ct, struct nf_conn_acct *acct,
 	      enum ip_conntrack_dir dir, int type)
 {
 	enum ctattr_type attr = dir ? CTA_COUNTERS_REPLY: CTA_COUNTERS_ORIG;
 	struct nf_conn_counter *counter = acct->counter;
 	struct nlattr *nest_count;
+	bool zero = type == IPCTNL_MSG_CT_GET_CTRZERO;
 	u64 pkts, bytes;
+#ifdef CONFIG_ROUTEROS_74_COMPAT
+	struct ros_ct_stats *stats = &((struct nf_conn *)ct)->ros_stats[dir];
+	u32 sec = ktime_get_seconds() - 1;
+	u64 sample = atomic64_read(&stats->samples[sec & 1]);
+	u32 rate = upper_32_bits(sample) == sec ? lower_32_bits(sample) : 0;
+	u64 fp_pkts, fp_bytes;
+#endif
 
-	if (type == IPCTNL_MSG_CT_GET_CTRZERO) {
+	nest_count = nla_nest_start(skb, attr);
+	if (!nest_count)
+		goto nla_put_failure;
+
+	if (zero) {
 		pkts = atomic64_xchg(&counter[dir].packets, 0);
 		bytes = atomic64_xchg(&counter[dir].bytes, 0);
 	} else {
@@ -284,16 +310,29 @@ dump_counters(struct sk_buff *skb, struct nf_conn_acct *acct,
 		bytes = atomic64_read(&counter[dir].bytes);
 	}
 
-	nest_count = nla_nest_start(skb, attr);
-	if (!nest_count)
+#ifdef CONFIG_ROUTEROS_74_COMPAT
+	if (zero) {
+		fp_pkts = atomic64_xchg(&stats->fp_packets, 0);
+		fp_bytes = atomic64_xchg(&stats->fp_bytes, 0);
+	} else {
+		fp_pkts = atomic64_read(&stats->fp_packets);
+		fp_bytes = atomic64_read(&stats->fp_bytes);
+	}
+	/* The counters can advance between the two snapshots. */
+	pkts -= min(pkts, fp_pkts);
+	bytes -= min(bytes, fp_bytes);
+#endif
+	if (nla_put_be64(skb, CTA_COUNTERS_PACKETS, cpu_to_be64(pkts), ACCT_PAD) ||
+	    nla_put_be64(skb, CTA_COUNTERS_BYTES, cpu_to_be64(bytes), ACCT_PAD))
 		goto nla_put_failure;
-
-	if (nla_put_be64(skb, CTA_COUNTERS_PACKETS, cpu_to_be64(pkts),
-			 CTA_COUNTERS_PAD) ||
-	    nla_put_be64(skb, CTA_COUNTERS_BYTES, cpu_to_be64(bytes),
-			 CTA_COUNTERS_PAD))
+#ifdef CONFIG_ROUTEROS_74_COMPAT
+	if (nla_put_be64(skb, ROS_CTA_COUNTERS_FP_PACKETS,
+			 cpu_to_be64(fp_pkts), ACCT_PAD) ||
+	    nla_put_be64(skb, ROS_CTA_COUNTERS_FP_BYTES,
+			 cpu_to_be64(fp_bytes), ACCT_PAD) ||
+	    nla_put_be32(skb, ROS_CTA_COUNTERS_RATE, cpu_to_be32(rate)))
 		goto nla_put_failure;
-
+#endif
 	nla_nest_end(skb, nest_count);
 
 	return 0;
@@ -310,9 +349,9 @@ ctnetlink_dump_acct(struct sk_buff *skb, const struct nf_conn *ct, int type)
 	if (!acct)
 		return 0;
 
-	if (dump_counters(skb, acct, IP_CT_DIR_ORIGINAL, type) < 0)
+	if (dump_counters(skb, ct, acct, IP_CT_DIR_ORIGINAL, type) < 0)
 		return -1;
-	if (dump_counters(skb, acct, IP_CT_DIR_REPLY, type) < 0)
+	if (dump_counters(skb, ct, acct, IP_CT_DIR_REPLY, type) < 0)
 		return -1;
 
 	return 0;
@@ -687,6 +726,10 @@ static inline size_t ctnetlink_acct_size(const struct nf_conn *ct)
 	return 2 * nla_total_size(0) /* CTA_COUNTERS_ORIG|REPL */
 	       + 2 * nla_total_size_64bit(sizeof(uint64_t)) /* CTA_COUNTERS_PACKETS */
 	       + 2 * nla_total_size_64bit(sizeof(uint64_t)) /* CTA_COUNTERS_BYTES */
+#ifdef CONFIG_ROUTEROS_74_COMPAT
+	       + 4 * nla_total_size_64bit(sizeof(u64))
+	       + 2 * nla_total_size(sizeof(u32))
+#endif
 	       ;
 }
 

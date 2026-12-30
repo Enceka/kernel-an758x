@@ -1948,6 +1948,10 @@ enum netdev_reg_state {
  *	@threaded:		napi threaded state.
  *	@neigh_priv_len:	Used in neigh_alloc()
  *	@ros_needs_qdisc: Transmit path requires queue backpressure
+ *	@ros_fp_rx_packets: PPE ingress packets
+ *	@ros_fp_tx_packets: PPE egress packets
+ *	@ros_fp_rx_bytes: PPE ingress bytes
+ *	@ros_fp_tx_bytes: PPE egress bytes
  *	@ros_l2mtu: RouterOS L2 payload limit, zero if unspecified
  *	@ros_mplsmtu: RouterOS MPLS payload limit
  *	@ros_devid: RouterOS interface ID
@@ -2349,6 +2353,10 @@ struct net_device {
 	bool			ros_needs_qdisc;
 	u16			ros_l2mtu;
 	u16			ros_mplsmtu;
+	atomic64_t		ros_fp_rx_packets;
+	atomic64_t		ros_fp_tx_packets;
+	atomic64_t		ros_fp_rx_bytes;
+	atomic64_t		ros_fp_tx_bytes;
 	u32			ros_devid;
 	u32			ros_list_bitmap[8];
 #endif

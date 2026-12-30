@@ -2046,6 +2046,29 @@ static void airoha_ppe_wifi_stats(int ifindex, bool rx, u64 packets, u64 bytes)
 #endif
 }
 
+#ifdef CONFIG_ROUTEROS_74_COMPAT
+static void airoha_ppe_link_stats(const struct airoha_flow_table_entry *e,
+				  u64 packets, u64 bytes)
+{
+	struct net_device *dev;
+
+	if (!packets)
+		return;
+	rcu_read_lock();
+	dev = dev_get_by_index_rcu(&init_net, e->ingress_ifindex);
+	if (dev) {
+		atomic64_add(packets, &dev->ros_fp_rx_packets);
+		atomic64_add(bytes, &dev->ros_fp_rx_bytes);
+	}
+	dev = dev_get_by_index_rcu(&init_net, e->egress_ifindex);
+	if (dev) {
+		atomic64_add(packets, &dev->ros_fp_tx_packets);
+		atomic64_add(bytes, &dev->ros_fp_tx_bytes);
+	}
+	rcu_read_unlock();
+}
+#endif
+
 static int airoha_ppe_flow_offload_stats(struct airoha_eth *eth,
 					 struct flow_cls_offload *f)
 {
@@ -2081,6 +2104,10 @@ static int airoha_ppe_flow_offload_stats(struct airoha_eth *eth,
 		} else {
 			airoha_ppe_foe_entry_get_stats(eth->ppe, e->hash, &stats);
 		}
+#ifdef CONFIG_ROUTEROS_74_COMPAT
+		airoha_ppe_link_stats(e, stats.packets - e->stats.packets,
+				      stats.bytes - e->stats.bytes);
+#endif
 		f->stats.pkts += (stats.packets - e->stats.packets);
 		f->stats.bytes += (stats.bytes - e->stats.bytes);
 		e->stats = stats;

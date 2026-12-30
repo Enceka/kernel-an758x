@@ -921,8 +921,8 @@ out:
 }
 EXPORT_SYMBOL_GPL(nf_conntrack_hash_check_insert);
 
-void nf_ct_acct_add(struct nf_conn *ct, u32 dir, unsigned int packets,
-		    unsigned int bytes)
+static void acct_delta(struct nf_conn *ct, u32 dir, u64 packets, u64 bytes,
+		       bool fast)
 {
 	struct nf_conn_acct *acct;
 
@@ -930,11 +930,51 @@ void nf_ct_acct_add(struct nf_conn *ct, u32 dir, unsigned int packets,
 	if (acct) {
 		struct nf_conn_counter *counter = acct->counter;
 
+#ifdef CONFIG_ROUTEROS_74_COMPAT
+		struct ros_ct_stats *stats = &ct->ros_stats[dir];
+		atomic64_t *slot;
+		u64 old, sum;
+		u32 sec;
+
+		if (fast) {
+			atomic64_add(packets, &stats->fp_packets);
+			atomic64_add(bytes, &stats->fp_bytes);
+		}
+		do {
+			sec = ktime_get_seconds();
+			slot = &stats->samples[sec & 1];
+			old = atomic64_read(slot);
+			sum = min_t(u64, bytes, U32_MAX);
+			if (upper_32_bits(old) == sec)
+				sum += lower_32_bits(old);
+			else if (ktime_get_seconds() != sec)
+				continue;
+			sum = ((u64)sec << 32) | min_t(u64, sum, U32_MAX);
+			if (atomic64_cmpxchg(slot, old, sum) == old)
+				break;
+		} while (true);
+#endif
 		atomic64_add(packets, &counter[dir].packets);
 		atomic64_add(bytes, &counter[dir].bytes);
 	}
 }
+
+/* Flow table hits and driver deltas, including the final poll after
+ * IPS_HW_OFFLOAD was cleared. Slow-path packets use nf_ct_acct_update.
+ */
+void nf_ct_acct_add(struct nf_conn *ct, u32 dir, u64 packets, u64 bytes)
+{
+	acct_delta(ct, dir, packets, bytes, true);
+}
 EXPORT_SYMBOL_GPL(nf_ct_acct_add);
+
+#ifdef CONFIG_ROUTEROS_74_COMPAT
+void nf_ct_acct_slow(struct nf_conn *ct, u32 dir, unsigned int bytes)
+{
+	acct_delta(ct, dir, 1, bytes, false);
+}
+EXPORT_SYMBOL_GPL(nf_ct_acct_slow);
+#endif
 
 static void nf_ct_acct_merge(struct nf_conn *ct, enum ip_conntrack_info ctinfo,
 			     const struct nf_conn *loser_ct)

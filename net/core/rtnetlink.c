@@ -2212,6 +2212,10 @@ static int ros_fill_link(struct sk_buff *skb, struct net_device *dev, int type,
 	link->stats.tx_drops = stats.tx_dropped;
 	link->stats.rx_errors = stats.rx_errors;
 	link->stats.tx_errors = stats.tx_errors;
+	link->stats.fp_rx_packets = atomic64_read(&dev->ros_fp_rx_packets);
+	link->stats.fp_tx_packets = atomic64_read(&dev->ros_fp_tx_packets);
+	link->stats.fp_rx_bytes = atomic64_read(&dev->ros_fp_rx_bytes);
+	link->stats.fp_tx_bytes = atomic64_read(&dev->ros_fp_tx_bytes);
 	rcu_read_lock();
 	qdisc = rcu_dereference(dev->qdisc);
 	if (qdisc)

@@ -518,7 +518,7 @@ static int nf_flow_offload_forward(struct nf_flowtable_ctx *ctx,
 	skb_clear_tstamp(skb);
 
 	if (flow_table->flags & NF_FLOWTABLE_COUNTER)
-		nf_ct_acct_update(flow->ct, tuplehash->tuple.dir, skb->len);
+		nf_ct_acct_add(flow->ct, tuplehash->tuple.dir, 1, skb->len);
 
 	return 1;
 }
@@ -1146,7 +1146,7 @@ static int nf_flow_offload_ipv6_forward(struct nf_flowtable_ctx *ctx,
 	skb_clear_tstamp(skb);
 
 	if (flow_table->flags & NF_FLOWTABLE_COUNTER)
-		nf_ct_acct_update(flow->ct, tuplehash->tuple.dir, skb->len);
+		nf_ct_acct_add(flow->ct, tuplehash->tuple.dir, 1, skb->len);
 
 	return 1;
 }
