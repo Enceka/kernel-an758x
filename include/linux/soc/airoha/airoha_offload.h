@@ -213,6 +213,22 @@ enum airoha_npu_wlan_get_cmd {
 #define AIROHA_NPU_HOSTADPT_TOTAL_BYTES	\
 	(AIROHA_NPU_HOSTADPT_NUM_RINGS * AIROHA_NPU_HOSTADPT_RING_BYTES)
 
+/* TRY1 shared by both MT7916 TDMA rings. Only generation[] is host-written. */
+#define AIROHA_NPU_MT7916_STA_MAX	150
+
+struct airoha_npu_mt7916_retry {
+	u32 control[2];
+	u32 inspected;
+	u32 eligible;
+	u32 matches;
+	u32 drops;
+	u32 failures;
+	u32 probes;
+	u32 reserved[7];
+	u32 magic;
+	u16 generation[AIROHA_NPU_MT7916_STA_MAX + 1];
+};
+
 struct airoha_npu {
 #if (IS_BUILTIN(CONFIG_NET_AIROHA_NPU) || IS_MODULE(CONFIG_NET_AIROHA_NPU))
 	struct device *dev;
@@ -235,6 +251,7 @@ struct airoha_npu {
 		struct page *page;
 		dma_addr_t dma;
 	} *rx_pages;
+	struct airoha_npu_mt7916_retry __iomem *mt7916_retry;
 
 	struct airoha_foe_stats __iomem *stats;
 

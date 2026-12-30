@@ -12,6 +12,7 @@
 #include <linux/of_platform.h>
 #include <linux/of_reserved_mem.h>
 #include <linux/regmap.h>
+#include <linux/sizes.h>
 
 #include "airoha_eth.h"
 
@@ -25,7 +26,13 @@
 #define NPU_AN7583_FIRMWARE_RV32		"airoha/an7583_npu_rv32.bin"
 #define NPU_EN7581_FIRMWARE_RV32_MAX_SIZE	0x200000
 #define NPU_EN7581_FIRMWARE_DATA_MAX_SIZE	0x10000
+#define NPU_MT7916_RETRY_OFFSET			0x3f500
+#define NPU_MT7916_RETRY_MAGIC			0x31595254 /* TRY1 */
 #define NPU_DUMP_SIZE				512
+
+static_assert(offsetof(struct airoha_npu_mt7916_retry, magic) == 0x3c);
+static_assert(offsetof(struct airoha_npu_mt7916_retry, generation) == 0x40);
+static_assert(sizeof(struct airoha_npu_mt7916_retry) <= 0x200);
 
 #define REG_NPU_LOCAL_SRAM		0x0
 
@@ -204,7 +211,8 @@ static int airoha_npu_send_msg(struct airoha_npu *npu, int func_id,
 }
 
 static int airoha_npu_load_firmware(struct device *dev, void __iomem *addr,
-				    const char *fw_name, int fw_max_size)
+				    const char *fw_name, size_t fw_max_size,
+				    size_t *loaded)
 {
 	const struct firmware *fw;
 	int ret;
@@ -222,38 +230,14 @@ static int airoha_npu_load_firmware(struct device *dev, void __iomem *addr,
 	}
 
 	memcpy_toio(addr, fw->data, fw->size);
+	if (loaded)
+		*loaded = fw->size;
 	if (of_property_read_bool(dev->of_node, "airoha,npu-mt7916-rx"))
 		dev_info(dev, "loaded %s (%zu bytes)\n", fw_name, fw->size);
 out:
 	release_firmware(fw);
 
 	return ret;
-}
-
-static int
-airoha_npu_load_firmware_from_dts(struct device *dev, void __iomem *addr,
-				  void __iomem *base)
-{
-	const char *fw_names[2];
-	int ret;
-
-	if (of_property_count_strings(dev->of_node, "firmware-name") != ARRAY_SIZE(fw_names))
-		return dev_err_probe(dev, -EINVAL, "expected two firmware names\n");
-
-	ret = of_property_read_string_array(dev->of_node, "firmware-name",
-					    fw_names, ARRAY_SIZE(fw_names));
-	if (ret != ARRAY_SIZE(fw_names))
-		return dev_err_probe(dev, -EINVAL,
-				     "invalid firmware-name property\n");
-
-	ret = airoha_npu_load_firmware(dev, addr, fw_names[0],
-				       NPU_EN7581_FIRMWARE_RV32_MAX_SIZE);
-	if (ret)
-		return ret;
-
-	return airoha_npu_load_firmware(dev, base + REG_NPU_LOCAL_SRAM,
-					fw_names[1],
-					NPU_EN7581_FIRMWARE_DATA_MAX_SIZE);
 }
 
 static const struct airoha_npu_soc_data mt7916_npu_fw = {
@@ -267,10 +251,14 @@ static const struct airoha_npu_soc_data mt7916_npu_fw = {
 	},
 };
 
-static int airoha_npu_run_firmware(struct device *dev, void __iomem *base,
+static int airoha_npu_run_firmware(struct airoha_npu *npu, void __iomem *base,
 				   struct resource *res)
 {
+	struct airoha_npu_mt7916_retry __iomem *retry;
 	const struct airoha_npu_soc_data *soc;
+	struct device *dev = npu->dev;
+	const char *fw_names[2];
+	size_t rv32_size;
 	void __iomem *addr;
 	int ret;
 
@@ -282,25 +270,42 @@ static int airoha_npu_run_firmware(struct device *dev, void __iomem *base,
 	if (IS_ERR(addr))
 		return PTR_ERR(addr);
 
-	/* Try to load firmware images using the firmware names provided via
-	 * dts if available.
-	 */
-	if (of_find_property(dev->of_node, "firmware-name", NULL))
-		return airoha_npu_load_firmware_from_dts(dev, addr, base);
-
-	if (of_property_read_bool(dev->of_node, "airoha,npu-mt7916-rx"))
+	if (npu->rx_pages)
 		soc = &mt7916_npu_fw;
 
-	/* Load rv32 npu firmware */
-	ret = airoha_npu_load_firmware(dev, addr, soc->fw_rv32.name,
-				       soc->fw_rv32.max_size);
+	if (of_find_property(dev->of_node, "firmware-name", NULL)) {
+		ret = of_property_count_strings(dev->of_node, "firmware-name");
+		if (ret != ARRAY_SIZE(fw_names))
+			return dev_err_probe(dev, -EINVAL, "expected two firmware names\n");
+
+		ret = of_property_read_string_array(dev->of_node, "firmware-name",
+						    fw_names, ARRAY_SIZE(fw_names));
+		if (ret != ARRAY_SIZE(fw_names))
+			return dev_err_probe(dev, -EINVAL, "invalid firmware-name property\n");
+	} else {
+		fw_names[0] = soc->fw_rv32.name;
+		fw_names[1] = soc->fw_data.name;
+	}
+
+	ret = airoha_npu_load_firmware(dev, addr, fw_names[0],
+				       min_t(resource_size_t, resource_size(res),
+					     soc->fw_rv32.max_size), &rv32_size);
 	if (ret)
 		return ret;
 
-	/* Load data npu firmware */
-	return airoha_npu_load_firmware(dev, base + REG_NPU_LOCAL_SRAM,
-					soc->fw_data.name,
-					soc->fw_data.max_size);
+	ret = airoha_npu_load_firmware(dev, base + REG_NPU_LOCAL_SRAM,
+				       fw_names[1], soc->fw_data.max_size, NULL);
+	if (ret)
+		return ret;
+
+	/* Shorter images can leave a previous boot's TRY1 tag in reserved RAM. */
+	if (npu->rx_pages && res->start == 0x84000000 && rv32_size == SZ_256K) {
+		retry = addr + NPU_MT7916_RETRY_OFFSET;
+		if (readl(&retry->magic) == NPU_MT7916_RETRY_MAGIC)
+			npu->mt7916_retry = retry;
+	}
+
+	return 0;
 }
 
 static irqreturn_t airoha_npu_mbox_handler(int irq, void *npu_instance)
@@ -909,7 +914,7 @@ static int airoha_npu_probe(struct platform_device *pdev)
 			return err;
 	}
 
-	err = airoha_npu_run_firmware(dev, base, &res);
+	err = airoha_npu_run_firmware(npu, base, &res);
 	if (err)
 		return err;
 
