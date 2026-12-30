@@ -11,6 +11,7 @@
 #include <linux/workqueue.h>
 
 enum {
+	PPE_CPU_REASON_HIT_UNBIND = 0x0e,
 	PPE_CPU_REASON_HIT_UNBIND_RATE_REACHED = 0x0f,
 };
 
@@ -36,7 +37,7 @@ struct airoha_ppe_dev {
 					 void *type_data);
 		void (*check_skb)(struct airoha_ppe_dev *dev,
 				  struct sk_buff *skb, u16 hash,
-				  bool rx_wlan);
+				  bool rx_wlan, u8 reason);
 	} ops;
 
 	void *priv;
@@ -59,9 +60,9 @@ static inline int airoha_ppe_dev_setup_tc_block_cb(struct airoha_ppe_dev *dev,
 
 static inline void airoha_ppe_dev_check_skb(struct airoha_ppe_dev *dev,
 					    struct sk_buff *skb,
-					    u16 hash, bool rx_wlan)
+					    u16 hash, bool rx_wlan, u8 reason)
 {
-	dev->ops.check_skb(dev, skb, hash, rx_wlan);
+	dev->ops.check_skb(dev, skb, hash, rx_wlan, reason);
 }
 #else
 static inline struct airoha_ppe_dev *airoha_ppe_get_dev(struct device *dev)
@@ -81,7 +82,7 @@ static inline int airoha_ppe_dev_setup_tc_block_cb(struct airoha_ppe_dev *dev,
 
 static inline void airoha_ppe_dev_check_skb(struct airoha_ppe_dev *dev,
 					    struct sk_buff *skb, u16 hash,
-					    bool rx_wlan)
+					    bool rx_wlan, u8 reason)
 {
 }
 #endif

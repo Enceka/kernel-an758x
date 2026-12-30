@@ -134,7 +134,7 @@ void mt76_npu_check_ppe(struct mt76_dev *dev, struct sk_buff *skb,
 	reason = FIELD_GET(NPU_RX_DMA_CRSN_MASK, info);
 	if (reason == PPE_CPU_REASON_HIT_UNBIND_RATE_REACHED) {
 		skb_set_mac_header(skb, 0);
-		airoha_ppe_dev_check_skb(ppe_dev, skb, hash, true);
+		airoha_ppe_dev_check_skb(ppe_dev, skb, hash, true, reason);
 	}
 out:
 	rcu_read_unlock();

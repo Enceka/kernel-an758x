@@ -211,6 +211,7 @@ static int airoha_min_set(void *data, u64 val)
 	guard(mutex)(&flow_offload_mutex);
 	if (!ppe->hw_initialized)
 		return -ENODEV;
+	WRITE_ONCE(ppe->min_pkts, max_t(u32, val, 3));
 	for (i = 0; i < ppe->eth->soc->num_ppe; i++)
 		airoha_fe_rmw(ppe->eth, REG_PPE_BIND_RATE(i),
 			      PPE_BIND_RATE_L2B_BIND_MASK | PPE_BIND_RATE_BIND_MASK,

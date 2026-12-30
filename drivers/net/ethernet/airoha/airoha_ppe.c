@@ -1254,26 +1254,35 @@ static bool airoha_foe_wifi_out(const struct airoha_foe_entry *entry)
 	return port == FE_PSE_PORT_GDM3 || port == FE_PSE_PORT_CDM4;
 }
 
+static bool airoha_ppe_hot_unbind(u32 ib1, u32 min_pkts)
+{
+	return FIELD_GET(AIROHA_FOE_IB1_BIND_STATE, ib1) == AIROHA_FOE_STATE_UNBIND &&
+	       FIELD_GET(AIROHA_FOE_IB1_UNBIND_PACKETS, ib1) >= min_pkts;
+}
+
 static void airoha_ppe_foe_insert_entry(struct airoha_ppe *ppe,
 					struct sk_buff *skb,
-					u32 hash, bool rx_wlan)
+					u32 hash, bool rx_wlan, bool rate)
 {
 	struct airoha_flow_table_entry *e;
 	struct airoha_foe_bridge br = {};
 	struct airoha_foe_entry *hwe;
-	bool commit_done = false;
 	struct hlist_node *n;
 	u32 index, state;
 
-	spin_lock_bh(&ppe_lock);
-
+	lockdep_assert_held(&ppe_lock);
 	hwe = airoha_ppe_foe_get_entry_locked(ppe, hash);
 	if (!hwe)
-		goto unlock;
+		return;
 
-	state = FIELD_GET(AIROHA_FOE_IB1_BIND_STATE, hwe->ib1);
-	if (state == AIROHA_FOE_STATE_BIND)
-		goto unlock;
+	if (FIELD_GET(AIROHA_FOE_IB1_BIND_STATE, hwe->ib1) == AIROHA_FOE_STATE_BIND)
+		return;
+
+	if (ppe->cpu_init &&
+	    !airoha_ppe_hot_unbind(hwe->ib1, rate ? 3 : READ_ONCE(ppe->min_pkts))) {
+		ppe->cold_hits++;
+		return;
+	}
 
 	index = airoha_ppe_foe_get_entry_hash(ppe, hwe);
 	hlist_for_each_entry_safe(e, n, &ppe->foe_flow[index], list) {
@@ -1290,9 +1299,11 @@ static void airoha_ppe_foe_insert_entry(struct airoha_ppe *ppe,
 
 		if (!airoha_ppe_foe_compare_entry(e, hwe))
 			continue;
+		if (ppe->cpu_init &&
+		    ((e->data.ib1 ^ hwe->ib1) & AIROHA_FOE_IB1_BIND_PACKET_TYPE))
+			continue;
 		if (e->bridge_expires &&
-		    (((e->data.ib1 ^ hwe->ib1) & AIROHA_FOE_IB1_BIND_PACKET_TYPE) ||
-		     !airoha_bridge_match(e, skb, rx_wlan) ||
+		    (!airoha_bridge_match(e, skb, rx_wlan) ||
 		     (e->hash != 0xffff && e->hash != hash)))
 			continue;
 
@@ -1319,24 +1330,20 @@ static void airoha_ppe_foe_insert_entry(struct airoha_ppe *ppe,
 		}
 		if (active)
 			*active = true;
-		commit_done = true;
 		ppe->offload_adds++;
+		if (rx_wlan || airoha_foe_wifi_out(&e->data))
+			ppe->wifi_binds[!rx_wlan][rate]++;
 		e->bind_id = ++ppe->bind_id;
 		e->rx_wlan = rx_wlan;
 		e->hash = hash;
-		break;
+		return;
 	}
-
-	if (commit_done)
-		goto unlock;
 
 	airoha_ppe_foe_set_bridge_addrs(&br, eth_hdr(skb));
 	e = rhashtable_lookup_fast(&ppe->l2_flows, &br,
 				   airoha_l2_flow_table_params);
 	if (e)
 		airoha_ppe_foe_commit_subflow_entry(ppe, e, hash, rx_wlan);
-unlock:
-	spin_unlock_bh(&ppe_lock);
 }
 
 static int
@@ -2005,6 +2012,12 @@ int airoha_ppe_stats_show(struct seq_file *m, void *unused)
 	dels = ppe->offload_dels;
 	errors = ppe->offload_errs;
 	spin_unlock_bh(&ppe_lock);
+	seq_printf(m, "unbind_min_pkts %u\ncold_hits %llu\n",
+		   READ_ONCE(ppe->min_pkts), READ_ONCE(ppe->cold_hits));
+	seq_printf(m, "wifi_ul_bind_0e %llu\nwifi_ul_bind_0f %llu\n",
+		   READ_ONCE(ppe->wifi_binds[0][0]), READ_ONCE(ppe->wifi_binds[0][1]));
+	seq_printf(m, "wifi_dl_bind_0e %llu\nwifi_dl_bind_0f %llu\n",
+		   READ_ONCE(ppe->wifi_binds[1][0]), READ_ONCE(ppe->wifi_binds[1][1]));
 	seq_printf(m, "hw_bytes %llu\nhw_packets %llu\n", hw_bytes, hw_packets);
 	seq_printf(m, "bound_flows %u\nunbound_flows %u\ninvalid_flows %u\nfin_flows %u\n",
 		   states[AIROHA_FOE_STATE_BIND], states[AIROHA_FOE_STATE_UNBIND],
@@ -2603,22 +2616,30 @@ int airoha_ppe_setup_tc_wed(struct airoha_eth *eth, struct net_device *dev,
 }
 
 void airoha_ppe_check_skb(struct airoha_ppe_dev *dev, struct sk_buff *skb,
-			  u16 hash, bool rx_wlan)
+			  u16 hash, bool rx_wlan, u8 reason)
 {
+	bool rate = reason == PPE_CPU_REASON_HIT_UNBIND_RATE_REACHED;
 	struct airoha_ppe *ppe = dev->priv;
-	u32 ppe_hash_mask = airoha_ppe_get_total_num_entries(ppe) - 1;
-	u16 now, diff;
+	u16 now = jiffies, *last;
 
-	if (hash > ppe_hash_mask)
+	/* Pair with publication of the initialized FOE table. */
+	if (!smp_load_acquire(&ppe->hw_initialized) ||
+	    hash >= airoha_ppe_get_total_num_entries(ppe) ||
+	    (!rate && (!ppe->cpu_init || reason != PPE_CPU_REASON_HIT_UNBIND)))
 		return;
 
-	now = (u16)jiffies;
-	diff = now - ppe->foe_check_time[hash];
-	if (diff < HZ / 10)
+	/* An early UNBIND probe must never consume the rate-hit budget. */
+	last = &ppe->foe_check_time[hash][rate];
+	if ((u16)(now - READ_ONCE(*last)) < HZ / 10)
 		return;
 
-	ppe->foe_check_time[hash] = now;
-	airoha_ppe_foe_insert_entry(ppe, skb, hash, rx_wlan);
+	spin_lock_bh(&ppe_lock);
+	now = jiffies;
+	if ((u16)(now - *last) >= HZ / 10) {
+		WRITE_ONCE(*last, now);
+		airoha_ppe_foe_insert_entry(ppe, skb, hash, rx_wlan, rate);
+	}
+	spin_unlock_bh(&ppe_lock);
 }
 
 void airoha_ppe_init_upd_mem(struct airoha_gdm_dev *dev, const u8 *addr)
@@ -2694,6 +2715,7 @@ int airoha_ppe_init(struct airoha_eth *eth)
 		return -ENOMEM;
 
 	ppe->dev.ops.setup_tc_block_cb = airoha_ppe_setup_tc_block_cb;
+	ppe->min_pkts = 8;
 	ppe->dev.ops.check_skb = airoha_ppe_check_skb;
 	ppe->dev.priv = ppe;
 	ppe->eth = eth;

@@ -3,6 +3,7 @@
 #include <linux/debugfs.h>
 #include <linux/dma-mapping.h>
 #include <linux/mm.h>
+#include <linux/netfilter/x_tables.h>
 #include <linux/of.h>
 #include <linux/of_address.h>
 #include <linux/seq_file.h>
@@ -301,6 +302,9 @@ int mt7915_npu_stop(struct mt7915_dev *dev)
 		if (ret && !err)
 			err = ret;
 	}
+	/* Drain bridge leases and routed WDMA redirects after NAPI quiesces. */
+	if (priv->published)
+		ros_flow_filter_changed(&init_net);
 	priv->published = false;
 	priv->started = false;
 	priv->direct = false;
@@ -657,11 +661,13 @@ void mt7915_npu_rx_status(struct mt7915_dev *dev, struct sk_buff *skb, u32 info)
 	msta = container_of(status->wcid, struct mt7915_sta, wcid);
 	if (!READ_ONCE(msta->npu_authorized))
 		return;
-	if (reason == 0x0e || reason == 0x0f)
+	if (reason == PPE_CPU_REASON_HIT_UNBIND ||
+	    reason == PPE_CPU_REASON_HIT_UNBIND_RATE_REACHED) {
 		atomic64_inc(&priv->ppe_learn);
-	if (reason == PPE_CPU_REASON_HIT_UNBIND_RATE_REACHED) {
+		if (skb_headlen(skb) < ETH_HLEN)
+			return;
 		skb_set_mac_header(skb, 0);
-		airoha_ppe_dev_check_skb(priv->ppe, skb, hash, true);
+		airoha_ppe_dev_check_skb(priv->ppe, skb, hash, true, reason);
 	}
 }
 

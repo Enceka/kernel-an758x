@@ -742,7 +742,10 @@ struct airoha_ppe {
 	struct list_head wed_block_cb_list;
 
 	struct hlist_head *foe_flow;
-	u16 *foe_check_time;
+	u16 (*foe_check_time)[2];
+	u32 min_pkts;
+	u64 cold_hits;
+	u64 wifi_binds[2][2]; /* RX/TX, ordinary/rate-reached */
 
 	struct airoha_foe_stats *foe_stats;
 	dma_addr_t foe_stats_dma;
@@ -886,7 +889,7 @@ void airoha_ppe_set_xmit_frame_size(struct airoha_gdm_dev *dev);
 void airoha_ppe_set_cpu_port(struct airoha_gdm_dev *dev, u8 ppe_id, u8 fport);
 bool airoha_ppe_is_enabled(struct airoha_eth *eth, int index);
 void airoha_ppe_check_skb(struct airoha_ppe_dev *dev, struct sk_buff *skb,
-			  u16 hash, bool rx_wlan);
+			  u16 hash, bool rx_wlan, u8 reason);
 int airoha_ppe_setup_tc_block_cb(struct airoha_ppe_dev *dev, void *type_data);
 int airoha_ppe_setup_tc_wed(struct airoha_eth *eth, struct net_device *dev,
 			    enum tc_setup_type type, void *type_data);
