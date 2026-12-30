@@ -677,6 +677,11 @@ static int mt7915_npu_status_show(struct seq_file *s, void *data)
 		return 0;
 	}
 
+	if (mtk_wed_device_active(&dev->mt76.mmio.wed))
+		seq_printf(s, "wed_tx ctxd_2bc=0x%08x ext1_2b4=0x%08x\n",
+			   mt76_rr(dev, MT_WFDMA0_CTXD_CFG),
+			   mt76_rr(dev, MT_WFDMA0_GLO_CFG_EXT1));
+
 	rcu_read_lock();
 	for (i = 1; i <= MT7915_NPU_STA_MAX; i++) {
 		struct mt76_wcid *wcid = rcu_dereference(dev->mt76.wcid[i]);

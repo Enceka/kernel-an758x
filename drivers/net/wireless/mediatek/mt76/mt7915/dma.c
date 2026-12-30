@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause-Clear
 /* Copyright (C) 2020 MediaTek Inc. */
 
+#include <linux/of.h>
 #include "mt7915.h"
 #include "../dma.h"
 #include "mac.h"
@@ -252,6 +253,24 @@ static void mt7915_dma_disable(struct mt7915_dev *dev, bool rst)
 	}
 }
 
+/* Restore both WED rings on initial start, full reset and DMA recovery.
+ * Without CTXD and TX flow control the radio stops consuming WED frames.
+ */
+static void mt7915_wed_tx_config(struct mt7915_dev *dev)
+{
+	if (!is_mt7916(&dev->mt76) || !of_machine_is_compatible("airoha,en7581"))
+		return;
+
+	mt76_rmw(dev, MT_WFDMA0_CTXD_CFG,
+		 MT_WFDMA0_CTXD_CASCADE_NUM | MT_WFDMA0_CTXD_BAND1_RING |
+		 MT_WFDMA0_CTXD_BAND0_RING,
+		 FIELD_PREP(MT_WFDMA0_CTXD_BAND1_RING, 19) |
+		 MT_WFDMA0_CTXD_BAND1_EN |
+		 FIELD_PREP(MT_WFDMA0_CTXD_BAND0_RING, 18) |
+		 MT_WFDMA0_CTXD_BAND0_EN);
+	mt76_set(dev, MT_WFDMA0_GLO_CFG_EXT1, MT_WFDMA0_GLO_CFG_EXT1_TX_FCTRL);
+}
+
 int mt7915_dma_start(struct mt7915_dev *dev, bool reset, bool wed_reset)
 {
 	struct mt76_dev *mdev = &dev->mt76;
@@ -319,11 +338,14 @@ int mt7915_dma_start(struct mt7915_dev *dev, bool reset, bool wed_reset)
 		else
 			mt76_wr(dev, MT_INT_MASK_CSR, wed_irq_mask);
 
+		mt7915_wed_tx_config(dev);
 		ret = mt7915_mcu_wed_enable_rx_stats(dev);
 		if (ret)
 			return ret;
 
 		mtk_wed_device_start(&dev->mt76.mmio.wed, wed_irq_mask);
+	} else if (mtk_wed_device_active(&dev->mt76.mmio.wed)) {
+		mt7915_wed_tx_config(dev);
 	}
 
 	irq_mask = reset ? MT_INT_MCU_CMD : irq_mask;
