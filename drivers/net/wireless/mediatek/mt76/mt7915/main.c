@@ -124,7 +124,9 @@ static void mt7915_stop(struct ieee80211_hw *hw, bool suspend)
 
 	if (phy != &dev->phy) {
 		mt76_connac_mcu_set_pm(&dev->mt76, phy->mt76->band_idx, 1);
-		mt7915_mcu_set_mac(dev, phy->mt76->band_idx, false, false);
+		/* RX header translation is shared by both bands. */
+		mt7915_mcu_set_mac(dev, phy->mt76->band_idx, false,
+				   mt7915_dev_running(dev));
 	}
 
 	if (!mt7915_dev_running(dev)) {
