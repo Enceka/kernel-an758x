@@ -8613,6 +8613,31 @@ nla_put_failure:
 	return -EMSGSIZE;
 }
 
+static int nl80211_put_station_identity(struct sk_buff *msg,
+					struct cfg80211_registered_device *rdev,
+					struct wireless_dev *wdev,
+					const u8 *mac_addr, int generation)
+{
+	/* The RouterOS Linux 5.6.3 tree includes the radio index in station
+	 * replies and events. GET and dump can run without the wiphy mutex.
+	 */
+	if (IS_ENABLED(CONFIG_ROUTEROS_COMPAT) &&
+	    READ_ONCE(wdev->iftype) == NL80211_IFTYPE_AP &&
+	    !READ_ONCE(wdev->valid_links) &&
+	    nla_put_u32(msg, NL80211_ATTR_WIPHY, rdev->wiphy_idx))
+		return -EMSGSIZE;
+
+	if ((wdev->netdev &&
+	     nla_put_u32(msg, NL80211_ATTR_IFINDEX, wdev->netdev->ifindex)) ||
+	    nla_put_u64_64bit(msg, NL80211_ATTR_WDEV, wdev_id(wdev),
+			      NL80211_ATTR_PAD) ||
+	    nla_put(msg, NL80211_ATTR_MAC, ETH_ALEN, mac_addr) ||
+	    nla_put_u32(msg, NL80211_ATTR_GENERATION, generation))
+		return -EMSGSIZE;
+
+	return 0;
+}
+
 static int nl80211_send_station(struct sk_buff *msg, u32 cmd, u32 portid,
 				u32 seq, int flags,
 				struct cfg80211_registered_device *rdev,
@@ -8627,12 +8652,8 @@ static int nl80211_send_station(struct sk_buff *msg, u32 cmd, u32 portid,
 		return -1;
 	}
 
-	if ((wdev->netdev &&
-	     nla_put_u32(msg, NL80211_ATTR_IFINDEX, wdev->netdev->ifindex)) ||
-	    nla_put_u64_64bit(msg, NL80211_ATTR_WDEV, wdev_id(wdev),
-			      NL80211_ATTR_PAD) ||
-	    nla_put(msg, NL80211_ATTR_MAC, ETH_ALEN, mac_addr) ||
-	    nla_put_u32(msg, NL80211_ATTR_GENERATION, sinfo->generation))
+	if (nl80211_put_station_identity(msg, rdev, wdev, mac_addr,
+					 sinfo->generation))
 		goto nla_put_failure;
 
 	if (nl80211_put_sta_info_common(msg, rdev, sinfo))
@@ -9073,14 +9094,8 @@ static int nl80211_dump_station(struct sk_buff *skb,
 			goto out_err_release;
 		}
 
-		if ((wdev->netdev &&
-		     nla_put_u32(skb, NL80211_ATTR_IFINDEX,
-				 wdev->netdev->ifindex)) ||
-		    nla_put_u64_64bit(skb, NL80211_ATTR_WDEV,
-				      wdev_id(wdev), NL80211_ATTR_PAD) ||
-		    nla_put(skb, NL80211_ATTR_MAC, ETH_ALEN, ctx->mac_addr) ||
-		    nla_put_u32(skb, NL80211_ATTR_GENERATION,
-				ctx->sinfo.generation)) {
+		if (nl80211_put_station_identity(skb, rdev, wdev, ctx->mac_addr,
+						 ctx->sinfo.generation)) {
 			genlmsg_cancel(skb, hdr);
 			err = skb->len;
 			if (ctx->phase == NL80211_DUMP_STA_PHASE_PER_LINK)
