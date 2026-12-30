@@ -1296,7 +1296,8 @@ static void airoha_ppe_foe_insert_entry(struct airoha_ppe *ppe,
 	if (!hwe)
 		return;
 
-	if (FIELD_GET(AIROHA_FOE_IB1_BIND_STATE, hwe->ib1) == AIROHA_FOE_STATE_BIND)
+	state = FIELD_GET(AIROHA_FOE_IB1_BIND_STATE, hwe->ib1);
+	if (state == AIROHA_FOE_STATE_BIND || state == AIROHA_FOE_STATE_FIN)
 		return;
 
 	if (ppe->cpu_init &&
@@ -1334,6 +1335,9 @@ static void airoha_ppe_foe_insert_entry(struct airoha_ppe *ppe,
 		/* Reacquire a released meter on a subsequent hot hit. */
 		if (e->hash == 0xffff && airoha_ifc_reserve(ppe, e))
 			continue;
+		e->data.ib1 &= ~AIROHA_FOE_IB1_BIND_STATE;
+		e->data.ib1 |= FIELD_PREP(AIROHA_FOE_IB1_BIND_STATE,
+					  AIROHA_FOE_STATE_BIND);
 		if (airoha_ifc_snapshot(ppe, e, &active) ||
 		    airoha_ppe_foe_commit_entry(ppe, &e->data, hash, rx_wlan)) {
 			if (e->hash == 0xffff)
@@ -1729,17 +1733,25 @@ static void airoha_ppe_foe_flow_entry_update(struct airoha_ppe *ppe,
 		goto unlock;
 
 	memcpy(&hwe, hwe_p, sizeof(*hwe_p));
-	if (!airoha_ppe_foe_compare_entry(e, &hwe) ||
-	    FIELD_GET(AIROHA_FOE_IB1_BIND_STATE, hwe.ib1) != AIROHA_FOE_STATE_BIND) {
-		e->hash = 0xffff;
-		if (ppe->ifc_enabled) {
-			airoha_ifc_release(ppe, e);
-			memset(&e->stats, 0, sizeof(e->stats));
+	if (airoha_ppe_foe_compare_entry(e, &hwe) &&
+	    !((e->data.ib1 ^ hwe.ib1) & AIROHA_FOE_IB1_BIND_PACKET_TYPE)) {
+		u32 state = FIELD_GET(AIROHA_FOE_IB1_BIND_STATE, hwe.ib1);
+
+		/* UNBIND packet counts overlap BIND encapsulation flags. */
+		if (state == AIROHA_FOE_STATE_BIND) {
+			e->data.ib1 &= ~AIROHA_FOE_IB1_BIND_TIMESTAMP;
+			e->data.ib1 |= hwe.ib1 & AIROHA_FOE_IB1_BIND_TIMESTAMP;
+			goto unlock;
 		}
-		goto unlock;
+		/* Keep the cookie for destroy, but never rebind a closed TCP flow. */
+		if (state == AIROHA_FOE_STATE_FIN && !(hwe.ib1 & AIROHA_FOE_IB1_BIND_UDP))
+			hlist_del_init(&e->list);
 	}
 
-	e->data.ib1 = hwe.ib1;
+	e->hash = 0xffff;
+	airoha_ifc_release(ppe, e);
+	if (ppe->ifc_enabled)
+		memset(&e->stats, 0, sizeof(e->stats));
 unlock:
 	spin_unlock_bh(&ppe_lock);
 }
@@ -1749,7 +1761,7 @@ static int airoha_ppe_entry_idle_time(struct airoha_ppe *ppe,
 {
 	airoha_ppe_foe_flow_entry_update(ppe, e);
 
-	return airoha_ppe_get_entry_idle_time(ppe, e->data.ib1);
+	return airoha_ppe_get_entry_idle_time(ppe, READ_ONCE(e->data.ib1));
 }
 
 static int airoha_ppe_flow_offload_replace(struct airoha_eth *eth,
