@@ -179,7 +179,8 @@ static int mt7915_npu_poll(struct napi_struct *napi, int budget)
 	struct mt7915_npu_queue *q = container_of(napi, typeof(*q), napi);
 	struct mt7915_dev *dev = q->dev;
 	struct airoha_npu *npu = dev->npu->npu;
-	enum mt76_rxq_id qid = q->band ? MT_RXQ_BAND1 : MT_RXQ_MAIN;
+	/* Use the NPU queue IDs so mt76 skips software BA reordering. */
+	enum mt76_rxq_id qid = q->band ? MT_RXQ_NPU1 : MT_RXQ_NPU0;
 	int done = 0;
 	s64 max;
 
