@@ -179,15 +179,32 @@ mt76_eeprom_override(struct mt76_phy *phy)
 	struct device_node *np = dev->dev->of_node;
 	int err;
 
+	/* The MT7916 EEPROM is shared, but boards can provision each
+	 * radio separately through an NVMEM cell on its band node.
+	 */
+	if (np && is_mt7916(dev)) {
+		for_each_available_child_of_node_scoped(np, band) {
+			u32 index;
+
+			if (!of_node_name_eq(band, "band") ||
+			    of_property_read_u32(band, "reg", &index) ||
+			    index != phy->band_idx)
+				continue;
+
+			err = of_get_mac_address(band, phy->macaddr);
+			if (!err || err == -EPROBE_DEFER)
+				return err;
+			break;
+		}
+	}
+
 	err = of_get_mac_address(np, phy->macaddr);
 	if (err == -EPROBE_DEFER)
 		return err;
 
 	if (!is_valid_ether_addr(phy->macaddr)) {
 		eth_random_addr(phy->macaddr);
-		dev_info(dev->dev,
-			 "Invalid MAC address, using random address %pM\n",
-			 phy->macaddr);
+		dev_info(dev->dev, "Invalid MAC address, using random address\n");
 	}
 
 	return 0;
