@@ -1477,11 +1477,6 @@ static int en8811h_retry_100m(struct phy_device *phydev)
 	struct en8811h_priv *priv = phydev->priv;
 	int ret;
 
-	ret = phy_clear_bits(phydev, MII_CTRL1000,
-			     CTL1000_ENABLE_MASTER | CTL1000_AS_MASTER);
-	if (ret < 0)
-		return ret;
-
 	/* A direct restart can repeat the same downshift with RTL8156.
 	 * Allow one gigabit training interval before restoring 2.5G.
 	 * Only change the PHY register, keeping the requested modes intact.
@@ -1566,6 +1561,14 @@ static int en8811h_retry_downshift(struct phy_device *phydev)
 		return 0;
 
 	if (speed == SPEED_100) {
+		/* MD32 can force master again on a second 100M fallback.
+		 * Clear the forced role before either retry, preserving preference.
+		 */
+		ret = phy_clear_bits(phydev, MII_CTRL1000,
+				     CTL1000_ENABLE_MASTER | CTL1000_AS_MASTER);
+		if (ret < 0)
+			return ret;
+
 		if (!after_100m)
 			return en8811h_retry_100m(phydev);
 	} else if (speed != SPEED_1000 ||
@@ -1574,7 +1577,7 @@ static int en8811h_retry_downshift(struct phy_device *phydev)
 		return 0;
 	}
 
-	/* Keep the role and advertisement intact for the final restart. */
+	/* Keep the advertisement intact and retain the role at 1G. */
 	ret = en8811h_restart_training(phydev);
 	if (ret < 0)
 		return ret;
