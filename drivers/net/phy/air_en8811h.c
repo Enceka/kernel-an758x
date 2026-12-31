@@ -1759,7 +1759,11 @@ static int en8811h_recover_training(struct phy_device *phydev, bool restart_mcu)
 
 	priv->retry_stage = restart_mcu ? EN8811H_RETRY_DONE : EN8811H_RETRY_AN;
 	priv->fast_poll_until = jiffies + 25 * HZ;
-	priv->lp_2p5g_expires = 0;
+	/* Keep the original deadline across the first restart. The peer
+	 * may already have withdrawn 2.5G by the next exchange.
+	 */
+	if (restart_mcu)
+		priv->lp_2p5g_expires = 0;
 	priv->verify_until = 0;
 	priv->ready_at = 0;
 	en8811h_clear_link(phydev);
@@ -1770,6 +1774,7 @@ static int en8811h_monitor_training(struct phy_device *phydev, int status)
 {
 	struct en8811h_priv *priv = phydev->priv;
 	bool forced = phydev->master_slave_get == MASTER_SLAVE_CFG_MASTER_FORCE;
+	bool retrained = priv->retry_stage == EN8811H_RETRY_AN;
 	bool fault = status & MDIO_AN_10GBT_STAT_MS_FAULT;
 	bool seen = priv->lp_2p5g_expires &&
 		    time_before_eq(jiffies, priv->lp_2p5g_expires);
@@ -1816,13 +1821,12 @@ static int en8811h_monitor_training(struct phy_device *phydev, int status)
 		}
 		if (fault && forced && priv->retry_stage != EN8811H_RETRY_DONE)
 			return en8811h_recover_training(phydev, true);
-	} else if (forced && seen && priv->retry_stage != EN8811H_RETRY_DONE &&
+	} else if ((forced || retrained) && seen && priv->retry_stage != EN8811H_RETRY_DONE &&
 		   (phydev->speed == SPEED_100 ||
 		    (phydev->speed == SPEED_1000 &&
 		     !linkmode_test_bit(ETHTOOL_LINK_MODE_2500baseT_Full_BIT,
 					phydev->lp_advertising)))) {
-		return en8811h_recover_training(phydev, fault ||
-						priv->retry_stage == EN8811H_RETRY_AN);
+		return en8811h_recover_training(phydev, fault || retrained);
 	}
 
 	priv->verify_until = 0;
