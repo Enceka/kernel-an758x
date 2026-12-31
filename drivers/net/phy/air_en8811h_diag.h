@@ -24,6 +24,7 @@ static const char * const en8811h_diag_fields[] = {
 	"link", "speed", "an_done", "requested_cfg", "cached_cfg", "role", "cached_lp2500",
 	"c22_cfg", "adv1000", "an_cfg", "adv2500", "fast_retrain_adv",
 	"lp2500", "ms_res", "ms_fault", "local_ok", "remote_ok", "lp_reset_req", "aux_speed",
+	"running",
 };
 
 /* EN8811H v2.0.8 debugfs, mtk-openwrt-feeds 25.12 c41d66aa50c7. */
@@ -45,15 +46,84 @@ struct en8811h_diag_entry {
 	u32 serdes[ARRAY_SIZE(en8811h_serdes_regs)];
 };
 
+struct en8811h_rx_stats {
+	u64 starts, invalid_start;
+	u64 local_missing, remote_missing;
+	u64 local_loss, remote_loss;
+	u64 drops_running, drops_other;
+};
+
 struct en8811h_diag {
 	struct phy_device *phydev;
 	struct dentry *dir;
 	int id;
 	u32 fw_version;
 	u64 samples, records, read_errors, link_drops;
+	struct en8811h_rx_stats master, slave, unknown;
+	struct en8811h_rx_stats *active;
+	int previous_rx;
 	s64 last_ms;
 	struct en8811h_diag_entry history[EN8811H_HISTORY_LEN];
 };
+
+/* Attribute the entire raw 2.5G interval to its initial resolved role.
+ * On link loss the PHY may already report a different role or speed.
+ */
+static void en8811h_count_rx(struct en8811h_diag *diag, struct phy_device *phydev,
+			     int status, bool restart)
+{
+	struct en8811h_rx_stats *stats = diag->active;
+	int lost;
+
+	/* A restart may finish between two polls without a sampled down. */
+	if (restart) {
+		diag->active = NULL;
+		diag->previous_rx = -1;
+		return;
+	}
+
+	if (!phydev->link || phydev->speed != SPEED_2500) {
+		if (stats && !phydev->link) {
+			if (phydev->state == PHY_RUNNING)
+				stats->drops_running++;
+			else
+				stats->drops_other++;
+		}
+		diag->active = NULL;
+		return;
+	}
+
+	if (!stats || phydev->state == PHY_UP) {
+		switch (phydev->master_slave_state) {
+		case MASTER_SLAVE_STATE_MASTER:
+			stats = &diag->master;
+			break;
+		case MASTER_SLAVE_STATE_SLAVE:
+			stats = &diag->slave;
+			break;
+		default:
+			stats = &diag->unknown;
+			break;
+		}
+		diag->active = stats;
+		stats->starts++;
+		if (status < 0) {
+			stats->invalid_start++;
+		} else {
+			if (!(status & MDIO_AN_10GBT_STAT_LOCOK))
+				stats->local_missing++;
+			if (!(status & MDIO_AN_10GBT_STAT_REMOK))
+				stats->remote_missing++;
+		}
+	} else if (status >= 0 && diag->previous_rx >= 0) {
+		lost = diag->previous_rx & ~status;
+		if (lost & MDIO_AN_10GBT_STAT_LOCOK)
+			stats->local_loss++;
+		if (lost & MDIO_AN_10GBT_STAT_REMOK)
+			stats->remote_loss++;
+	}
+	diag->previous_rx = status;
+}
 
 /* Both control words encode force, master and preference in that order. */
 static int en8811h_diag_cfg(int val, int force, int master, int prefer)
@@ -80,7 +150,7 @@ static int en8811h_diag_checked(struct en8811h_diag *diag, int val)
 	return -1;
 }
 
-/* Caller holds phydev->lock. Non-NULL events must be static, public labels. */
+/* Caller holds phydev->lock. Non-NULL events are static restart labels. */
 static void en8811h_diag_sample(struct en8811h_diag *diag, struct phy_device *phydev,
 				int lp, const char *event)
 {
@@ -99,6 +169,7 @@ static void en8811h_diag_sample(struct en8811h_diag *diag, struct phy_device *ph
 	adv = phy_read_mmd(phydev, MDIO_MMD_AN, MDIO_AN_10GBT_CTRL);
 	adv = en8811h_diag_checked(diag, adv);
 	lp = en8811h_diag_checked(diag, lp);
+	en8811h_count_rx(diag, phydev, lp, event);
 	aux = en8811h_diag_checked(diag, phy_read(phydev, AIR_AUX_CTRL_STATUS));
 	idx = FIELD_GET(AIR_AUX_CTRL_STATUS_SPEED_MASK, aux);
 	aux = aux >= 0 && idx < ARRAY_SIZE(speeds) ? speeds[idx] : SPEED_UNKNOWN;
@@ -128,6 +199,7 @@ static void en8811h_diag_sample(struct en8811h_diag *diag, struct phy_device *ph
 			en8811h_diag_bit(lp, MDIO_AN_10GBT_STAT_LOCOK),
 			en8811h_diag_bit(lp, MDIO_AN_10GBT_STAT_REMOK),
 			en8811h_diag_bit(lp, MDIO_AN_10GBT_STAT_LPTRR), aux,
+			phydev->state == PHY_RUNNING,
 		},
 	};
 
@@ -152,8 +224,18 @@ static void en8811h_diag_sample(struct en8811h_diag *diag, struct phy_device *ph
 
 enum en8811h_diag_view {
 	EN8811H_STATUS, EN8811H_HISTORY, EN8811H_DIFF, EN8811H_ERRORS,
-	EN8811H_SERDES,
+	EN8811H_SERDES, EN8811H_RX_STATS,
 };
+
+static void en8811h_show_rx_stats(struct seq_file *s, const char *role,
+				  const struct en8811h_rx_stats *stats)
+{
+	seq_printf(s, "%s %llu %llu %llu %llu %llu %llu %llu %llu\n", role,
+		   stats->starts, stats->invalid_start,
+		   stats->local_missing, stats->remote_missing,
+		   stats->local_loss, stats->remote_loss,
+		   stats->drops_running, stats->drops_other);
+}
 
 static void en8811h_serdes_show(struct seq_file *s, const struct en8811h_diag_entry *entry)
 {
@@ -176,6 +258,13 @@ static int en8811h_diag_show(struct seq_file *s, void *unused)
 	unsigned int i;
 
 	guard(mutex)(&diag->phydev->lock);
+	if (view == EN8811H_RX_STATS) {
+		seq_puts(s, "role starts invalid_start local_missing remote_missing local_loss remote_loss drops_running drops_other\n");
+		en8811h_show_rx_stats(s, "master", &diag->master);
+		en8811h_show_rx_stats(s, "slave", &diag->slave);
+		en8811h_show_rx_stats(s, "unknown", &diag->unknown);
+		return 0;
+	}
 	count = min_t(u64, diag->records, EN8811H_HISTORY_LEN);
 	if (view == EN8811H_ERRORS) {
 		seq_printf(s, "samples %llu\nread_errors %llu\nlink_drops %llu\noverwritten %llu\n",
@@ -248,6 +337,7 @@ static struct en8811h_diag *en8811h_diag_init(struct phy_device *phydev, u32 fw_
 		[EN8811H_STATUS] = "status", [EN8811H_HISTORY] = "link_history",
 		[EN8811H_DIFF] = "register_diff", [EN8811H_ERRORS] = "error_counters",
 		[EN8811H_SERDES] = "serdes",
+		[EN8811H_RX_STATS] = "rx_stats",
 	};
 	struct en8811h_diag *diag;
 	struct dentry *file;

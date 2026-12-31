@@ -35,6 +35,40 @@ Collect the interface carrier_changes delta and the time to acquire
 an address separately. A deliberate negotiation restart can add both
 a down and an up transition to carrier_changes.
 
+Receiver statistics
+-------------------
+
+The running column records PHY_RUNNING on entry to the status poll.
+For example, link=1 and running=0 can occur during qualification.
+The first poll observing a loss on a running link can show link=0
+and running=1, before phylib calls the MAC driver.
+
+Read rx_stats before and after each test. The counters survive history
+wrap and reset on PHY rebind. Each row uses the Clause 22 role on the
+first raw 2.5G link sample, including an unknown row for unresolved
+roles. Compare equal test procedures and record deliberate restarts.
+
+* starts counts observed 2.5G link intervals. An interval starts on the
+  first 2.5G link sample after link loss, a different speed, PHY_UP or
+  an explicit driver restart.
+* invalid_start counts missing AN 7.33 samples at interval start.
+  local_missing and remote_missing count valid starts where the
+  corresponding receiver was still unready.
+* local_loss and remote_loss count falling edges between consecutive
+  valid samples while the raw 2.5G link stays up. A single interval can
+  contain several edges. An invalid read breaks the comparison.
+* drops_running and drops_other count observed link loss after a raw
+  2.5G interval, grouped by phylib state at the loss sample. Both
+  can include user-initiated renegotiation. Driver restart events end
+  the interval without counting a drop.
+
+On AN7581 GDM4 the link-up callback resets TXPCS before enabling the
+MAC data path. Compare the running column and carrier_up_count when
+investigating whether this callback preceded a receiver loss.
+A change of running triggers a fresh snapshot of the four SerDes
+words even if all other fields match. This captures the system side
+after the callback. Reading rx_stats uses only stored counters.
+
 Register map
 ------------
 
@@ -70,6 +104,13 @@ only formats the stored samples.
      - MD32 firmware version.
    * - BUCKPBUS 0x3a48, 0x3a64
      - MD32 loop and RX sync counters, sampled at change events.
+   * - BUCKPBUS 0x11fc, 0x11e0 through 0x11ec
+     - SDK cable diagnostics. Command 0xd6 selects the test mode.
+       The SDK proceeds with 0xd4 and 0xfa only for mode 2 (1G) or
+       4 (link down). The four result words contain status [31:16]
+       and distance in decimetres [15:0]. The SDK swaps A/B and C/D
+       when C22.17[12] is clear. The test writes echo canceller
+       training parameters and can power-cycle the PHY.
    * - BUCKPBUS 0xc0b04, 0xe0004
      - SS link status and system link mode, reported as whole words
        in serdes. Match entries by boot_ms and event order.
