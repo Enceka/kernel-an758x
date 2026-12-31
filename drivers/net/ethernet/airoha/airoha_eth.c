@@ -1833,6 +1833,30 @@ static void airoha_qdma_init_qos_stats(struct airoha_qdma *qdma)
 	}
 }
 
+static void airoha_qdma_init_txq_threshold(struct airoha_qdma *qdma)
+{
+	struct airoha_eth *eth = qdma->eth;
+	u32 lmgr;
+
+	if (!IS_ENABLED(CONFIG_ROUTEROS_COMPAT) || !airoha_is_7581(eth) ||
+	    qdma != &eth->qdma[0])
+		return;
+
+	lmgr = airoha_qdma_rr(qdma, REG_LMGR_INIT_CFG);
+	if (!(lmgr & LMGR_SRAM_MODE_MASK) ||
+	    FIELD_GET(HW_FWD_DESC_NUM_MASK, lmgr) != 2048 ||
+	    !(airoha_qdma_rr(qdma, REG_TXQ_CNGST_CFG) & TXQ_CNGST_DYN_EN) ||
+	    airoha_qdma_rr(qdma, REG_TXQ_DYN_TOTAL_THR) != TXQ_DYN_TOTAL_THR_DEFAULT)
+		return;
+
+	/* With the inherited 0x2c0 minimum, 2.5G to 1G bursts cause early
+	 * forwarding drops. On the 2048-descriptor LAN pool, 0x3800 keeps
+	 * the loaded RTT near 4.5 ms while leaving ample descriptors free.
+	 */
+	airoha_qdma_rmw(qdma, REG_TXQ_DYN_TOTAL_THR, TXQ_DYN_TOTAL_MIN_MASK,
+			FIELD_PREP(TXQ_DYN_TOTAL_MIN_MASK, 0x3800));
+}
+
 static int airoha_qdma_hw_init(struct airoha_qdma *qdma)
 {
 	int i;
@@ -1892,6 +1916,7 @@ static int airoha_qdma_hw_init(struct airoha_qdma *qdma)
 
 	airoha_qdma_set(qdma, REG_TXQ_CNGST_CFG,
 			TXQ_CNGST_DROP_EN | TXQ_CNGST_DEI_DROP_EN);
+	airoha_qdma_init_txq_threshold(qdma);
 	airoha_qdma_init_qos_stats(qdma);
 
 	return 0;
