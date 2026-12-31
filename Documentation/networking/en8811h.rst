@@ -1,3 +1,5 @@
+.. SPDX-License-Identifier: GPL-2.0-or-later
+
 EN8811H training diagnostics
 ============================
 
@@ -13,6 +15,25 @@ and mcu events mark driver actions. register_diff compares the two
 latest distinct samples. error_counters reports sampling errors,
 observed link drops and overwritten entries. A value of -1 indicates an
 unavailable field or unknown speed.
+
+Interpreting a training cycle
+-----------------------------
+
+With CONFIG_AIR_EN8811H_TRAINING enabled, revision 1 and firmware
+25062302 can qualify a new 2.5G link on a polling PHY with automatic
+role selection. Compare local_ok and remote_ok with link and speed.
+The first sample with link set may precede receiver convergence. The
+driver looks for 400 ms of continuous receiver readiness and limits
+the initial check to three seconds. Once phylib reaches PHY_RUNNING,
+it reports link loss immediately.
+
+Compare requested_cfg with c22_cfg and an_cfg, and the requested
+ethtool modes with adv1000 and adv2500. A transition to forced master
+with both advertisements withdrawn can occur during training. Check
+lp2500 before the transition and cached_lp2500 at the next link.
+Collect the interface carrier_changes delta and the time to acquire
+an address separately. A deliberate negotiation restart can add both
+a down and an up transition to carrier_changes.
 
 Register map
 ------------
