@@ -1098,6 +1098,12 @@ static int airoha_ifc_bind(struct airoha_ppe *ppe,
 	key[8][1] = ipv6 ? 0xc1 : 0xc2;
 	if (airoha_ifc_rule(ppe, 2 * group + 1, key, 0xc8000000 | (group << 16)))
 		goto fail;
+
+	/* A new IFC rule can change the FOE hash on wired ingress.
+	 * Keep the reservation and let the PPE relearn the bridge flow.
+	 */
+	if (e->bridge_expires && !e->rx_wlan)
+		return -EAGAIN;
 	return 0;
 fail:
 	ppe->errors.ifc_program_errors++;
@@ -1334,8 +1340,22 @@ static void airoha_ppe_foe_insert_entry(struct airoha_ppe *ppe,
 		    (rx_wlan || airoha_foe_wifi_out(&e->data)))
 			continue;
 		/* Reacquire a released meter on a subsequent hot hit. */
-		if (e->hash == 0xffff && airoha_ifc_reserve(ppe, e))
-			continue;
+		if (e->hash == 0xffff) {
+			int err = airoha_ifc_reserve(ppe, e);
+
+			if (err == -EAGAIN) {
+				/* Drain in-flight hits for the old hash across
+				 * both ordinary and rate-reached callbacks.
+				 */
+				u16 now = jiffies;
+
+				WRITE_ONCE(ppe->foe_check_time[hash][0], now);
+				WRITE_ONCE(ppe->foe_check_time[hash][1], now);
+				return;
+			}
+			if (err)
+				continue;
+		}
 		e->data.ib1 &= ~AIROHA_FOE_IB1_BIND_STATE;
 		e->data.ib1 |= FIELD_PREP(AIROHA_FOE_IB1_BIND_STATE,
 					  AIROHA_FOE_STATE_BIND);
