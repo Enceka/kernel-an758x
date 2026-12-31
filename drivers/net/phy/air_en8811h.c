@@ -1469,6 +1469,8 @@ static int en8811h_restart_training(struct phy_device *phydev)
  * The peer may then withdraw both gigabit rates. Remember its AN 7.33
  * ability for one training cycle (about 20 s on an RTL8156), since the
  * final partner advertisement only lists 10/100 in this case.
+ * MD32 can leave forced master set after a successful 2.5G link,
+ * so sample the peer's ability even if training starts in that mode.
  */
 static int en8811h_retry_downshift(struct phy_device *phydev)
 {
@@ -1497,7 +1499,6 @@ static int en8811h_retry_downshift(struct phy_device *phydev)
 		if (!(ret & MDIO_AN_10GBT_STAT_LP2_5G))
 			priv->lp_2p5g_expires = 0;
 		else if (!expires &&
-			 phydev->master_slave_get != MASTER_SLAVE_CFG_MASTER_FORCE &&
 			 phydev->master_slave_get != MASTER_SLAVE_CFG_SLAVE_FORCE)
 			priv->lp_2p5g_expires = (jiffies + 25 * HZ) ?: 1;
 		return 0;
