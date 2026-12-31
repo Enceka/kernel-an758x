@@ -217,6 +217,7 @@ struct en8811h_priv {
 	u32			firmware_version;
 	bool			mcu_needs_restart;
 	enum en8811h_retry_stage retry_stage;
+	unsigned long		retry_rearm_at;
 	unsigned long		lp_2p5g_expires;
 	unsigned long		restore_2p5g_at;
 	struct led		led[EN8811H_LED_COUNT];
@@ -1547,12 +1548,18 @@ static int en8811h_retry_downshift(struct phy_device *phydev)
 		return 0;
 	}
 
-	/* Consume the sample on the first link. The final attempt takes
-	 * no samples, so its result is always accepted. A later link loss
-	 * starts a new episode.
+	/* An unstable 2.5G link can drop again after 2-3 seconds. Report
+	 * carrier normally, but do not replenish the retry budget on each
+	 * short link. The final attempt takes no more partner samples.
 	 */
+	if (phydev->state == PHY_RUNNING) {
+		if (time_after_eq(jiffies, priv->retry_rearm_at))
+			priv->retry_stage = EN8811H_RETRY_INITIAL;
+		return 0;
+	}
+
+	priv->retry_rearm_at = jiffies + 5 * HZ;
 	priv->lp_2p5g_expires = 0;
-	priv->retry_stage = EN8811H_RETRY_INITIAL;
 
 	if (!expires || time_after(jiffies, expires) ||
 	    phydev->master_slave_get != MASTER_SLAVE_CFG_MASTER_FORCE)
