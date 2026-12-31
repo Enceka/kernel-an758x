@@ -6,6 +6,7 @@
 #include "mcu.h"
 #include "mac.h"
 #include "eeprom.h"
+#include "../dma.h"
 
 #define fw_name(_dev, name, ...)	({			\
 	char *_fw;						\
@@ -2151,7 +2152,18 @@ static int mt7915_load_firmware(struct mt7915_dev *dev)
 	ret = mt76_connac_mcu_patch_sem_ctrl(&dev->mt76, false);
 	if (ret != PATCH_REL_SEM_SUCCESS) {
 		dev_err(dev->mt76.dev, "Could not release semaphore\n");
-		/* Continue anyways */
+		if (ret == -ETIMEDOUT && dev->npu && !dev->recovery.hw_init_done) {
+			struct mt76_queue *tx = dev->mt76.q_mcu[MT_MCUQ_WM];
+			struct mt76_queue *rx = &dev->mt76.q_rx[MT_RXQ_MCU];
+
+			dev_warn(dev->mt76.dev,
+				 "patch timeout: WM TX %u/%u RX %u/%u IRQ mask %#x\n",
+				 Q_READ(tx, cpu_idx), Q_READ(tx, dma_idx),
+				 Q_READ(rx, cpu_idx), Q_READ(rx, dma_idx),
+				 READ_ONCE(dev->mt76.mmio.irqmask));
+			/* Service a missed WM completion before the next command. */
+			tasklet_schedule(&dev->mt76.irq_tasklet);
+		}
 	}
 
 	/* Always restart MCU firmware */
