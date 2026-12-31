@@ -1539,6 +1539,7 @@ static int en8811h_config_aneg(struct phy_device *phydev)
 	priv->lp_2p5g_expires = 0;
 	priv->lp_2p5g_asserted = false;
 	priv->retry_stage = EN8811H_RETRY_INITIAL;
+	priv->retry_rearm_at = 0;
 	priv->ready_at = 0;
 	priv->verify_until = 0;
 	priv->fast_poll_until = jiffies + 25 * HZ;
@@ -1705,21 +1706,27 @@ static int en8811h_retry_downshift(struct phy_device *phydev)
 	return 0;
 }
 
+static bool en8811h_rx_ready(int status)
+{
+	const u16 ready = MDIO_AN_10GBT_STAT_LOCOK | MDIO_AN_10GBT_STAT_REMOK;
+
+	return status >= 0 && status != 0xffff && (status & ready) == ready &&
+	       !(status & MDIO_AN_10GBT_STAT_MS_FAULT);
+}
+
 /* MD32 may report BMSR link before both 2.5G receivers have converged.
  * Observe the actual receiver bits, including transitions back to zero.
  * Bound qualification for partners that never supply these indications.
  */
-static bool en8811h_rx_pending(struct en8811h_priv *priv, int status)
+static bool en8811h_rx_pending(struct en8811h_priv *priv, bool ready)
 {
-	const u16 ready = MDIO_AN_10GBT_STAT_LOCOK | MDIO_AN_10GBT_STAT_REMOK;
-
 	if (!priv->verify_until)
 		priv->verify_until = (jiffies + 3 * HZ) ?: 1;
 
 	if (time_after_eq(jiffies, priv->verify_until))
 		return false;
 
-	if ((status & ready) != ready || (status & MDIO_AN_10GBT_STAT_MS_FAULT)) {
+	if (!ready) {
 		priv->ready_at = 0;
 		return true;
 	}
@@ -1779,12 +1786,21 @@ static int en8811h_monitor_training(struct phy_device *phydev, int status)
 	bool retrained = priv->retry_stage == EN8811H_RETRY_AN;
 	bool valid = status >= 0 && status != 0xffff;
 	bool fault = valid && (status & MDIO_AN_10GBT_STAT_MS_FAULT);
+	bool ready = en8811h_rx_ready(status) &&
+		     phydev->master_slave_state != MASTER_SLAVE_STATE_ERR;
 	bool seen = priv->lp_2p5g_expires &&
 		    time_before_eq(jiffies, priv->lp_2p5g_expires);
 	int ctl;
 
+	/* A receiver can lose lock seconds before carrier drops. Require a
+	 * fresh stable interval before granting another set of retries.
+	 */
 	if (phydev->state == PHY_RUNNING) {
-		if (phydev->link && time_after_eq(jiffies, priv->retry_rearm_at))
+		if (!phydev->link || (phydev->speed == SPEED_2500 && !ready))
+			priv->retry_rearm_at = 0;
+		else if (!priv->retry_rearm_at)
+			priv->retry_rearm_at = (jiffies + 5 * HZ) ?: 1;
+		else if (time_after_eq(jiffies, priv->retry_rearm_at))
 			priv->retry_stage = EN8811H_RETRY_INITIAL;
 		return 0;
 	}
@@ -1830,7 +1846,7 @@ static int en8811h_monitor_training(struct phy_device *phydev, int status)
 	}
 
 	if (phydev->speed == SPEED_2500) {
-		if (en8811h_rx_pending(priv, valid ? status : 0)) {
+		if (en8811h_rx_pending(priv, ready)) {
 			en8811h_clear_link(phydev);
 			return 0;
 		}
@@ -1848,7 +1864,7 @@ static int en8811h_monitor_training(struct phy_device *phydev, int status)
 	priv->ready_at = 0;
 	priv->lp_2p5g_expires = 0;
 	priv->lp_2p5g_asserted = false;
-	priv->retry_rearm_at = jiffies + 5 * HZ;
+	priv->retry_rearm_at = 0;
 	return 0;
 }
 
