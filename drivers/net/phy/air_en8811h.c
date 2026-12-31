@@ -225,6 +225,7 @@ struct en8811h_priv {
 	unsigned long		ready_at;
 	u32			firmware_version;
 	bool			mcu_needs_restart;
+	bool			lp_2p5g_asserted;
 	enum en8811h_retry_stage retry_stage;
 	unsigned long		retry_rearm_at;
 	unsigned long		lp_2p5g_expires;
@@ -1536,6 +1537,7 @@ static int en8811h_config_aneg(struct phy_device *phydev)
 		return ret;
 
 	priv->lp_2p5g_expires = 0;
+	priv->lp_2p5g_asserted = false;
 	priv->retry_stage = EN8811H_RETRY_INITIAL;
 	priv->ready_at = 0;
 	priv->verify_until = 0;
@@ -1759,8 +1761,8 @@ static int en8811h_recover_training(struct phy_device *phydev, bool restart_mcu)
 
 	priv->retry_stage = restart_mcu ? EN8811H_RETRY_DONE : EN8811H_RETRY_AN;
 	priv->fast_poll_until = jiffies + 25 * HZ;
-	/* Keep the original deadline across the first restart. The peer
-	 * may already have withdrawn 2.5G by the next exchange.
+	/* Keep the last partner deadline across the first restart. The
+	 * peer may have withdrawn 2.5G by the next exchange.
 	 */
 	if (restart_mcu)
 		priv->lp_2p5g_expires = 0;
@@ -1775,7 +1777,8 @@ static int en8811h_monitor_training(struct phy_device *phydev, int status)
 	struct en8811h_priv *priv = phydev->priv;
 	bool forced = phydev->master_slave_get == MASTER_SLAVE_CFG_MASTER_FORCE;
 	bool retrained = priv->retry_stage == EN8811H_RETRY_AN;
-	bool fault = status & MDIO_AN_10GBT_STAT_MS_FAULT;
+	bool valid = status >= 0 && status != 0xffff;
+	bool fault = valid && (status & MDIO_AN_10GBT_STAT_MS_FAULT);
 	bool seen = priv->lp_2p5g_expires &&
 		    time_before_eq(jiffies, priv->lp_2p5g_expires);
 	int ctl;
@@ -1786,19 +1789,27 @@ static int en8811h_monitor_training(struct phy_device *phydev, int status)
 		return 0;
 	}
 
+	/* Training can span several AN exchanges. Date the ability
+	 * from its last rising edge, not every poll of a latched bit.
+	 * Keep fast polling and the retry budget independent of it.
+	 */
+	if (valid) {
+		bool lp = status & MDIO_AN_10GBT_STAT_LP2_5G;
+
+		if (!phydev->link && lp && !priv->lp_2p5g_asserted) {
+			priv->lp_2p5g_expires = (jiffies + 25 * HZ) ?: 1;
+			seen = true;
+		} else if (!seen) {
+			priv->lp_2p5g_expires = 0;
+		}
+		priv->lp_2p5g_asserted = lp;
+	}
+
 	if (!phydev->link) {
-		if (phydev->master_slave_state == MASTER_SLAVE_STATE_ERR)
-			fault = true;
 		priv->ready_at = 0;
 		priv->verify_until = 0;
-		if (!(status & MDIO_AN_10GBT_STAT_LP2_5G)) {
-			if (!seen)
-				priv->lp_2p5g_expires = 0;
-		} else if (!priv->lp_2p5g_expires) {
-			priv->lp_2p5g_expires = (jiffies + 25 * HZ) ?: 1;
-			priv->fast_poll_until = priv->lp_2p5g_expires;
-			seen = true;
-		}
+		if (phydev->master_slave_state == MASTER_SLAVE_STATE_ERR)
+			fault = true;
 
 		/* A forced role and missing gigabit advertisement can persist
 		 * across NWAY_RST. If MD32 withdraws the restored mode again
@@ -1819,7 +1830,7 @@ static int en8811h_monitor_training(struct phy_device *phydev, int status)
 	}
 
 	if (phydev->speed == SPEED_2500) {
-		if (en8811h_rx_pending(priv, status)) {
+		if (en8811h_rx_pending(priv, valid ? status : 0)) {
 			en8811h_clear_link(phydev);
 			return 0;
 		}
@@ -1836,6 +1847,7 @@ static int en8811h_monitor_training(struct phy_device *phydev, int status)
 	priv->verify_until = 0;
 	priv->ready_at = 0;
 	priv->lp_2p5g_expires = 0;
+	priv->lp_2p5g_asserted = false;
 	priv->retry_rearm_at = jiffies + 5 * HZ;
 	return 0;
 }
@@ -1962,11 +1974,6 @@ training:
 
 	val = phy_read_mmd(phydev, MDIO_MMD_AN, MDIO_AN_10GBT_STAT);
 	en8811h_diag_sample(priv->diag, phydev, val, NULL);
-	/* A missing sample breaks continuity of receiver readiness. It
-	 * supplies neither a partner ability nor a master/slave fault.
-	 */
-	if (val < 0 || val == 0xffff)
-		val = 0;
 
 	return en8811h_monitor_training(phydev, val);
 }
