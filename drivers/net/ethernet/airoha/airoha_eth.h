@@ -768,6 +768,7 @@ struct airoha_ppe {
 		struct airoha_flow_table_entry *owner;
 		struct airoha_foe_stats64 baseline;
 		struct airoha_foe_stats64 total;
+		unsigned long relearn_until;
 		bool active;
 	} ifc[32];
 	u64 hw_bytes;

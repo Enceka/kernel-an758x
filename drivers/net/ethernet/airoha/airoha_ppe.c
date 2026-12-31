@@ -1039,7 +1039,7 @@ static int airoha_ifc_rule(struct airoha_ppe *ppe, int row, u32 key[][2],
 }
 
 static int airoha_ifc_bind(struct airoha_ppe *ppe,
-			    struct airoha_flow_table_entry *e)
+			    struct airoha_flow_table_entry *e, bool rx_wlan)
 {
 	struct airoha_foe_entry *entry = &e->data;
 	u32 type = FIELD_GET(AIROHA_FOE_IB1_BIND_PACKET_TYPE, entry->ib1);
@@ -1099,12 +1099,19 @@ static int airoha_ifc_bind(struct airoha_ppe *ppe,
 	if (airoha_ifc_rule(ppe, 2 * group + 1, key, 0xc8000000 | (group << 16)))
 		goto fail;
 
-	/* A new IFC rule can change the FOE hash on wired ingress.
-	 * Keep the reservation and let the PPE relearn the bridge flow.
+	/* A new IFC rule can change the FOE hash on wired ingress. */
+	if (rx_wlan)
+		return 0;
+
+	/* Bridge leases have their own expiry. Give routed flows one
+	 * UNBIND aging interval to relearn, independent of TC stats polls.
 	 */
-	if (e->bridge_expires && !e->rx_wlan)
-		return -EAGAIN;
-	return 0;
+	if (!e->bridge_expires) {
+		ppe->ifc[group].relearn_until = jiffies + 3 * HZ;
+		if (!timer_pending(&ppe->bridge_gc))
+			mod_timer(&ppe->bridge_gc, jiffies + HZ);
+	}
+	return -EAGAIN;
 fail:
 	ppe->errors.ifc_program_errors++;
 	airoha_ifc_release(ppe, e);
@@ -1113,9 +1120,9 @@ fail:
 
 /* A missing meter does not prevent forwarding a supported tuple. */
 static int airoha_ifc_reserve(struct airoha_ppe *ppe,
-			      struct airoha_flow_table_entry *e)
+			      struct airoha_flow_table_entry *e, bool rx_wlan)
 {
-	int err = airoha_ifc_bind(ppe, e);
+	int err = airoha_ifc_bind(ppe, e, rx_wlan);
 
 	if (err == -ENOSPC)
 		ppe->errors.ifc_enospc++;
@@ -1339,9 +1346,9 @@ static void airoha_ppe_foe_insert_entry(struct airoha_ppe *ppe,
 		if (ppe->cpu_init && !ros_ppe_wifi_enabled() &&
 		    (rx_wlan || airoha_foe_wifi_out(&e->data)))
 			continue;
-		/* Reacquire a released meter on a subsequent hot hit. */
+		/* Only hot tuples compete for the shared IFC slots. */
 		if (e->hash == 0xffff) {
-			int err = airoha_ifc_reserve(ppe, e);
+			int err = airoha_ifc_reserve(ppe, e, rx_wlan);
 
 			if (err == -EAGAIN) {
 				/* Drain in-flight hits for the old hash across
@@ -1514,9 +1521,21 @@ static void airoha_bridge_purge(struct airoha_ppe *ppe, enum airoha_bridge_purge
 
 	spin_lock_bh(&ppe_lock);
 	if (mode == BRIDGE_EXPIRED) {
-		for (i = 0; i < ARRAY_SIZE(ppe->ifc); i++)
-			if (IS_ERR(ppe->ifc[i].owner))
+		for (i = 0; i < ARRAY_SIZE(ppe->ifc); i++) {
+			struct airoha_flow_table_entry *e = ppe->ifc[i].owner;
+
+			if (IS_ERR(e)) {
 				airoha_ifc_disable(ppe, i);
+				continue;
+			}
+			if (!e || ppe->ifc[i].active || e->bridge_expires ||
+			    e->hash != 0xffff)
+				continue;
+			if (time_before(jiffies, ppe->ifc[i].relearn_until))
+				pending = true;
+			else
+				airoha_ifc_release(ppe, e);
+		}
 	}
 	/* An FDB notification can race a packet preparing its WDMA path. */
 	if (mode != BRIDGE_EXPIRED)
@@ -1730,7 +1749,6 @@ static int airoha_ppe_foe_flow_commit_entry(struct airoha_ppe *ppe,
 {
 	int type = FIELD_GET(AIROHA_FOE_IB1_BIND_PACKET_TYPE, e->data.ib1);
 	u32 hash;
-	int err;
 
 	if (type == PPE_PKT_TYPE_BRIDGE)
 		return airoha_ppe_foe_l2_flow_commit_entry(ppe, e);
@@ -1740,12 +1758,10 @@ static int airoha_ppe_foe_flow_commit_entry(struct airoha_ppe *ppe,
 	e->hash = 0xffff;
 
 	spin_lock_bh(&ppe_lock);
-	err = airoha_ifc_reserve(ppe, e);
-	if (!err)
-		hlist_add_head(&e->list, &ppe->foe_flow[hash]);
+	hlist_add_head(&e->list, &ppe->foe_flow[hash]);
 	spin_unlock_bh(&ppe_lock);
 
-	return err;
+	return 0;
 }
 
 static void
@@ -1797,11 +1813,8 @@ static void airoha_ppe_foe_flow_entry_update(struct airoha_ppe *ppe,
 		goto unlock;
 	}
 
-	if (e->hash == 0xffff) {
-		/* Drop cold reservations on the first stats pass. */
-		airoha_ifc_release(ppe, e);
+	if (e->hash == 0xffff)
 		goto unlock;
-	}
 
 	hwe_p = airoha_ppe_foe_get_entry_locked(ppe, e->hash);
 	if (!hwe_p)
