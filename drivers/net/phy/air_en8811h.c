@@ -212,6 +212,7 @@ struct en8811h_priv {
 	bool			mcu_needs_restart;
 	bool			downshift_retried;
 	unsigned long		lp_2p5g_expires;
+	unsigned long		restore_2p5g_at;
 	struct led		led[EN8811H_LED_COUNT];
 	struct clk_hw		hw;
 	struct phy_device	*phydev;
@@ -1411,31 +1412,57 @@ static int en8811h_get_rate_matching(struct phy_device *phydev,
 	return RATE_MATCH_PAUSE;
 }
 
+static int en8811h_set_2p5g_adv(struct phy_device *phydev)
+{
+	struct en8811h_priv *priv = phydev->priv;
+	u32 adv = linkmode_adv_to_mii_10gbt_adv_t(phydev->advertising);
+	int ret;
+
+	ret = phy_modify_mmd_changed(phydev, MDIO_MMD_AN, MDIO_AN_10GBT_CTRL,
+				     MDIO_AN_10GBT_CTRL_ADV2_5G, adv);
+	if (ret >= 0)
+		priv->restore_2p5g_at = 0;
+
+	return ret;
+}
+
 static int en8811h_config_aneg(struct phy_device *phydev)
 {
 	struct en8811h_priv *priv = phydev->priv;
-	bool changed = false;
 	int ret;
-	u32 adv;
-
-	priv->lp_2p5g_expires = 0;
-	priv->downshift_retried = false;
 
 	if (phydev->autoneg == AUTONEG_DISABLE) {
 		phydev_warn(phydev, "Disabling autoneg is not supported\n");
 		return -EINVAL;
 	}
 
-	adv = linkmode_adv_to_mii_10gbt_adv_t(phydev->advertising);
-
-	ret = phy_modify_mmd_changed(phydev, MDIO_MMD_AN, MDIO_AN_10GBT_CTRL,
-				     MDIO_AN_10GBT_CTRL_ADV2_5G, adv);
+	ret = en8811h_set_2p5g_adv(phydev);
 	if (ret < 0)
 		return ret;
-	if (ret > 0)
-		changed = true;
 
-	return __genphy_config_aneg(phydev, changed);
+	priv->lp_2p5g_expires = 0;
+	priv->downshift_retried = false;
+	return __genphy_config_aneg(phydev, ret > 0);
+}
+
+/* Keep intermediate links private to the training sequence. */
+static int en8811h_restart_training(struct phy_device *phydev)
+{
+	int ret = genphy_restart_aneg(phydev);
+
+	if (ret < 0)
+		return ret;
+
+	phydev->link = false;
+	phydev->autoneg_complete = false;
+	phydev->speed = SPEED_UNKNOWN;
+	phydev->duplex = DUPLEX_UNKNOWN;
+	phydev->pause = 0;
+	phydev->asym_pause = 0;
+	phydev->master_slave_get = MASTER_SLAVE_CFG_UNKNOWN;
+	phydev->master_slave_state = MASTER_SLAVE_STATE_UNKNOWN;
+	linkmode_zero(phydev->lp_advertising);
+	return 0;
 }
 
 /* MD32 25062302 can switch to forced master after failed 2.5G training.
@@ -1488,21 +1515,29 @@ static int en8811h_retry_downshift(struct phy_device *phydev)
 			     CTL1000_ENABLE_MASTER | CTL1000_AS_MASTER);
 	if (ret < 0)
 		return ret;
-	ret = genphy_restart_aneg(phydev);
-	if (ret < 0)
+
+	/* A direct restart can repeat the same downshift with RTL8156.
+	 * Allow one gigabit training interval before the final attempt.
+	 * Only change the PHY register, keeping the requested modes intact.
+	 */
+	if (linkmode_test_bit(ETHTOOL_LINK_MODE_1000baseT_Full_BIT,
+			      phydev->advertising)) {
+		ret = phy_clear_bits_mmd(phydev, MDIO_MMD_AN, MDIO_AN_10GBT_CTRL,
+					 MDIO_AN_10GBT_CTRL_ADV2_5G);
+		if (ret < 0)
+			return ret;
+		priv->restore_2p5g_at = (jiffies + 8 * HZ) ?: 1;
+	}
+
+	ret = en8811h_restart_training(phydev);
+	if (ret < 0) {
+		if (priv->restore_2p5g_at)
+			en8811h_set_2p5g_adv(phydev);
 		return ret;
+	}
 
 	phydev_info(phydev, "Retrying autonegotiation after 2.5G training fell back to 100M\n");
 	priv->downshift_retried = true;
-	phydev->link = false;
-	phydev->autoneg_complete = false;
-	phydev->speed = SPEED_UNKNOWN;
-	phydev->duplex = DUPLEX_UNKNOWN;
-	phydev->pause = 0;
-	phydev->asym_pause = 0;
-	phydev->master_slave_get = MASTER_SLAVE_CFG_UNKNOWN;
-	phydev->master_slave_state = MASTER_SLAVE_STATE_UNKNOWN;
-	linkmode_zero(phydev->lp_advertising);
 	return 0;
 }
 
@@ -1513,6 +1548,17 @@ static int en8811h_read_status(struct phy_device *phydev)
 	int ret, val;
 
 	ret = genphy_update_link(phydev);
+	if (priv->restore_2p5g_at) {
+		int adv;
+
+		if (!ret && !phydev->link && time_before(jiffies, priv->restore_2p5g_at))
+			return 0;
+
+		adv = en8811h_set_2p5g_adv(phydev);
+		if (adv < 0)
+			return adv;
+		return ret ?: en8811h_restart_training(phydev);
+	}
 	if (ret)
 		return ret;
 
