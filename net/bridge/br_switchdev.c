@@ -569,7 +569,8 @@ static void br_switchdev_host_mdb_one(struct net_device *dev,
 	struct switchdev_obj_port_mdb mdb = {
 		.obj = {
 			.id = SWITCHDEV_OBJ_ID_HOST_MDB,
-			.flags = SWITCHDEV_F_DEFER,
+			/* The bridge already notifies every lower device. */
+			.flags = SWITCHDEV_F_DEFER | SWITCHDEV_F_NO_FOREIGN,
 			.orig_dev = dev,
 		},
 	};
