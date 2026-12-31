@@ -103,6 +103,16 @@ config AIR_EN8811H_PHY
 	help
 	  Currently supports the Airoha EN8811H PHY.
 
+config AIR_EN8811H_TRAINING
+	bool "EN8811H MD32 training and recovery"
+	depends on AIR_EN8811H_PHY
+	help
+	  Use the Airoha SDK transmitter start-up sequence on EN8811H
+	  revision 1 and monitor training on firmware 25062302.
+	  Mute TX during MD32 setup and wait for a fresh ready signal
+	  after a warm restart. Enable this for AN7581 systems with
+	  an external EN8811H connected over 2500BASE-X.
+
 config AIR_NET_PHYLIB
 	tristate
 	help

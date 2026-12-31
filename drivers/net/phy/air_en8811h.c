@@ -103,8 +103,10 @@
 #define   AIR_PHY_LED_BLINK_2500RX		BIT(11)
 
 /* Registers on BUCKPBUS */
-#define AIR_PHY_CONTROL			0x3a9c
-#define   AIR_PHY_CONTROL_INTERNAL		BIT(11)
+#define EN8811H_TX_CTRL			0x1e00d0
+#define EN8811H_TX_GATE			0x1e0228
+#define   EN8811H_TX_MUTE			0xf0
+#define   EN8811H_TX_RELEASE			0x0f
 
 #define EN8811H_2P5G_LPA		0x3b30
 #define   EN8811H_2P5G_LPA_2P5G			BIT(0)
@@ -539,6 +541,28 @@ static int an8811hb_load_firmware(struct phy_device *phydev)
 	return en8811h_wait_mcu_ready(phydev);
 }
 
+static bool en8811h_use_training(struct phy_device *phydev)
+{
+	return IS_ENABLED(CONFIG_AIR_EN8811H_TRAINING) &&
+	       phydev->phy_id == EN8811H_PHY_ID;
+}
+
+/* Airoha SDK v2.0.9 uses complete words for the two TX controls. */
+static int en8811h_mute_tx(struct phy_device *phydev)
+{
+	int ret;
+
+	if (!en8811h_use_training(phydev))
+		return 0;
+
+	ret = air_phy_buckpbus_reg_write(phydev, EN8811H_TX_CTRL, 0x0f);
+	if (ret < 0)
+		return ret;
+
+	return air_phy_buckpbus_reg_write(phydev, EN8811H_TX_GATE,
+					  EN8811H_TX_MUTE);
+}
+
 static int en8811h_download_firmware(struct phy_device *phydev,
 				     const struct firmware *dm,
 				     const struct firmware *dsp)
@@ -549,6 +573,10 @@ static int en8811h_download_firmware(struct phy_device *phydev,
 	if (!dm->data || !dm->size || dm->size % 4 ||
 	    !dsp->data || !dsp->size || dsp->size % 4)
 		return -EINVAL;
+
+	ret = en8811h_mute_tx(phydev);
+	if (ret < 0)
+		return ret;
 
 	ret = air_phy_buckpbus_reg_write(phydev, EN8811H_FW_CTRL_1,
 					 EN8811H_FW_CTRL_1_START);
@@ -1407,10 +1435,23 @@ static int en8811h_config_mode1(struct phy_device *phydev)
 static int en8811h_config_init(struct phy_device *phydev)
 {
 	struct en8811h_priv *priv = phydev->priv;
+	bool first = !priv->mcu_needs_restart;
 	int ret;
 
+	ret = en8811h_mute_tx(phydev);
+	if (ret < 0)
+		return ret;
+
 	/* Probe started the MCU. Retry a partial setup from a fresh restart. */
-	if (priv->mcu_needs_restart) {
+	if (!first) {
+		/* Wait for a fresh READY indication from this boot. */
+		if (en8811h_use_training(phydev)) {
+			ret = phy_write_mmd(phydev, MDIO_MMD_VEND1,
+					    EN8811H_PHY_FW_STATUS, 0);
+			if (ret < 0)
+				return ret;
+		}
+
 		ret = en8811h_restart_mcu(phydev);
 		if (ret < 0)
 			return ret;
@@ -1433,9 +1474,18 @@ static int en8811h_config_init(struct phy_device *phydev)
 	}
 
 	/* MCU restart resets the LED GPIO direction. */
-	return air_phy_buckpbus_reg_modify(phydev, EN8811H_GPIO_OUTPUT,
-					   EN8811H_GPIO_OUTPUT_345,
-					   EN8811H_GPIO_OUTPUT_345);
+	ret = air_phy_buckpbus_reg_modify(phydev, EN8811H_GPIO_OUTPUT,
+					  EN8811H_GPIO_OUTPUT_345,
+					  EN8811H_GPIO_OUTPUT_345);
+	if (ret < 0)
+		return ret;
+
+	/* After a warm restart MD32 takes care of releasing TX. */
+	if (first && en8811h_use_training(phydev))
+		return air_phy_buckpbus_reg_write(phydev, EN8811H_TX_GATE,
+						  EN8811H_TX_RELEASE);
+
+	return 0;
 }
 
 static int en8811h_get_features(struct phy_device *phydev)
