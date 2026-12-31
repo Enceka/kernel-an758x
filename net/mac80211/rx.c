@@ -3991,6 +3991,59 @@ ieee80211_rx_h_action(struct ieee80211_rx_data *rx)
 	return RX_QUEUED;
 }
 
+#ifdef CONFIG_ROUTEROS_COMPAT
+/* rx_path_lock serializes incoming commits. Give userspace a full second
+ * to handle a normal reconnect before starting a check on the old PTK.
+ */
+static void ieee80211_rx_sae_retry(struct ieee80211_rx_data *rx)
+{
+	const struct ieee80211_mgmt *mgmt = (void *)rx->skb->data;
+	struct sta_info *sta = rx->sta;
+	struct sta_reauth *check;
+	struct ieee80211_key *key;
+	unsigned long now = jiffies;
+
+	if (!sta || !ieee80211_is_auth(mgmt->frame_control) ||
+	    ieee80211_has_protected(mgmt->frame_control) ||
+	    rx->sdata->vif.type != NL80211_IFTYPE_AP || rx->sdata->vif.valid_links ||
+	    sta->sta.mlo || !sta->sta.aid ||
+	    !test_sta_flag(sta, WLAN_STA_INSERTED) ||
+	    !test_sta_flag(sta, WLAN_STA_AUTHORIZED) ||
+	    !test_sta_flag(sta, WLAN_STA_MFP) ||
+	    rx->skb->len < offsetof(struct ieee80211_mgmt, u.auth.variable) + 2 ||
+	    mgmt->u.auth.auth_alg != cpu_to_le16(WLAN_AUTH_SAE) ||
+	    mgmt->u.auth.auth_transaction != cpu_to_le16(1) ||
+	    (mgmt->u.auth.status_code != cpu_to_le16(WLAN_STATUS_SUCCESS) &&
+	     mgmt->u.auth.status_code != cpu_to_le16(WLAN_STATUS_SAE_HASH_TO_ELEMENT) &&
+	     mgmt->u.auth.status_code != cpu_to_le16(WLAN_STATUS_SAE_PK)) ||
+	    !ether_addr_equal(mgmt->da, rx->sdata->vif.addr) ||
+	    !ether_addr_equal(mgmt->bssid, rx->sdata->vif.addr))
+		return;
+
+	key = rcu_dereference(sta->ptk[sta->ptk_idx]);
+	if (!key)
+		return;
+	check = &sta->reauth;
+	WRITE_ONCE(check->last_commit, now);
+	if (!check->first_commit || time_after(now, check->first_commit + 4 * HZ)) {
+		check->first_commit = now;
+		return;
+	}
+	/* Pair with the worker's release after resetting a cancelled round. */
+	if (smp_load_acquire(&check->busy) ||
+	    time_before(now, check->first_commit + HZ) ||
+	    (check->started && time_before(now, check->started + 6 * HZ)))
+		return;
+
+	WRITE_ONCE(check->busy, true);
+	WRITE_ONCE(check->started, now);
+	WRITE_ONCE(check->key_color, key->color);
+	check->freq = IEEE80211_SKB_RXCB(rx->skb)->freq;
+	WRITE_ONCE(check->pending, true);
+	wiphy_work_queue(sta->local->hw.wiphy, &check->timeout.work);
+}
+#endif
+
 static ieee80211_rx_result debug_noinline
 ieee80211_rx_h_userspace_mgmt(struct ieee80211_rx_data *rx)
 {
@@ -4026,6 +4079,9 @@ ieee80211_rx_h_userspace_mgmt(struct ieee80211_rx_data *rx)
 	}
 
 	if (cfg80211_rx_mgmt_ext(&rx->sdata->wdev, &info)) {
+#ifdef CONFIG_ROUTEROS_COMPAT
+		ieee80211_rx_sae_retry(rx);
+#endif
 		if (rx->sta)
 			rx->link_sta->rx_stats.packets++;
 		dev_kfree_skb(rx->skb);
@@ -4289,6 +4345,14 @@ static void ieee80211_rx_handlers(struct ieee80211_rx_data *rx,
 		CALL_RXH(ieee80211_rx_h_decrypt);
 		CALL_RXH(ieee80211_rx_h_defragment);
 		CALL_RXH(ieee80211_rx_h_michael_mic_verify);
+#ifdef CONFIG_ROUTEROS_COMPAT
+		/* Any protected traffic, including a valid SA Query response,
+		 * is enough to keep the association. Leave MLME delivery intact.
+		 */
+		if (rx->sta && READ_ONCE(rx->sta->reauth.pending) &&
+		    (IEEE80211_SKB_RXCB(rx->skb)->flag & RX_FLAG_DECRYPTED))
+			WRITE_ONCE(rx->sta->reauth.pending, false);
+#endif
 		/* must be after MMIC verify so header is counted in MPDU mic */
 		CALL_RXH(ieee80211_rx_h_amsdu);
 		CALL_RXH(ieee80211_rx_h_data);
@@ -4987,6 +5051,10 @@ static void ieee80211_rx_8023(struct ieee80211_rx_data *rx,
 	if (fast_rx->uses_rss)
 		stats = this_cpu_ptr(link_sta->pcpu_rx_stats);
 
+#ifdef CONFIG_ROUTEROS_COMPAT
+	if (READ_ONCE(rx->sta->reauth.pending))
+		WRITE_ONCE(rx->sta->reauth.pending, false);
+#endif
 	/* statistics part of ieee80211_rx_h_sta_process() */
 	if (!(status->flag & RX_FLAG_NO_SIGNAL_VAL)) {
 		stats->last_signal = status->signal;

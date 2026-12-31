@@ -1279,6 +1279,11 @@ void ieee80211_tx_status_ext(struct ieee80211_hw *hw,
 	if (pubsta) {
 		struct ieee80211_sub_if_data *sdata = sta->sdata;
 
+#ifdef CONFIG_ROUTEROS_COMPAT
+		if (acked && !info->status_data_idr && info->status_data &&
+		    info->status_data == READ_ONCE(sta->reauth.tx_tag))
+			atomic_inc(&sta->reauth.acks);
+#endif
 		if (!acked && !noack_success)
 			sta->deflink.status_stats.retry_failed++;
 		sta->deflink.status_stats.retry_count += retry_count;

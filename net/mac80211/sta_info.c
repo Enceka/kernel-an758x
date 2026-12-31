@@ -919,6 +919,101 @@ ieee80211_recalc_p2p_go_ps_allowed(struct ieee80211_sub_if_data *sdata)
 }
 
 #ifdef CONFIG_ROUTEROS_COMPAT
+/* ww2 can stop replying to SAE after an interrupted reauthentication,
+ * while the old association is still authorized. Check that association
+ * through the normal protected management TX path. A sleeping peer or a
+ * channel change can account for lost queries, so require delivery and
+ * continued retries before expiring anything.
+ */
+#define REAUTH_QUERIES		6
+#define REAUTH_MIN_ACKS		3
+#define REAUTH_INTERVAL_MS	250
+
+static bool sta_info_send_sa_query(struct sta_info *sta)
+{
+	struct ieee80211_sub_if_data *sdata = sta->sdata;
+	unsigned int size = IEEE80211_MIN_ACTION_SIZE(sa_query);
+	unsigned int headroom = sta->local->hw.extra_tx_headroom;
+	struct ieee80211_mgmt *mgmt;
+	struct sk_buff *skb;
+
+	skb = dev_alloc_skb(headroom + size + IEEE80211_ENCRYPT_TAILROOM);
+	if (!skb)
+		return false;
+	skb_reserve(skb, headroom);
+	mgmt = skb_put_zero(skb, size);
+	ether_addr_copy(mgmt->da, sta->sta.addr);
+	ether_addr_copy(mgmt->sa, sdata->vif.addr);
+	ether_addr_copy(mgmt->bssid, sdata->vif.addr);
+	mgmt->frame_control = cpu_to_le16(IEEE80211_FTYPE_MGMT |
+					  IEEE80211_STYPE_ACTION);
+	mgmt->u.action.category = WLAN_CATEGORY_SA_QUERY;
+	mgmt->u.action.action_code = WLAN_ACTION_SA_QUERY_REQUEST;
+	get_random_bytes(mgmt->u.action.sa_query.trans_id, WLAN_SA_QUERY_TR_ID_LEN);
+	IEEE80211_SKB_CB(skb)->flags |= IEEE80211_TX_CTL_REQ_TX_STATUS;
+	IEEE80211_SKB_CB(skb)->status_data = sta->reauth.tx_tag;
+	ieee80211_tx_skb_tid(sdata, skb, sta, 7, -1);
+	return true;
+}
+
+static void sta_info_check_reauth(struct wiphy *wiphy, struct wiphy_work *work)
+{
+	struct sta_info *sta = container_of(work, struct sta_info, reauth.timeout.work);
+	struct ieee80211_sub_if_data *sdata = sta->sdata;
+	struct ieee80211_local *local = sta->local;
+	struct sta_reauth *check = &sta->reauth;
+	struct ieee80211_chanctx_conf *ctx;
+	struct ieee80211_key *key;
+	unsigned long started = READ_ONCE(check->started);
+	static atomic_t generation = ATOMIC_INIT(0);
+
+	lockdep_assert_wiphy(wiphy);
+	ctx = wiphy_dereference(wiphy, sdata->vif.bss_conf.chanctx_conf);
+	key = wiphy_dereference(wiphy, sta->ptk[sta->ptk_idx]);
+	if (!READ_ONCE(check->pending) || !key || key->flags & KEY_FLAG_TAINTED ||
+	    key->color != READ_ONCE(check->key_color) || sta->removed ||
+	    sta->sta_state != IEEE80211_STA_AUTHORIZED ||
+	    !test_sta_flag(sta, WLAN_STA_MFP) || sta->sta.mlo ||
+	    sdata->vif.type != NL80211_IFTYPE_AP || sdata->vif.valid_links ||
+	    !ieee80211_sdata_running(sdata) || sdata->vif.bss_conf.csa_active ||
+	    !ctx || ctx->def.chan->center_freq != check->freq ||
+	    local->quiescing || local->in_reconfig || local->suspended ||
+	    time_after(jiffies, started + 3 * HZ))
+		goto stop;
+
+	if (!check->sent) {
+		/* Keep late TX completions out of a subsequent query round. */
+		u16 tag = u16_encode_bits(atomic_inc_return(&generation),
+					  IEEE80211_STATUS_SUBDATA_MASK);
+
+		WRITE_ONCE(check->tx_tag, tag | IEEE80211_STATUS_TYPE_SA_QUERY);
+		atomic_set(&check->acks, 0);
+	}
+	if (check->sent < REAUTH_QUERIES) {
+		if (!sta_info_send_sa_query(sta))
+			goto stop;
+		check->sent++;
+		wiphy_delayed_work_queue(wiphy, &check->timeout,
+					 msecs_to_jiffies(REAUTH_INTERVAL_MS));
+		return;
+	}
+
+	if (atomic_read(&check->acks) >= REAUTH_MIN_ACKS &&
+	    time_after(READ_ONCE(check->last_commit), started + HZ / 2) &&
+	    !test_sta_flag(sta, WLAN_STA_PS_STA) &&
+	    !test_sta_flag(sta, WLAN_STA_PS_DRIVER) &&
+	    xchg(&check->pending, false)) {
+		if (!__sta_info_destroy(sta))
+			return;
+		wiphy_warn(wiphy, "Failed to expire stale AP association\n");
+	}
+stop:
+	check->sent = 0;
+	WRITE_ONCE(check->pending, false);
+	/* Publish the reset before RX can start another round. */
+	smp_store_release(&check->busy, false);
+}
+
 /* ww2 can abandon a provisional AP entry before authentication completes.
  * Give SAE retries time to finish. Serialize expiry with SET/DEL_STATION
  * and bind the timeout to the original object, not a reused address.
@@ -979,6 +1074,9 @@ static int sta_info_insert_finish(struct sta_info *sta) __acquires(RCU)
 	/* simplify things and don't accept BA sessions yet */
 	set_sta_flag(sta, WLAN_STA_BLOCK_BA);
 
+#ifdef CONFIG_ROUTEROS_COMPAT
+	wiphy_delayed_work_init(&sta->reauth.timeout, sta_info_check_reauth);
+#endif
 	/* make the station visible */
 	err = sta_info_hash_add(local, sta);
 	if (err)
@@ -1063,6 +1161,9 @@ static int sta_info_insert_finish(struct sta_info *sta) __acquires(RCU)
  out_drop_sta:
 	local->num_sta--;
 	synchronize_net();
+#ifdef CONFIG_ROUTEROS_COMPAT
+	wiphy_delayed_work_cancel(local->hw.wiphy, &sta->reauth.timeout);
+#endif
  out_cleanup:
 	cleanup_single_sta(sta);
 	kfree(sinfo);
@@ -1576,6 +1677,8 @@ static int _sta_info_move_state(struct sta_info *sta,
 
 	sta->sta_state = new_state;
 #ifdef CONFIG_ROUTEROS_COMPAT
+	if (new_state != IEEE80211_STA_AUTHORIZED)
+		WRITE_ONCE(sta->reauth.pending, false);
 	if (test_sta_flag(sta, WLAN_STA_INSERTED) && !sta->removed &&
 	    new_state <= IEEE80211_STA_AUTH)
 		sta_info_update_auth_timeout(sta);
@@ -1618,6 +1721,10 @@ static void __sta_info_destroy_part2(struct sta_info *sta, bool recalc)
 
 	might_sleep();
 	lockdep_assert_wiphy(local->hw.wiphy);
+#ifdef CONFIG_ROUTEROS_COMPAT
+	/* RX can queue this work until the synchronize_net() above. */
+	wiphy_delayed_work_cancel(local->hw.wiphy, &sta->reauth.timeout);
+#endif
 
 	if (sta->sta_state == IEEE80211_STA_AUTHORIZED) {
 		ret = _sta_info_move_state(sta, IEEE80211_STA_ASSOC, recalc);

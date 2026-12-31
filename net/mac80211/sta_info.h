@@ -636,6 +636,22 @@ struct ieee80211_sta_removed_link_stats {
 	} pertid_stats;
 };
 
+#ifdef CONFIG_ROUTEROS_COMPAT
+struct sta_reauth {
+	struct wiphy_delayed_work timeout;
+	unsigned long first_commit;
+	unsigned long last_commit;
+	unsigned long started;
+	unsigned int key_color;
+	u16 freq;
+	u16 tx_tag;
+	u8 sent;
+	atomic_t acks;
+	bool busy;
+	bool pending;
+};
+#endif
+
 /**
  * struct sta_info - STA information
  *
@@ -686,6 +702,7 @@ struct ieee80211_sta_removed_link_stats {
  * @sta: station information we share with the driver
  * @sta_state: duplicates information about station state (for debug)
  * @auth_timeout: expire abandoned RouterOS AP pre-authentication entries
+ * @reauth: check the old PMF association on repeated SAE commits
  * @rcu_head: RCU head used for freeing this station struct
  * @reserved_tid: reserved TID (if any, otherwise IEEE80211_TID_UNRESERVED)
  * @amsdu_mesh_control: track the mesh A-MSDU format used by the peer:
@@ -749,6 +766,7 @@ struct sta_info {
 	enum ieee80211_sta_state sta_state;
 #ifdef CONFIG_ROUTEROS_COMPAT
 	struct wiphy_delayed_work auth_timeout;
+	struct sta_reauth reauth;
 #endif
 
 	/* use the accessors defined below */
