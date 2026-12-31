@@ -48,6 +48,7 @@ static const char * const en8811h_diag_fields[] = {
 struct en8811h_diag_reg {
 	u32 reg;
 	const char *name;
+	u32 mask;
 };
 
 /* EN8811H v2.0.8 debugfs, mtk-openwrt-feeds 25.12 c41d66aa50c7. */
@@ -65,6 +66,10 @@ static const struct en8811h_diag_reg en8811h_dm_regs[] = {
 	{ EN8811H_DM_TRAINING, "dm_3a9c" },
 	{ 0x3afc, "dm_3afc" },
 	{ EN8811H_DM_LOG_CURSOR, "cursor_3de0" },
+	{ 0x8000a0, "rx_a0", GENMASK(13, 12) },
+	{ 0x3025c, "state_3025c", GENMASK(4, 0) },
+	{ 0x30260, "bit8_30260", BIT(8) },
+	{ 0x1020c, "state_1020c", GENMASK(3, 1) },
 };
 
 struct en8811h_diag_entry {
@@ -72,7 +77,7 @@ struct en8811h_diag_entry {
 	const char *event;
 	s16 value[ARRAY_SIZE(en8811h_diag_fields)];
 	u8 serdes_errors;
-	u8 dm_errors;
+	u16 dm_errors;
 	u32 serdes[ARRAY_SIZE(en8811h_serdes_regs)];
 	u32 dm[ARRAY_SIZE(en8811h_dm_regs)];
 };
@@ -263,14 +268,18 @@ static void en8811h_diag_sample(struct en8811h_diag *diag, struct phy_device *ph
 	}
 	if (en8811h_has_dm(diag)) {
 		for (i = 0; i < ARRAY_SIZE(en8811h_dm_regs); i++) {
-			u32 reg = en8811h_dm_regs[i].reg;
+			const struct en8811h_diag_reg *reg = &en8811h_dm_regs[i];
+			u32 value;
 
-			if (air_phy_buckpbus_reg_read(phydev, reg, &entry.dm[i]) < 0 ||
-			    (reg == EN8811H_DM_LOG_CURSOR &&
-			     !en8811h_log_cursor_valid(entry.dm[i]))) {
+			if (air_phy_buckpbus_reg_read(phydev, reg->reg, &value) < 0 ||
+			    value == U32_MAX ||
+			    (reg->reg == EN8811H_DM_LOG_CURSOR &&
+			     !en8811h_log_cursor_valid(value))) {
 				entry.dm_errors |= BIT(i);
 				diag->read_errors++;
+				continue;
 			}
+			entry.dm[i] = reg->mask ? field_get(reg->mask, value) : value;
 		}
 	}
 	diag->history[diag->records++ % EN8811H_HISTORY_LEN] = entry;
@@ -292,7 +301,7 @@ static void en8811h_show_rx_stats(struct seq_file *s, const char *role,
 		   stats->drops_running, stats->drops_other);
 }
 
-static void en8811h_show_words(struct seq_file *s, const u32 *words, u8 errors,
+static void en8811h_show_words(struct seq_file *s, const u32 *words, u16 errors,
 			       unsigned int count)
 {
 	unsigned int i;

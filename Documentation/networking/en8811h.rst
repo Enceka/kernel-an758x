@@ -98,6 +98,19 @@ The firmware can change these words between MDIO transactions.
 * 0x3afc is a shared status word. 0x3de0 is a byte offset into the
   MD32 log. Compare offsets only within a single firmware boot.
 
+The final four dm_state fields are right-aligned BUCKPBUS samples.
+Firmware offsets below include the instruction's memory displacement
+when calculating the register address.
+
+* rx_a0 is 0x8000a0[13:12]. The routine at 0x8fd4 tests bit 13 and
+  then bit 12. Compare the pair with local_ok and remote_ok from
+  AN 7.33, allowing for the time between these reads.
+* state_3025c is 0x3025c[4:0]. The routine at 0x126b8 compares the
+  field with 9 on one branch of its status check.
+* bit8_30260 and state_1020c are 0x30260[8] and 0x1020c[3:1]. The
+  routine at 0x127e8 tests individual bits before the recovery count.
+  The SDK labels 0x1020c as RG_FN_PWR_CTRL_STATUS.
+
 Reading an_snapshot or md32_log performs live BUCKPBUS reads under
 the PHY lock while the PHY is running or negotiating. Retry on
 EAGAIN if the status word or log cursors change during capture.
