@@ -374,6 +374,8 @@ static int en8811h_wait_mcu_ready(struct phy_device *phydev)
 					20000, 7500000, true);
 	if (ret) {
 		phydev_err(phydev, "MCU not ready: 0x%x\n", reg_value);
+		if (phy_id_compare_model(phydev->phy_id, EN8811H_PHY_ID))
+			return ret;
 		return -ENODEV;
 	}
 
@@ -418,14 +420,18 @@ static int an8811hb_check_crc(struct phy_device *phydev, u32 set1,
 	return -ENODEV;
 }
 
-static void en8811h_print_fw_version(struct phy_device *phydev)
+static int en8811h_print_fw_version(struct phy_device *phydev)
 {
 	struct en8811h_priv *priv = phydev->priv;
+	int ret;
 
-	air_phy_buckpbus_reg_read(phydev, EN8811H_FW_VERSION,
-				  &priv->firmware_version);
+	ret = air_phy_buckpbus_reg_read(phydev, EN8811H_FW_VERSION,
+					&priv->firmware_version);
+	if (ret < 0 && phy_id_compare_model(phydev->phy_id, EN8811H_PHY_ID))
+		return ret;
 	phydev_info(phydev, "MD32 firmware version: %08x\n",
 		    priv->firmware_version);
+	return ret;
 }
 
 static int an8811hb_load_file(struct phy_device *phydev, const char *name,
@@ -533,56 +539,62 @@ static int an8811hb_load_firmware(struct phy_device *phydev)
 	return en8811h_wait_mcu_ready(phydev);
 }
 
-static int en8811h_load_firmware(struct phy_device *phydev)
+static int en8811h_download_firmware(struct phy_device *phydev,
+				     const struct firmware *dm,
+				     const struct firmware *dsp)
 {
-	struct device *dev = &phydev->mdio.dev;
-	const struct firmware *fw1, *fw2;
-	int ret;
+	int ret, clear_ret;
 
-	ret = request_firmware_direct(&fw1, EN8811H_MD32_DM, dev);
-	if (ret < 0)
-		return ret;
-
-	ret = request_firmware_direct(&fw2, EN8811H_MD32_DSP, dev);
-	if (ret < 0)
-		goto en8811h_load_firmware_rel1;
+	/* Validate both images before stopping the MCU. */
+	if (!dm->data || !dm->size || dm->size % 4 ||
+	    !dsp->data || !dsp->size || dsp->size % 4)
+		return -EINVAL;
 
 	ret = air_phy_buckpbus_reg_write(phydev, EN8811H_FW_CTRL_1,
 					 EN8811H_FW_CTRL_1_START);
 	if (ret < 0)
-		goto en8811h_load_firmware_out;
+		return ret;
 
 	ret = air_phy_buckpbus_reg_modify(phydev, EN8811H_FW_CTRL_2,
 					  EN8811H_FW_CTRL_2_LOADING,
 					  EN8811H_FW_CTRL_2_LOADING);
-	if (ret < 0)
-		goto en8811h_load_firmware_out;
+	if (!ret)
+		ret = air_write_buf(phydev, AIR_FW_ADDR_DM, dm);
+	if (!ret)
+		ret = air_write_buf(phydev, AIR_FW_ADDR_DSP, dsp);
 
-	ret = air_write_buf(phydev, AIR_FW_ADDR_DM,  fw1);
-	if (ret < 0)
-		goto en8811h_load_firmware_out;
-
-	ret = air_write_buf(phydev, AIR_FW_ADDR_DSP, fw2);
-	if (ret < 0)
-		goto en8811h_load_firmware_out;
-
-	ret = air_phy_buckpbus_reg_modify(phydev, EN8811H_FW_CTRL_2,
-					  EN8811H_FW_CTRL_2_LOADING, 0);
-	if (ret < 0)
-		goto en8811h_load_firmware_out;
+	/* Even a failed page restore can leave LOADING set. Only FINISH
+	 * releases the MCU, so keep it stopped on any transfer error.
+	 */
+	clear_ret = air_phy_buckpbus_reg_modify(phydev, EN8811H_FW_CTRL_2,
+						EN8811H_FW_CTRL_2_LOADING, 0);
+	if (clear_ret < 0)
+		phydev_err(phydev, "Failed to clear firmware loading flag: %d\n",
+			   clear_ret);
+	if (ret || clear_ret)
+		return ret ?: clear_ret;
 
 	ret = en8811h_wait_mcu_ready(phydev);
 	if (ret < 0)
-		goto en8811h_load_firmware_out;
+		return ret;
 
-	en8811h_print_fw_version(phydev);
+	return en8811h_print_fw_version(phydev);
+}
 
-en8811h_load_firmware_out:
-	release_firmware(fw2);
+static int en8811h_load_firmware(struct phy_device *phydev)
+{
+	const struct firmware *dm __free(firmware) = NULL;
+	const struct firmware *dsp __free(firmware) = NULL;
+	struct device *dev = &phydev->mdio.dev;
+	int ret;
 
-en8811h_load_firmware_rel1:
-	release_firmware(fw1);
+	ret = request_firmware_direct(&dm, EN8811H_MD32_DM, dev);
+	if (ret < 0)
+		return ret;
 
+	ret = request_firmware_direct(&dsp, EN8811H_MD32_DSP, dev);
+	if (!ret)
+		ret = en8811h_download_firmware(phydev, dm, dsp);
 	if (ret < 0)
 		phydev_err(phydev, "Load firmware failed: %d\n", ret);
 
@@ -871,7 +883,9 @@ static int air_leds_init(struct phy_device *phydev, int num, int dur, int mode)
 			phydev_err(phydev, "LED%d init failed: %d\n", i, ret);
 			return ret;
 		}
-		air_led_hw_control_set(phydev, i, priv->led[i].rules);
+		ret = air_led_hw_control_set(phydev, i, priv->led[i].rules);
+		if (ret < 0 && phy_id_compare_model(phydev->phy_id, EN8811H_PHY_ID))
+			return ret;
 	}
 
 	return 0;
@@ -1366,38 +1380,44 @@ static int an8811hb_config_init(struct phy_device *phydev)
 	return ret;
 }
 
+/* Mode 1 configures 2500BASE-X with rate adaptation. */
+static int en8811h_config_mode1(struct phy_device *phydev)
+{
+	static const struct {
+		u16 reg;
+		u16 val;
+	} cmds[] = {
+		{ AIR_PHY_MCU_CMD_1, AIR_PHY_MCU_CMD_1_MODE1 },
+		{ AIR_PHY_MCU_CMD_2, AIR_PHY_MCU_CMD_2_MODE1 },
+		{ AIR_PHY_MCU_CMD_3, AIR_PHY_MCU_CMD_3_MODE1 },
+		{ AIR_PHY_MCU_CMD_4, AIR_PHY_MCU_CMD_4_MODE1 },
+	};
+	unsigned int i;
+	int ret;
+
+	for (i = 0; i < ARRAY_SIZE(cmds); i++) {
+		ret = phy_write_mmd(phydev, MDIO_MMD_VEND1, cmds[i].reg, cmds[i].val);
+		if (ret < 0)
+			return ret;
+	}
+
+	return 0;
+}
+
 static int en8811h_config_init(struct phy_device *phydev)
 {
 	struct en8811h_priv *priv = phydev->priv;
 	int ret;
 
-	/* If restart happened in .probe(), no need to restart now */
+	/* Probe started the MCU. Retry a partial setup from a fresh restart. */
 	if (priv->mcu_needs_restart) {
 		ret = en8811h_restart_mcu(phydev);
 		if (ret < 0)
 			return ret;
-	} else {
-		/* Next calls to .config_init() mcu needs to restart */
-		priv->mcu_needs_restart = true;
 	}
+	priv->mcu_needs_restart = true;
 
-	/* Select mode 1, the only mode supported.
-	 * Configures the SerDes for 2500Base-X with rate adaptation
-	 */
-	ret = phy_write_mmd(phydev, MDIO_MMD_VEND1, AIR_PHY_MCU_CMD_1,
-			    AIR_PHY_MCU_CMD_1_MODE1);
-	if (ret < 0)
-		return ret;
-	ret = phy_write_mmd(phydev, MDIO_MMD_VEND1, AIR_PHY_MCU_CMD_2,
-			    AIR_PHY_MCU_CMD_2_MODE1);
-	if (ret < 0)
-		return ret;
-	ret = phy_write_mmd(phydev, MDIO_MMD_VEND1, AIR_PHY_MCU_CMD_3,
-			    AIR_PHY_MCU_CMD_3_MODE1);
-	if (ret < 0)
-		return ret;
-	ret = phy_write_mmd(phydev, MDIO_MMD_VEND1, AIR_PHY_MCU_CMD_4,
-			    AIR_PHY_MCU_CMD_4_MODE1);
+	ret = en8811h_config_mode1(phydev);
 	if (ret < 0)
 		return ret;
 
@@ -1412,18 +1432,10 @@ static int en8811h_config_init(struct phy_device *phydev)
 		return ret;
 	}
 
-	/* Configure led gpio pins as output. Must be redone on every
-	 * .config_init(), not just once in .probe(): en8811h_restart_mcu()
-	 * resets buckpbus-mapped MCU state (incl. this register) on every
-	 * call after the first, e.g. on link renegotiation or ifup/ifdown.
-	 */
-	ret = air_phy_buckpbus_reg_modify(phydev, EN8811H_GPIO_OUTPUT,
-					  EN8811H_GPIO_OUTPUT_345,
-					  EN8811H_GPIO_OUTPUT_345);
-	if (ret < 0)
-		return ret;
-
-	return 0;
+	/* MCU restart resets the LED GPIO direction. */
+	return air_phy_buckpbus_reg_modify(phydev, EN8811H_GPIO_OUTPUT,
+					   EN8811H_GPIO_OUTPUT_345,
+					   EN8811H_GPIO_OUTPUT_345);
 }
 
 static int en8811h_get_features(struct phy_device *phydev)
