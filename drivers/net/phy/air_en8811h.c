@@ -108,6 +108,10 @@
 #define   EN8811H_TX_MUTE			0xf0
 #define   EN8811H_TX_RELEASE			0x0f
 
+#define EN8811H_DM_TRAINING		0x3a9c
+#define   EN8811H_DM_SAVED_MODES			GENMASK(21, 20)
+#define   EN8811H_DM_RESTORE_PENDING		BIT(23)
+
 #define EN8811H_2P5G_LPA		0x3b30
 #define   EN8811H_2P5G_LPA_2P5G			BIT(0)
 
@@ -215,6 +219,7 @@ enum en8811h_retry_stage {
 	EN8811H_RETRY_INITIAL,
 	EN8811H_RETRY_AFTER_100M,
 	EN8811H_RETRY_AN,
+	EN8811H_RETRY_AFTER_MCU,
 	EN8811H_RETRY_DONE,
 };
 
@@ -228,6 +233,7 @@ struct en8811h_priv {
 	bool			lp_2p5g_asserted;
 	enum en8811h_retry_stage retry_stage;
 	unsigned long		retry_rearm_at;
+	unsigned long		fw_wait_until;
 	unsigned long		lp_2p5g_expires;
 	unsigned long		restore_2p5g_at;
 	struct led		led[EN8811H_LED_COUNT];
@@ -1540,6 +1546,7 @@ static int en8811h_config_aneg(struct phy_device *phydev)
 	priv->lp_2p5g_asserted = false;
 	priv->retry_stage = EN8811H_RETRY_INITIAL;
 	priv->retry_rearm_at = 0;
+	priv->fw_wait_until = 0;
 	priv->ready_at = 0;
 	priv->verify_until = 0;
 	priv->fast_poll_until = jiffies + 25 * HZ;
@@ -1766,17 +1773,50 @@ static int en8811h_recover_training(struct phy_device *phydev, bool restart_mcu)
 	if (ret < 0)
 		return ret;
 
-	priv->retry_stage = restart_mcu ? EN8811H_RETRY_DONE : EN8811H_RETRY_AN;
+	/* Preserve the original partner deadline across both restarts. */
+	priv->retry_stage = restart_mcu ? EN8811H_RETRY_AFTER_MCU : EN8811H_RETRY_AN;
 	priv->fast_poll_until = jiffies + 25 * HZ;
-	/* Keep the last partner deadline across the first restart. The
-	 * peer may have withdrawn 2.5G by the next exchange.
-	 */
-	if (restart_mcu)
-		priv->lp_2p5g_expires = 0;
+	priv->fw_wait_until = 0;
 	priv->verify_until = 0;
 	priv->ready_at = 0;
 	en8811h_clear_link(phydev);
 	return 0;
+}
+
+/* Firmware 25062302 saves both modes before withdrawing them. Bit 22
+ * requests an AN restart and can clear before the first poll. Bit 23
+ * stays set until the firmware starts restoring the saved modes.
+ */
+static bool en8811h_fw_modes(struct phy_device *phydev, bool pending)
+{
+	u32 flags;
+
+	if (air_phy_buckpbus_reg_read(phydev, EN8811H_DM_TRAINING, &flags) ||
+	    flags == U32_MAX)
+		return false;
+
+	return (flags & EN8811H_DM_SAVED_MODES) == EN8811H_DM_SAVED_MODES &&
+	       !!(flags & EN8811H_DM_RESTORE_PENDING) == pending;
+}
+
+/* MD32 can restore the advertisements after negotiating 100M and leave
+ * forced master selected. Confirm the live settings before one last AN.
+ */
+static bool en8811h_modes_restored(struct phy_device *phydev)
+{
+	const u16 mask = CTL1000_ENABLE_MASTER | CTL1000_AS_MASTER | ADVERTISE_1000FULL;
+	int ctl, adv;
+
+	if (!linkmode_test_bit(ETHTOOL_LINK_MODE_1000baseT_Full_BIT,
+			       phydev->advertising) || !en8811h_fw_modes(phydev, false))
+		return false;
+
+	ctl = phy_read(phydev, MII_CTRL1000);
+	if (ctl < 0 || ctl == 0xffff || (ctl & mask) != mask)
+		return false;
+
+	adv = phy_read_mmd(phydev, MDIO_MMD_AN, MDIO_AN_10GBT_CTRL);
+	return adv >= 0 && adv != 0xffff && (adv & MDIO_AN_10GBT_CTRL_ADV2_5G);
 }
 
 static int en8811h_monitor_training(struct phy_device *phydev, int status)
@@ -1784,13 +1824,15 @@ static int en8811h_monitor_training(struct phy_device *phydev, int status)
 	struct en8811h_priv *priv = phydev->priv;
 	bool forced = phydev->master_slave_get == MASTER_SLAVE_CFG_MASTER_FORCE;
 	bool retrained = priv->retry_stage == EN8811H_RETRY_AN;
+	bool can_retry = priv->retry_stage == EN8811H_RETRY_INITIAL || retrained;
+	bool timed_out = priv->fw_wait_until && time_after_eq(jiffies, priv->fw_wait_until);
 	bool valid = status >= 0 && status != 0xffff;
 	bool fault = valid && (status & MDIO_AN_10GBT_STAT_MS_FAULT);
 	bool ready = en8811h_rx_ready(status) &&
 		     phydev->master_slave_state != MASTER_SLAVE_STATE_ERR;
 	bool seen = priv->lp_2p5g_expires &&
 		    time_before_eq(jiffies, priv->lp_2p5g_expires);
-	int ctl;
+	int ctl, ret;
 
 	/* A receiver can lose lock seconds before carrier drops. Require a
 	 * fresh stable interval before granting another set of retries.
@@ -1821,6 +1863,14 @@ static int en8811h_monitor_training(struct phy_device *phydev, int status)
 		priv->lp_2p5g_asserted = lp;
 	}
 
+	/* Finish an observed withdrawal even if the partner deadline falls
+	 * inside this window. Never refresh the deadline on a repeated poll.
+	 */
+	if (priv->fw_wait_until)
+		seen = true;
+	if (timed_out)
+		priv->fw_wait_until = 0;
+
 	if (!phydev->link) {
 		priv->ready_at = 0;
 		priv->verify_until = 0;
@@ -1831,7 +1881,7 @@ static int en8811h_monitor_training(struct phy_device *phydev, int status)
 		 * across NWAY_RST. If MD32 withdraws the restored mode again
 		 * before link-up, use the remaining MCU retry here.
 		 */
-		if (!forced || priv->retry_stage == EN8811H_RETRY_DONE ||
+		if (!forced || !can_retry ||
 		    (!seen && !fault) ||
 		    !linkmode_test_bit(ETHTOOL_LINK_MODE_1000baseT_Full_BIT,
 				       phydev->advertising))
@@ -1840,9 +1890,15 @@ static int en8811h_monitor_training(struct phy_device *phydev, int status)
 		ctl = phy_read(phydev, MII_CTRL1000);
 		if (ctl < 0)
 			return ctl;
-		if (!(ctl & ADVERTISE_1000FULL))
-			return en8811h_recover_training(phydev, fault || retrained);
-		return 0;
+		if (ctl & ADVERTISE_1000FULL)
+			return 0;
+
+		if (!fault && !timed_out && en8811h_fw_modes(phydev, true)) {
+			if (!priv->fw_wait_until)
+				priv->fw_wait_until = (jiffies + 5 * HZ) ?: 1;
+			return 0;
+		}
+		return en8811h_recover_training(phydev, fault || retrained);
 	}
 
 	if (phydev->speed == SPEED_2500) {
@@ -1850,16 +1906,27 @@ static int en8811h_monitor_training(struct phy_device *phydev, int status)
 			en8811h_clear_link(phydev);
 			return 0;
 		}
-		if (fault && forced && priv->retry_stage != EN8811H_RETRY_DONE)
+		if (fault && forced && can_retry)
 			return en8811h_recover_training(phydev, true);
-	} else if ((forced || retrained) && seen && priv->retry_stage != EN8811H_RETRY_DONE &&
+	} else if (can_retry && (forced || retrained) && seen &&
 		   (phydev->speed == SPEED_100 ||
 		    (phydev->speed == SPEED_1000 &&
 		     !linkmode_test_bit(ETHTOOL_LINK_MODE_2500baseT_Full_BIT,
 					phydev->lp_advertising)))) {
 		return en8811h_recover_training(phydev, fault || retrained);
+	} else if (priv->retry_stage == EN8811H_RETRY_AFTER_MCU &&
+		   phydev->speed == SPEED_100 && forced && seen && valid && !fault &&
+		   en8811h_modes_restored(phydev)) {
+		ret = phy_clear_bits(phydev, MII_CTRL1000,
+				     CTL1000_ENABLE_MASTER | CTL1000_AS_MASTER);
+		if (ret < 0)
+			return ret;
+
+		priv->retry_stage = EN8811H_RETRY_DONE;
+		return en8811h_restart_training(phydev);
 	}
 
+	priv->fw_wait_until = 0;
 	priv->verify_until = 0;
 	priv->ready_at = 0;
 	priv->lp_2p5g_expires = 0;

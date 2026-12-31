@@ -62,7 +62,7 @@ static const struct en8811h_diag_reg en8811h_dm_regs[] = {
 	{ 0x3a84, "dm_3a84" },
 	{ 0x3a88, "dm_3a88" },
 	{ 0x3a90, "dm_3a90" },
-	{ 0x3a9c, "dm_3a9c" },
+	{ EN8811H_DM_TRAINING, "dm_3a9c" },
 	{ 0x3afc, "dm_3afc" },
 	{ EN8811H_DM_LOG_CURSOR, "cursor_3de0" },
 };

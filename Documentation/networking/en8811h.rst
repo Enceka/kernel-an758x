@@ -35,6 +35,15 @@ Collect the interface carrier_changes delta and the time to acquire
 an address separately. A deliberate negotiation restart can add both
 a down and an up transition to carrier_changes.
 
+When MD32 saves both modes and withdraws gigabit advertising in forced
+master mode, the driver allows up to five seconds for firmware recovery.
+A master/slave conflict bypasses the wait. If training still falls back,
+retrain and mcu mark the two recovery attempts. After mcu, a new 100M
+link with forced master and freshly observed 2.5G partner ability can
+trigger one final restart event. This requires both advertisements
+restored and the MD32 restore flag clear. On a running 2.5G link the
+retry budget resets after five seconds of continuous receiver readiness.
+
 Receiver statistics
 -------------------
 
@@ -84,6 +93,7 @@ The firmware can change these words between MDIO transactions.
   function at firmware offset 0x120c4 clears this word.
 * 0x3a9c bits 20 and 21 save AN 7.32 bit 7 and internal 0x800090 bit 9.
   IRQ 29 sets bits 22 and 23 after clearing those advertisements.
+  MD32 consumes bit 22 to request an autonegotiation restart.
   The restore function clears bit 23 and restores the saved bits.
 * 0x3afc is a shared status word. 0x3de0 is a byte offset into the
   MD32 log. Compare offsets only within a single firmware boot.
