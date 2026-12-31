@@ -86,6 +86,14 @@ void airoha_pcs_get_state(struct airoha_pcs_priv *priv,
 	airoha_pcs_get_state_hsgmii(priv, 0, state);
 }
 
+void airoha_pcs_set_rx_pause(struct airoha_pcs_priv *priv, bool enable)
+{
+	regmap_update_bits(priv->maps[0].pcs_mac, AIROHA_PCS_XFI_MAC_XFI_GIB_CFG,
+			   AIROHA_PCS_XFI_RX_FC_EN,
+			   enable ? AIROHA_PCS_XFI_RX_FC_EN : 0);
+}
+EXPORT_SYMBOL_GPL(airoha_pcs_set_rx_pause);
+
 void airoha_pcs_link_down(struct airoha_pcs_priv *priv)
 {
 	struct airoha_pcs_maps *maps = &priv->maps[0];

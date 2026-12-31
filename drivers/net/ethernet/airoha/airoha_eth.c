@@ -2335,8 +2335,15 @@ static void airoha_dev_set_xmit_frame_size(struct net_device *netdev)
 static void airoha_gdm4_adjust_link(struct net_device *netdev)
 {
 	struct airoha_gdm_dev *dev = netdev_priv(netdev);
+	struct phy_device *phydev = netdev->phydev;
+	bool rx_pause;
 
-	if (netdev->phydev->link)
+	/* The PHY sends PAUSE to throttle the fixed 2500BASE-X host link. */
+	rx_pause = phydev->link && phydev->rate_matching == RATE_MATCH_PAUSE &&
+		   phydev->speed > 0 && phydev->speed < SPEED_2500;
+	airoha_pcs_set_rx_pause(dev->pcs, rx_pause);
+
+	if (phydev->link)
 		airoha_pcs_link_up(dev->pcs);
 	else
 		airoha_pcs_link_down(dev->pcs);
