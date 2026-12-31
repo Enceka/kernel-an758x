@@ -1797,12 +1797,14 @@ static int en8811h_monitor_training(struct phy_device *phydev, int status)
 		} else if (!priv->lp_2p5g_expires) {
 			priv->lp_2p5g_expires = (jiffies + 25 * HZ) ?: 1;
 			priv->fast_poll_until = priv->lp_2p5g_expires;
+			seen = true;
 		}
 
 		/* A forced role and missing gigabit advertisement can persist
-		 * across NWAY_RST. Intervene only on the local inconsistency.
+		 * across NWAY_RST. If MD32 withdraws the restored mode again
+		 * before link-up, use the remaining MCU retry here.
 		 */
-		if (!forced || priv->retry_stage != EN8811H_RETRY_INITIAL ||
+		if (!forced || priv->retry_stage == EN8811H_RETRY_DONE ||
 		    (!seen && !fault) ||
 		    !linkmode_test_bit(ETHTOOL_LINK_MODE_1000baseT_Full_BIT,
 				       phydev->advertising))
@@ -1812,7 +1814,7 @@ static int en8811h_monitor_training(struct phy_device *phydev, int status)
 		if (ctl < 0)
 			return ctl;
 		if (!(ctl & ADVERTISE_1000FULL))
-			return en8811h_recover_training(phydev, fault);
+			return en8811h_recover_training(phydev, fault || retrained);
 		return 0;
 	}
 
