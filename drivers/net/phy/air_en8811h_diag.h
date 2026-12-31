@@ -81,14 +81,14 @@ static int en8811h_diag_checked(struct en8811h_diag *diag, int val)
 }
 
 /* Caller holds phydev->lock. Non-NULL events must be static, public labels. */
-static void en8811h_diag_sample(struct en8811h_diag *diag,
-				struct phy_device *phydev, const char *event)
+static void en8811h_diag_sample(struct en8811h_diag *diag, struct phy_device *phydev,
+				int lp, const char *event)
 {
 	static const int speeds[] = { SPEED_10, SPEED_100, SPEED_1000, SPEED_2500 };
 	const struct en8811h_diag_entry *prev;
 	struct en8811h_diag_entry entry;
 	unsigned int idx, i;
-	int ctl, adv, lp, aux;
+	int ctl, adv, aux;
 
 	if (!diag)
 		return;
@@ -98,7 +98,6 @@ static void en8811h_diag_sample(struct en8811h_diag *diag,
 	ctl = en8811h_diag_checked(diag, phy_read(phydev, MII_CTRL1000));
 	adv = phy_read_mmd(phydev, MDIO_MMD_AN, MDIO_AN_10GBT_CTRL);
 	adv = en8811h_diag_checked(diag, adv);
-	lp = phy_read_mmd(phydev, MDIO_MMD_AN, MDIO_AN_10GBT_STAT);
 	lp = en8811h_diag_checked(diag, lp);
 	aux = en8811h_diag_checked(diag, phy_read(phydev, AIR_AUX_CTRL_STATUS));
 	idx = FIELD_GET(AIR_AUX_CTRL_STATUS_SPEED_MASK, aux);
@@ -289,7 +288,7 @@ static inline struct en8811h_diag *en8811h_diag_init(struct phy_device *phydev, 
 }
 
 static inline void en8811h_diag_remove(struct en8811h_diag *diag) {}
-static inline void en8811h_diag_sample(struct en8811h_diag *diag,
-				       struct phy_device *phydev, const char *event) {}
+static inline void en8811h_diag_sample(struct en8811h_diag *diag, struct phy_device *phydev,
+				       int lp, const char *event) {}
 #endif
 #endif

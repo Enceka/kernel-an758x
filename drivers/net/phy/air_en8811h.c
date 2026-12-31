@@ -214,12 +214,15 @@ struct led {
 enum en8811h_retry_stage {
 	EN8811H_RETRY_INITIAL,
 	EN8811H_RETRY_AFTER_100M,
+	EN8811H_RETRY_AN,
 	EN8811H_RETRY_DONE,
 };
 
 struct en8811h_priv {
 	struct en8811h_diag	*diag;
 	unsigned long		fast_poll_until;
+	unsigned long		verify_until;
+	unsigned long		ready_at;
 	u32			firmware_version;
 	bool			mcu_needs_restart;
 	enum en8811h_retry_stage retry_stage;
@@ -1300,7 +1303,8 @@ static unsigned int en8811h_get_next_update_time(struct phy_device *phydev)
 {
 	struct en8811h_priv *priv = phydev->priv;
 
-	if (priv->diag && time_before(jiffies, priv->fast_poll_until))
+	if (time_before(jiffies, priv->fast_poll_until) &&
+	    (priv->diag || en8811h_use_training(phydev)))
 		return msecs_to_jiffies(200);
 
 	return HZ;
@@ -1533,19 +1537,14 @@ static int en8811h_config_aneg(struct phy_device *phydev)
 
 	priv->lp_2p5g_expires = 0;
 	priv->retry_stage = EN8811H_RETRY_INITIAL;
+	priv->ready_at = 0;
+	priv->verify_until = 0;
 	priv->fast_poll_until = jiffies + 25 * HZ;
 	return __genphy_config_aneg(phydev, ret > 0);
 }
 
-/* Keep intermediate links private to the training sequence. */
-static int en8811h_restart_training(struct phy_device *phydev)
+static void en8811h_clear_link(struct phy_device *phydev)
 {
-	struct en8811h_priv *priv = phydev->priv;
-	int ret = genphy_restart_aneg(phydev);
-
-	if (ret < 0)
-		return ret;
-
 	phydev->link = false;
 	phydev->autoneg_complete = false;
 	phydev->speed = SPEED_UNKNOWN;
@@ -1555,8 +1554,31 @@ static int en8811h_restart_training(struct phy_device *phydev)
 	phydev->master_slave_get = MASTER_SLAVE_CFG_UNKNOWN;
 	phydev->master_slave_state = MASTER_SLAVE_STATE_UNKNOWN;
 	linkmode_zero(phydev->lp_advertising);
+}
+
+static void en8811h_trace_event(struct phy_device *phydev, const char *event)
+{
+	struct en8811h_priv *priv = phydev->priv;
+	int status;
+
+	if (!priv->diag)
+		return;
+
+	status = phy_read_mmd(phydev, MDIO_MMD_AN, MDIO_AN_10GBT_STAT);
+	en8811h_diag_sample(priv->diag, phydev, status, event);
+}
+
+static int en8811h_restart_training(struct phy_device *phydev)
+{
+	struct en8811h_priv *priv = phydev->priv;
+	int ret = genphy_restart_aneg(phydev);
+
+	if (ret < 0)
+		return ret;
+
+	en8811h_clear_link(phydev);
 	priv->fast_poll_until = jiffies + 25 * HZ;
-	en8811h_diag_sample(priv->diag, phydev, "restart");
+	en8811h_trace_event(phydev, "restart");
 	return 0;
 }
 
@@ -1590,6 +1612,20 @@ static int en8811h_retry_100m(struct phy_device *phydev)
 	return 0;
 }
 
+static bool en8811h_can_recover(struct phy_device *phydev)
+{
+	struct en8811h_priv *priv = phydev->priv;
+
+	return phy_id_compare_model(phydev->phy_id, EN8811H_PHY_ID) &&
+	       priv->firmware_version == 0x25062302 && phy_polling_mode(phydev) &&
+	       phydev->autoneg == AUTONEG_ENABLE &&
+	       (phydev->master_slave_set == MASTER_SLAVE_CFG_UNSUPPORTED ||
+		phydev->master_slave_set == MASTER_SLAVE_CFG_UNKNOWN) &&
+	       phydev->master_slave_get != MASTER_SLAVE_CFG_SLAVE_FORCE &&
+	       linkmode_test_bit(ETHTOOL_LINK_MODE_2500baseT_Full_BIT,
+				 phydev->advertising);
+}
+
 /* MD32 25062302 can switch to forced master after failed 2.5G training.
  * The peer may then withdraw 2.5G or both gigabit rates. Remember its
  * AN 7.33 ability for one training cycle (about 20 s on an RTL8156).
@@ -1603,15 +1639,6 @@ static int en8811h_retry_downshift(struct phy_device *phydev)
 	unsigned long expires = priv->lp_2p5g_expires;
 	int speed = phydev->speed;
 	int ret;
-
-	if (!phy_id_compare_model(phydev->phy_id, EN8811H_PHY_ID) ||
-	    priv->firmware_version != 0x25062302 || !phy_polling_mode(phydev) ||
-	    phydev->autoneg != AUTONEG_ENABLE ||
-	    (phydev->master_slave_set != MASTER_SLAVE_CFG_UNSUPPORTED &&
-	     phydev->master_slave_set != MASTER_SLAVE_CFG_UNKNOWN) ||
-	    !linkmode_test_bit(ETHTOOL_LINK_MODE_2500baseT_Full_BIT,
-			       phydev->advertising))
-		return 0;
 
 	if (!phydev->link) {
 		if (priv->retry_stage == EN8811H_RETRY_DONE ||
@@ -1676,18 +1703,148 @@ static int en8811h_retry_downshift(struct phy_device *phydev)
 	return 0;
 }
 
+/* MD32 may report BMSR link before both 2.5G receivers have converged.
+ * Observe the actual receiver bits, including transitions back to zero.
+ * Bound qualification for partners that never supply these indications.
+ */
+static bool en8811h_rx_pending(struct en8811h_priv *priv, int status)
+{
+	const u16 ready = MDIO_AN_10GBT_STAT_LOCOK | MDIO_AN_10GBT_STAT_REMOK;
+
+	if (!priv->verify_until)
+		priv->verify_until = (jiffies + 3 * HZ) ?: 1;
+
+	if (time_after_eq(jiffies, priv->verify_until))
+		return false;
+
+	if ((status & ready) != ready || (status & MDIO_AN_10GBT_STAT_MS_FAULT)) {
+		priv->ready_at = 0;
+		return true;
+	}
+
+	if (!priv->ready_at)
+		priv->ready_at = (jiffies + msecs_to_jiffies(400)) ?: 1;
+
+	return time_before(jiffies, priv->ready_at);
+}
+
+/* Replay the requested advertisements after MD32 has overwritten them.
+ * __genphy_config_aneg() also restores the Clause 22 gigabit modes.
+ * Keep the retry budget across a warm restart.
+ */
+static int en8811h_recover_training(struct phy_device *phydev, bool restart_mcu)
+{
+	struct en8811h_priv *priv = phydev->priv;
+	int ret;
+
+	en8811h_trace_event(phydev, restart_mcu ? "mcu" : "retrain");
+	if (restart_mcu) {
+		ret = en8811h_config_init(phydev);
+		if (ret < 0)
+			return ret;
+	}
+
+	ret = phy_clear_bits(phydev, MII_CTRL1000,
+			     CTL1000_ENABLE_MASTER | CTL1000_AS_MASTER);
+	if (ret < 0)
+		return ret;
+
+	ret = en8811h_set_2p5g_adv(phydev);
+	if (ret < 0)
+		return ret;
+
+	ret = __genphy_config_aneg(phydev, true);
+	if (ret < 0)
+		return ret;
+
+	priv->retry_stage = restart_mcu ? EN8811H_RETRY_DONE : EN8811H_RETRY_AN;
+	priv->fast_poll_until = jiffies + 25 * HZ;
+	priv->lp_2p5g_expires = 0;
+	priv->verify_until = 0;
+	priv->ready_at = 0;
+	en8811h_clear_link(phydev);
+	return 0;
+}
+
+static int en8811h_monitor_training(struct phy_device *phydev, int status)
+{
+	struct en8811h_priv *priv = phydev->priv;
+	bool forced = phydev->master_slave_get == MASTER_SLAVE_CFG_MASTER_FORCE;
+	bool fault = status & MDIO_AN_10GBT_STAT_MS_FAULT;
+	bool seen = priv->lp_2p5g_expires &&
+		    time_before_eq(jiffies, priv->lp_2p5g_expires);
+	int ctl;
+
+	if (phydev->state == PHY_RUNNING) {
+		if (phydev->link && time_after_eq(jiffies, priv->retry_rearm_at))
+			priv->retry_stage = EN8811H_RETRY_INITIAL;
+		return 0;
+	}
+
+	if (!phydev->link) {
+		priv->ready_at = 0;
+		priv->verify_until = 0;
+		if (!(status & MDIO_AN_10GBT_STAT_LP2_5G)) {
+			if (!seen)
+				priv->lp_2p5g_expires = 0;
+		} else if (!priv->lp_2p5g_expires) {
+			priv->lp_2p5g_expires = (jiffies + 25 * HZ) ?: 1;
+			priv->fast_poll_until = priv->lp_2p5g_expires;
+		}
+
+		/* A forced role and missing gigabit advertisement can persist
+		 * across NWAY_RST. Intervene only on the local inconsistency.
+		 */
+		if (!forced || priv->retry_stage != EN8811H_RETRY_INITIAL ||
+		    (!seen && !fault) ||
+		    !linkmode_test_bit(ETHTOOL_LINK_MODE_1000baseT_Full_BIT,
+				       phydev->advertising))
+			return 0;
+
+		ctl = phy_read(phydev, MII_CTRL1000);
+		if (ctl < 0)
+			return ctl;
+		if (!(ctl & ADVERTISE_1000FULL))
+			return en8811h_recover_training(phydev, fault);
+		return 0;
+	}
+
+	if (phydev->speed == SPEED_2500) {
+		if (en8811h_rx_pending(priv, status)) {
+			en8811h_clear_link(phydev);
+			return 0;
+		}
+		if (fault && forced && priv->retry_stage != EN8811H_RETRY_DONE)
+			return en8811h_recover_training(phydev, true);
+	} else if (forced && seen && priv->retry_stage != EN8811H_RETRY_DONE &&
+		   (phydev->speed == SPEED_100 ||
+		    (phydev->speed == SPEED_1000 &&
+		     !linkmode_test_bit(ETHTOOL_LINK_MODE_2500baseT_Full_BIT,
+					phydev->lp_advertising)))) {
+		return en8811h_recover_training(phydev, fault ||
+						priv->retry_stage == EN8811H_RETRY_AN);
+	}
+
+	priv->verify_until = 0;
+	priv->ready_at = 0;
+	priv->lp_2p5g_expires = 0;
+	priv->retry_rearm_at = jiffies + 5 * HZ;
+	return 0;
+}
+
 static int en8811h_read_status(struct phy_device *phydev)
 {
 	struct en8811h_priv *priv = phydev->priv;
 	u32 pbus_value;
 	int ret, val;
+	bool monitor, recover;
 
 	ret = genphy_update_link(phydev);
 	if (priv->restore_2p5g_at) {
 		int adv;
 
 		if (!ret)
-			en8811h_diag_sample(priv->diag, phydev, NULL);
+			en8811h_trace_event(phydev, NULL);
 		if (!ret && !phydev->link && time_before(jiffies, priv->restore_2p5g_at))
 			return 0;
 
@@ -1733,15 +1890,9 @@ static int en8811h_read_status(struct phy_device *phydev)
 				 pbus_value & EN8811H_2P5G_LPA_2P5G);
 	}
 
-	if (phydev->autoneg_complete)
-		phy_resolve_aneg_pause(phydev);
-
-	if (!phydev->link) {
-		if (phydev->state == PHY_RUNNING)
-			priv->fast_poll_until = jiffies + 25 * HZ;
-		en8811h_diag_sample(priv->diag, phydev, NULL);
-		return en8811h_retry_downshift(phydev);
-	}
+	monitor = en8811h_use_training(phydev);
+	if (!phydev->link)
+		goto training;
 
 	/* Get real speed from vendor register */
 	val = phy_read(phydev, AIR_AUX_CTRL_STATUS);
@@ -1774,14 +1925,29 @@ static int en8811h_read_status(struct phy_device *phydev)
 	/* Only supports full duplex */
 	phydev->duplex = DUPLEX_FULL;
 
-	if (phydev->state != PHY_RUNNING)
+	if (monitor && phydev->autoneg_complete)
+		phy_resolve_aneg_pause(phydev);
+
+training:
+	if (phydev->link && phydev->state != PHY_RUNNING)
 		priv->fast_poll_until = jiffies + 5 * HZ;
-	en8811h_diag_sample(priv->diag, phydev, NULL);
+	else if (!phydev->link && phydev->state == PHY_RUNNING)
+		priv->fast_poll_until = jiffies + 25 * HZ;
 
-	if (priv->lp_2p5g_expires || priv->retry_stage != EN8811H_RETRY_INITIAL)
-		return en8811h_retry_downshift(phydev);
+	recover = en8811h_can_recover(phydev);
+	if (!monitor || !recover) {
+		en8811h_trace_event(phydev, NULL);
+		if (recover)
+			return en8811h_retry_downshift(phydev);
+		return 0;
+	}
 
-	return 0;
+	val = phy_read_mmd(phydev, MDIO_MMD_AN, MDIO_AN_10GBT_STAT);
+	en8811h_diag_sample(priv->diag, phydev, val, NULL);
+	if (val < 0 || val == 0xffff)
+		return 0;
+
+	return en8811h_monitor_training(phydev, val);
 }
 
 static int en8811h_clear_intr(struct phy_device *phydev)
