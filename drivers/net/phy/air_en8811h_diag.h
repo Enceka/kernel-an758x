@@ -15,6 +15,8 @@ struct en8811h_diag;
 #include <linux/slab.h>
 #include <linux/timekeeping.h>
 
+#include "air_phy_lib.h"
+
 #define EN8811H_HISTORY_LEN 64
 
 static DEFINE_IDA(en8811h_diag_ids);
@@ -24,10 +26,23 @@ static const char * const en8811h_diag_fields[] = {
 	"lp2500", "ms_res", "ms_fault", "local_ok", "remote_ok", "lp_reset_req", "aux_speed",
 };
 
+/* EN8811H v2.0.8 debugfs, mtk-openwrt-feeds 25.12 c41d66aa50c7. */
+static const struct {
+	u32 reg;
+	const char *name;
+} en8811h_serdes_regs[] = {
+	{ 0x3a48, "md32_loop" },
+	{ 0x3a64, "rx_sync" },
+	{ 0xc0b04, "ss_link_status" },
+	{ 0xe0004, "system_link_mode" },
+};
+
 struct en8811h_diag_entry {
 	s64 ms;
 	const char *event;
 	s16 value[ARRAY_SIZE(en8811h_diag_fields)];
+	u8 serdes_errors;
+	u32 serdes[ARRAY_SIZE(en8811h_serdes_regs)];
 };
 
 struct en8811h_diag {
@@ -72,7 +87,7 @@ static void en8811h_diag_sample(struct en8811h_diag *diag,
 	static const int speeds[] = { SPEED_10, SPEED_100, SPEED_1000, SPEED_2500 };
 	const struct en8811h_diag_entry *prev;
 	struct en8811h_diag_entry entry;
-	unsigned int idx;
+	unsigned int idx, i;
 	int ctl, adv, lp, aux;
 
 	if (!diag)
@@ -124,12 +139,34 @@ static void en8811h_diag_sample(struct en8811h_diag *diag,
 		if (!event && !memcmp(prev->value, entry.value, sizeof(entry.value)))
 			return;
 	}
+
+	/* Sample after deduplication so the MD32 loop never triggers a record. */
+	for (i = 0; i < ARRAY_SIZE(en8811h_serdes_regs); i++) {
+		if (air_phy_buckpbus_reg_read(phydev, en8811h_serdes_regs[i].reg,
+					      &entry.serdes[i]) < 0) {
+			entry.serdes_errors |= BIT(i);
+			diag->read_errors++;
+		}
+	}
 	diag->history[diag->records++ % EN8811H_HISTORY_LEN] = entry;
 }
 
 enum en8811h_diag_view {
 	EN8811H_STATUS, EN8811H_HISTORY, EN8811H_DIFF, EN8811H_ERRORS,
+	EN8811H_SERDES,
 };
+
+static void en8811h_serdes_show(struct seq_file *s, const struct en8811h_diag_entry *entry)
+{
+	unsigned int i;
+
+	for (i = 0; i < ARRAY_SIZE(en8811h_serdes_regs); i++) {
+		if (entry->serdes_errors & BIT(i))
+			seq_puts(s, " ERR");
+		else
+			seq_printf(s, " 0x%08x", entry->serdes[i]);
+	}
+}
 
 static int en8811h_diag_show(struct seq_file *s, void *unused)
 {
@@ -147,16 +184,25 @@ static int en8811h_diag_show(struct seq_file *s, void *unused)
 			   diag->records - count);
 		return 0;
 	}
-	if (view == EN8811H_HISTORY) {
+	if (view == EN8811H_HISTORY || view == EN8811H_SERDES) {
 		seq_puts(s, "boot_ms event");
-		for (i = 0; i < ARRAY_SIZE(en8811h_diag_fields); i++)
-			seq_printf(s, " %s", en8811h_diag_fields[i]);
+		if (view == EN8811H_SERDES) {
+			for (i = 0; i < ARRAY_SIZE(en8811h_serdes_regs); i++)
+				seq_printf(s, " %s", en8811h_serdes_regs[i].name);
+		} else {
+			for (i = 0; i < ARRAY_SIZE(en8811h_diag_fields); i++)
+				seq_printf(s, " %s", en8811h_diag_fields[i]);
+		}
 		seq_putc(s, '\n');
 		for (n = diag->records - count; n < diag->records; n++) {
 			entry = &diag->history[n % EN8811H_HISTORY_LEN];
 			seq_printf(s, "%lld %s", entry->ms, entry->event);
-			for (i = 0; i < ARRAY_SIZE(entry->value); i++)
-				seq_printf(s, " %d", entry->value[i]);
+			if (view == EN8811H_SERDES) {
+				en8811h_serdes_show(s, entry);
+			} else {
+				for (i = 0; i < ARRAY_SIZE(entry->value); i++)
+					seq_printf(s, " %d", entry->value[i]);
+			}
 			seq_putc(s, '\n');
 		}
 		return 0;
@@ -202,6 +248,7 @@ static struct en8811h_diag *en8811h_diag_init(struct phy_device *phydev, u32 fw_
 	static const char * const files[] = {
 		[EN8811H_STATUS] = "status", [EN8811H_HISTORY] = "link_history",
 		[EN8811H_DIFF] = "register_diff", [EN8811H_ERRORS] = "error_counters",
+		[EN8811H_SERDES] = "serdes",
 	};
 	struct en8811h_diag *diag;
 	struct dentry *file;
