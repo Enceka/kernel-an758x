@@ -1787,6 +1787,8 @@ static int en8811h_monitor_training(struct phy_device *phydev, int status)
 	}
 
 	if (!phydev->link) {
+		if (phydev->master_slave_state == MASTER_SLAVE_STATE_ERR)
+			fault = true;
 		priv->ready_at = 0;
 		priv->verify_until = 0;
 		if (!(status & MDIO_AN_10GBT_STAT_LP2_5G)) {
@@ -1872,7 +1874,18 @@ static int en8811h_read_status(struct phy_device *phydev)
 	if (ret < 0)
 		return ret;
 
+	monitor = en8811h_use_training(phydev);
 	ret = genphy_read_lpa(phydev);
+	if (ret == -ENOLINK && monitor && phy_polling_mode(phydev)) {
+		/* A Clause 22 master/slave conflict is a negotiation outcome.
+		 * Keep polling, including when the user selected a fixed role.
+		 */
+		phydev->link = false;
+		phydev->autoneg_complete = false;
+		phydev->master_slave_state = MASTER_SLAVE_STATE_ERR;
+		linkmode_zero(phydev->lp_advertising);
+		goto training;
+	}
 	if (ret < 0)
 		return ret;
 
@@ -1894,7 +1907,6 @@ static int en8811h_read_status(struct phy_device *phydev)
 				 pbus_value & EN8811H_2P5G_LPA_2P5G);
 	}
 
-	monitor = en8811h_use_training(phydev);
 	if (!phydev->link)
 		goto training;
 
