@@ -69,13 +69,50 @@ A change of running triggers a fresh snapshot of the four SerDes
 words even if all other fields match. This captures the system side
 after the callback. Reading rx_stats uses only stored counters.
 
+MD32 diagnostics
+----------------
+
+PHY ID 0x03a2a411 with firmware 25062302 exposes three additional
+read-only files. Match dm_state to link_history by boot_ms and event
+order. Each distinct event captures five shared words and the log
+cursor after the SerDes reads. ERR marks individual failed samples.
+The firmware can change these words between MDIO transactions.
+
+* 0x3a84 and 0x3a90 are the unsigned operands compared by IRQ 29
+  before the firmware withdraws the 2.5G advertisement.
+* 0x3a88 counts passes through one recovery path. The restore
+  function at firmware offset 0x120c4 clears this word.
+* 0x3a9c bits 20 and 21 save AN 7.32 bit 7 and internal 0x800090 bit 9.
+  IRQ 29 sets bits 22 and 23 after clearing those advertisements.
+  The restore function clears bit 23 and restores the saved bits.
+* 0x3afc is a shared status word. 0x3de0 is a byte offset into the
+  MD32 log. Compare offsets only within a single firmware boot.
+
+Reading an_snapshot or md32_log performs live BUCKPBUS reads under
+the PHY lock while the PHY is running or negotiating. Retry on
+EAGAIN if the status word or log cursors change during capture.
+The two reads of each guard can miss a change followed by a return
+to its previous value.
+
+an_snapshot checks the IRQ 30 ready flag (0x0930 bit 31) and counts
+nonzero words in the sixteen-word block at 0x0a30 when ready.
+Firmware can consume this snapshot between host polls.
+
+md32_log reads up to 128 aligned words preceding the write cursor.
+It shows offsets and selected event codes from complete records ending
+at that cursor. The first record boundary is inferred if the window
+starts inside a record. Parameters are skipped. Event 0x01cb04ea
+precedes the threshold comparison. Events 0x01f800aa and 0x01fa00aa
+follow two separate calls to the restore function. Use dm_state and
+the advertised modes to check for actual transitions.
+
 Register map
 ------------
 
 The driver uses the phylib lock and the standard indirect MMD and
 BUCKPBUS accessors. The following table lists the fields used in traces.
-The control registers are writable by the driver. Reading a debugfs file
-only formats the stored samples.
+The control registers are writable by the driver. History and counter
+files format stored samples.
 
 .. list-table::
    :header-rows: 1

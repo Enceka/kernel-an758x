@@ -9,15 +9,33 @@ struct en8811h_diag;
 
 #ifdef CONFIG_DEBUG_FS
 #include <linux/bitfield.h>
+#include <linux/bitmap.h>
 #include <linux/debugfs.h>
+#include <linux/device.h>
 #include <linux/idr.h>
 #include <linux/seq_file.h>
 #include <linux/slab.h>
 #include <linux/timekeeping.h>
+#include <linux/unaligned.h>
 
 #include "air_phy_lib.h"
 
 #define EN8811H_HISTORY_LEN 64
+
+/* Private DM layout of EN8811H revision 1, MD32 25062302. */
+#define EN8811H_DM_FW_VERSION		0x25062302
+#define EN8811H_DM_AN_STATUS		0x0930
+#define EN8811H_DM_AN_VALID		BIT(31)
+#define EN8811H_DM_AN_FIRST		0x0a30
+#define EN8811H_DM_AN_LAST		0x0a6c
+#define EN8811H_DM_LOG_CURSOR		0x3de0
+#define EN8811H_DM_LOG_TAIL		0x3de4
+#define EN8811H_DM_LOG_BASE		0x3de8
+#define EN8811H_DM_LOG_LEN		0x3dec
+#define EN8811H_DM_LOG_LIMIT		0x3df0
+#define EN8811H_DM_LOG_START		0x1200
+#define EN8811H_DM_LOG_BYTES		0x1600
+#define EN8811H_DM_LOG_WORDS		128
 
 static DEFINE_IDA(en8811h_diag_ids);
 static const char * const en8811h_diag_fields[] = {
@@ -27,15 +45,26 @@ static const char * const en8811h_diag_fields[] = {
 	"running",
 };
 
-/* EN8811H v2.0.8 debugfs, mtk-openwrt-feeds 25.12 c41d66aa50c7. */
-static const struct {
+struct en8811h_diag_reg {
 	u32 reg;
 	const char *name;
-} en8811h_serdes_regs[] = {
+};
+
+/* EN8811H v2.0.8 debugfs, mtk-openwrt-feeds 25.12 c41d66aa50c7. */
+static const struct en8811h_diag_reg en8811h_serdes_regs[] = {
 	{ 0x3a48, "md32_loop" },
 	{ 0x3a64, "rx_sync" },
 	{ 0xc0b04, "ss_link_status" },
 	{ 0xe0004, "system_link_mode" },
+};
+
+static const struct en8811h_diag_reg en8811h_dm_regs[] = {
+	{ 0x3a84, "dm_3a84" },
+	{ 0x3a88, "dm_3a88" },
+	{ 0x3a90, "dm_3a90" },
+	{ 0x3a9c, "dm_3a9c" },
+	{ 0x3afc, "dm_3afc" },
+	{ EN8811H_DM_LOG_CURSOR, "cursor_3de0" },
 };
 
 struct en8811h_diag_entry {
@@ -43,7 +72,9 @@ struct en8811h_diag_entry {
 	const char *event;
 	s16 value[ARRAY_SIZE(en8811h_diag_fields)];
 	u8 serdes_errors;
+	u8 dm_errors;
 	u32 serdes[ARRAY_SIZE(en8811h_serdes_regs)];
+	u32 dm[ARRAY_SIZE(en8811h_dm_regs)];
 };
 
 struct en8811h_rx_stats {
@@ -65,6 +96,17 @@ struct en8811h_diag {
 	s64 last_ms;
 	struct en8811h_diag_entry history[EN8811H_HISTORY_LEN];
 };
+
+static bool en8811h_has_dm(const struct en8811h_diag *diag)
+{
+	return diag->phydev->phy_id == EN8811H_PHY_ID &&
+	       diag->fw_version == EN8811H_DM_FW_VERSION;
+}
+
+static bool en8811h_log_cursor_valid(u32 cursor)
+{
+	return cursor < EN8811H_DM_LOG_BYTES;
+}
 
 /* Attribute the entire raw 2.5G interval to its initial resolved role.
  * On link loss the PHY may already report a different role or speed.
@@ -219,12 +261,25 @@ static void en8811h_diag_sample(struct en8811h_diag *diag, struct phy_device *ph
 			diag->read_errors++;
 		}
 	}
+	if (en8811h_has_dm(diag)) {
+		for (i = 0; i < ARRAY_SIZE(en8811h_dm_regs); i++) {
+			u32 reg = en8811h_dm_regs[i].reg;
+
+			if (air_phy_buckpbus_reg_read(phydev, reg, &entry.dm[i]) < 0 ||
+			    (reg == EN8811H_DM_LOG_CURSOR &&
+			     !en8811h_log_cursor_valid(entry.dm[i]))) {
+				entry.dm_errors |= BIT(i);
+				diag->read_errors++;
+			}
+		}
+	}
 	diag->history[diag->records++ % EN8811H_HISTORY_LEN] = entry;
 }
 
 enum en8811h_diag_view {
 	EN8811H_STATUS, EN8811H_HISTORY, EN8811H_DIFF, EN8811H_ERRORS,
 	EN8811H_SERDES, EN8811H_RX_STATS,
+	EN8811H_DM_STATE, EN8811H_AN_SNAPSHOT, EN8811H_MD32_LOG,
 };
 
 static void en8811h_show_rx_stats(struct seq_file *s, const char *role,
@@ -237,16 +292,220 @@ static void en8811h_show_rx_stats(struct seq_file *s, const char *role,
 		   stats->drops_running, stats->drops_other);
 }
 
-static void en8811h_serdes_show(struct seq_file *s, const struct en8811h_diag_entry *entry)
+static void en8811h_show_words(struct seq_file *s, const u32 *words, u8 errors,
+			       unsigned int count)
 {
 	unsigned int i;
 
-	for (i = 0; i < ARRAY_SIZE(en8811h_serdes_regs); i++) {
-		if (entry->serdes_errors & BIT(i))
+	for (i = 0; i < count; i++) {
+		if (errors & BIT(i))
 			seq_puts(s, " ERR");
 		else
-			seq_printf(s, " 0x%08x", entry->serdes[i]);
+			seq_printf(s, " 0x%08x", words[i]);
 	}
+}
+
+/* IRQ 30 publishes sixteen words and sets bit 31 in a separate status
+ * word. Keep only an occupancy count, never the AN pages or a fingerprint.
+ */
+static int en8811h_an_snapshot_show(struct seq_file *s, struct phy_device *phydev)
+{
+	u32 before, after, addr, word;
+	unsigned int nonzero = 0;
+	int ret;
+
+	ret = air_phy_buckpbus_reg_read(phydev, EN8811H_DM_AN_STATUS, &before);
+	if (ret < 0)
+		return ret;
+	if (before == U32_MAX)
+		return -EIO;
+
+	if (before & EN8811H_DM_AN_VALID) {
+		for (addr = EN8811H_DM_AN_FIRST; addr <= EN8811H_DM_AN_LAST;
+		     addr += sizeof(word)) {
+			ret = air_phy_buckpbus_reg_read(phydev, addr, &word);
+			if (ret < 0)
+				return ret;
+			if (word)
+				nonzero++;
+		}
+	}
+
+	ret = air_phy_buckpbus_reg_read(phydev, EN8811H_DM_AN_STATUS, &after);
+	if (ret < 0)
+		return ret;
+	if (before != after)
+		return -EAGAIN;
+
+	seq_printf(s, "valid %u\n", !!(before & EN8811H_DM_AN_VALID));
+	if (before & EN8811H_DM_AN_VALID)
+		seq_printf(s, "nonzero_words %u\n", nonzero);
+	return 0;
+}
+
+/* The firmware stores an MD32 address and byte offsets. Never use an
+ * address or length read from DM to select a BUCKPBUS region.
+ */
+static int en8811h_log_cursor(struct phy_device *phydev, u32 *cursor, u32 *tail)
+{
+	u32 base, len, limit;
+	int ret;
+
+	ret = air_phy_buckpbus_reg_read(phydev, EN8811H_DM_LOG_BASE, &base);
+	if (ret < 0)
+		return ret;
+	ret = air_phy_buckpbus_reg_read(phydev, EN8811H_DM_LOG_LEN, &len);
+	if (ret < 0)
+		return ret;
+	ret = air_phy_buckpbus_reg_read(phydev, EN8811H_DM_LOG_LIMIT, &limit);
+	if (ret < 0)
+		return ret;
+	if (base != 0x08000000 + EN8811H_DM_LOG_START ||
+	    len != EN8811H_DM_LOG_BYTES || limit != EN8811H_DM_LOG_BYTES)
+		return -EIO;
+
+	ret = air_phy_buckpbus_reg_read(phydev, EN8811H_DM_LOG_CURSOR, cursor);
+	if (ret < 0)
+		return ret;
+	ret = air_phy_buckpbus_reg_read(phydev, EN8811H_DM_LOG_TAIL, tail);
+	if (ret < 0)
+		return ret;
+	if (!en8811h_log_cursor_valid(*cursor) || !en8811h_log_cursor_valid(*tail))
+		return -EIO;
+	return 0;
+}
+
+/* MD32 writes a byte stream. Header bytes are 0xe3 + payload length,
+ * event ID (high, low) and four two-bit argument types. Skip arguments.
+ */
+static unsigned int en8811h_record_size(const u8 *header)
+{
+	static const u8 widths[] = { 1, 2, 0, 4 };
+	unsigned int i, len = 0;
+
+	for (i = 0; i < 8; i += 2)
+		len += widths[(header[3] >> i) & 3];
+
+	if (header[0] != 0xe3 + len || !get_unaligned_be16(header + 1))
+		return 0;
+	return 4 + len;
+}
+
+static bool en8811h_log_marker(u32 code)
+{
+	switch (code) {
+	case 0x005e00aa:
+	case 0x006600aa:
+	case 0x01bb00aa:
+	case 0x01c8045a:
+	case 0x01ca06da:
+	case 0x01cb04ea:
+	case 0x01cc08fa:
+	case 0x01d5045a:
+	case 0x01d70855:
+	case 0x01d80855:
+	case 0x01f500aa:
+	case 0x01f800aa:
+	case 0x01fa00aa:
+	case 0x01fb04ea:
+		return true;
+	default:
+		return false;
+	}
+}
+
+/* A bounded window may begin inside an argument. Accept only complete
+ * chains ending at the sampled cursor, then walk forward by record size.
+ */
+static void en8811h_log_show_records(struct seq_file *s, const u8 *data,
+				     unsigned int count, u32 start)
+{
+	DECLARE_BITMAP(boundary, EN8811H_DM_LOG_WORDS * sizeof(u32) + 1) = {};
+	unsigned int pos, size, first = count;
+	u32 code;
+
+	__set_bit(count, boundary);
+	for (pos = count; pos >= 4; pos--) {
+		unsigned int off = pos - 4;
+
+		size = en8811h_record_size(data + off);
+		if (size && off + size <= count && test_bit(off + size, boundary)) {
+			__set_bit(off, boundary);
+			first = off;
+		}
+	}
+
+	seq_puts(s, "offset_bytes marker\n");
+	for (pos = first; pos < count; pos += size) {
+		size = en8811h_record_size(data + pos);
+		code = (u32)get_unaligned_be16(data + pos + 1) << 16 |
+		       (size - 4) << 8 | data[pos + 3];
+		if (en8811h_log_marker(code))
+			seq_printf(s, "0x%04x 0x%08x\n",
+				   (start + pos) % EN8811H_DM_LOG_BYTES, code);
+	}
+}
+
+static int en8811h_md32_log_show(struct seq_file *s, struct phy_device *phydev)
+{
+	u8 data[EN8811H_DM_LOG_WORDS * sizeof(u32)];
+	u32 cursor, tail, after, tail_after, start, word, addr;
+	unsigned int count, skip, i;
+	int ret;
+
+	ret = en8811h_log_cursor(phydev, &cursor, &tail);
+	if (ret)
+		return ret;
+
+	/* Round the end up to a bus word, but parse only published bytes. */
+	count = (cursor + EN8811H_DM_LOG_BYTES - tail) % EN8811H_DM_LOG_BYTES;
+	count = min_t(unsigned int, count, sizeof(data) - (ALIGN(cursor, 4) - cursor));
+	start = (cursor + EN8811H_DM_LOG_BYTES - count) % EN8811H_DM_LOG_BYTES;
+	skip = count ? start % sizeof(word) : 0;
+	for (i = 0; i < count + skip; i += sizeof(word)) {
+		addr = (start - skip + i) % EN8811H_DM_LOG_BYTES;
+		ret = air_phy_buckpbus_reg_read(phydev, EN8811H_DM_LOG_START + addr,
+						&word);
+		if (ret < 0)
+			return ret;
+		put_unaligned_le32(word, data + i);
+	}
+
+	/* The PHY mutex excludes host restarts, but MD32 runs independently. */
+	ret = en8811h_log_cursor(phydev, &after, &tail_after);
+	if (ret)
+		return ret;
+	if (cursor != after || tail != tail_after)
+		return -EAGAIN;
+
+	en8811h_log_show_records(s, data + skip, count, start);
+	return 0;
+}
+
+static int en8811h_live_show(struct seq_file *s, unsigned long view)
+{
+	struct en8811h_diag *diag = s->private;
+	struct phy_device *phydev = diag->phydev;
+	int ret;
+
+	/* Unbind drains debugfs readers under the device lock. Never wait
+	 * for that lock inside the debugfs proxy.
+	 */
+	ACQUIRE(device_try, devlock)(&phydev->mdio.dev);
+	ret = ACQUIRE_ERR(device_try, &devlock);
+	if (ret)
+		return ret;
+
+	guard(mutex)(&phydev->lock);
+	if (!en8811h_has_dm(diag) || !phydev->drv)
+		return -ENODEV;
+	if (phydev->suspended || phydev->suspended_by_mdio_bus ||
+	    (phydev->state != PHY_RUNNING && phydev->state != PHY_NOLINK))
+		return -EBUSY;
+
+	if (view == EN8811H_AN_SNAPSHOT)
+		return en8811h_an_snapshot_show(s, phydev);
+	return en8811h_md32_log_show(s, phydev);
 }
 
 static int en8811h_diag_show(struct seq_file *s, void *unused)
@@ -256,6 +515,9 @@ static int en8811h_diag_show(struct seq_file *s, void *unused)
 	unsigned long view = debugfs_get_aux_num(s->file);
 	u64 count, n;
 	unsigned int i;
+
+	if (view == EN8811H_AN_SNAPSHOT || view == EN8811H_MD32_LOG)
+		return en8811h_live_show(s, view);
 
 	guard(mutex)(&diag->phydev->lock);
 	if (view == EN8811H_RX_STATS) {
@@ -272,11 +534,14 @@ static int en8811h_diag_show(struct seq_file *s, void *unused)
 			   diag->records - count);
 		return 0;
 	}
-	if (view == EN8811H_HISTORY || view == EN8811H_SERDES) {
+	if (view == EN8811H_HISTORY || view == EN8811H_SERDES || view == EN8811H_DM_STATE) {
 		seq_puts(s, "boot_ms event");
 		if (view == EN8811H_SERDES) {
 			for (i = 0; i < ARRAY_SIZE(en8811h_serdes_regs); i++)
 				seq_printf(s, " %s", en8811h_serdes_regs[i].name);
+		} else if (view == EN8811H_DM_STATE) {
+			for (i = 0; i < ARRAY_SIZE(en8811h_dm_regs); i++)
+				seq_printf(s, " %s", en8811h_dm_regs[i].name);
 		} else {
 			for (i = 0; i < ARRAY_SIZE(en8811h_diag_fields); i++)
 				seq_printf(s, " %s", en8811h_diag_fields[i]);
@@ -286,7 +551,11 @@ static int en8811h_diag_show(struct seq_file *s, void *unused)
 			entry = &diag->history[n % EN8811H_HISTORY_LEN];
 			seq_printf(s, "%lld %s", entry->ms, entry->event);
 			if (view == EN8811H_SERDES) {
-				en8811h_serdes_show(s, entry);
+				en8811h_show_words(s, entry->serdes, entry->serdes_errors,
+						   ARRAY_SIZE(entry->serdes));
+			} else if (view == EN8811H_DM_STATE) {
+				en8811h_show_words(s, entry->dm, entry->dm_errors,
+						   ARRAY_SIZE(entry->dm));
 			} else {
 				for (i = 0; i < ARRAY_SIZE(entry->value); i++)
 					seq_printf(s, " %d", entry->value[i]);
@@ -338,6 +607,9 @@ static struct en8811h_diag *en8811h_diag_init(struct phy_device *phydev, u32 fw_
 		[EN8811H_DIFF] = "register_diff", [EN8811H_ERRORS] = "error_counters",
 		[EN8811H_SERDES] = "serdes",
 		[EN8811H_RX_STATS] = "rx_stats",
+		[EN8811H_DM_STATE] = "dm_state",
+		[EN8811H_AN_SNAPSHOT] = "an_snapshot",
+		[EN8811H_MD32_LOG] = "md32_log",
 	};
 	struct en8811h_diag *diag;
 	struct dentry *file;
@@ -361,6 +633,8 @@ static struct en8811h_diag *en8811h_diag_init(struct phy_device *phydev, u32 fw_
 	if (IS_ERR_OR_NULL(diag->dir))
 		goto fail;
 	for (i = 0; i < ARRAY_SIZE(files); i++) {
+		if (i >= EN8811H_DM_STATE && !en8811h_has_dm(diag))
+			break;
 		file = debugfs_create_file_aux_num(files[i], 0400, diag->dir, diag, i,
 						   &en8811h_diag_fops);
 		if (IS_ERR_OR_NULL(file))
