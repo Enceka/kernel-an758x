@@ -979,6 +979,50 @@ drop:
 	return true;
 }
 
+#ifdef CONFIG_DEBUG_FS
+/* eth_type_trans() has pulled the Ethernet header. The stack has not
+ * set skb_network_header() yet, so dissect from skb->data explicitly.
+ */
+static void airoha_ppe_rx_account(struct airoha_ppe_rx_diag *diag,
+				  const struct sk_buff *skb, u8 reason, u16 foe)
+{
+	struct airoha_ppe_rx_count *count;
+	struct flow_keys keys = {};
+	u16 sport;
+	int i;
+
+	if (!__skb_flow_dissect(NULL, skb, &flow_keys_dissector, &keys,
+				skb->data, skb->protocol, 0, skb_headlen(skb),
+				FLOW_DISSECTOR_F_STOP_AT_ENCAP) ||
+	    keys.basic.ip_proto != IPPROTO_TCP)
+		return;
+
+	sport = ntohs(keys.ports.src);
+	if (!sport || sport != READ_ONCE(diag->sport))
+		return;
+
+	guard(spinlock_bh)(&diag->lock);
+	if (sport != diag->sport)
+		return;
+
+	for (i = 0; i < diag->used; i++) {
+		count = &diag->counts[i];
+		if (count->reason == reason && count->foe == foe)
+			goto found;
+	}
+
+	if (diag->used == ARRAY_SIZE(diag->counts)) {
+		diag->overflow++;
+		return;
+	}
+	count = &diag->counts[diag->used++];
+	*count = (struct airoha_ppe_rx_count){ .reason = reason, .foe = foe };
+found:
+	count->skbs++;
+	count->bytes += skb->len;
+}
+#endif
+
 static int airoha_qdma_rx_process(struct airoha_queue *q, int budget)
 {
 	enum dma_data_direction dir = page_pool_get_dma_dir(q->page_pool);
@@ -1098,6 +1142,11 @@ static int airoha_qdma_rx_process(struct airoha_queue *q, int budget)
 				     PKT_HASH_TYPE_L4);
 
 		reason = FIELD_GET(AIROHA_RXD4_PPE_CPU_REASON, msg1);
+#ifdef CONFIG_DEBUG_FS
+		if (unlikely(READ_ONCE(eth->ppe->rx_diag.sport)) &&
+		    FIELD_GET(QDMA_ETH_RXMSG_SPORT_MASK, msg1) == HSGMII_LAN_7581_ETH_SRCPORT)
+			airoha_ppe_rx_account(&eth->ppe->rx_diag, q->skb, reason, hash);
+#endif
 		if (reason == PPE_CPU_REASON_HIT_UNBIND ||
 		    reason == PPE_CPU_REASON_HIT_UNBIND_RATE_REACHED)
 			airoha_ppe_check_skb(&eth->ppe->dev, q->skb, hash,

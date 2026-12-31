@@ -221,9 +221,61 @@ static int airoha_min_set(void *data, u64 val)
 }
 DEFINE_DEBUGFS_ATTRIBUTE(airoha_min_fops, airoha_min_get, airoha_min_set, "%llu\n");
 
+static int airoha_rx_sport_get(void *data, u64 *val)
+{
+	struct airoha_ppe_rx_diag *diag = data;
+
+	*val = READ_ONCE(diag->sport);
+	return 0;
+}
+
+static int airoha_rx_sport_set(void *data, u64 val)
+{
+	struct airoha_ppe_rx_diag *diag = data;
+
+	if (val > U16_MAX)
+		return -EINVAL;
+
+	/* Zero freezes the sample. Any nonzero write starts a fresh one. */
+	guard(spinlock_bh)(&diag->lock);
+	if (val) {
+		diag->used = 0;
+		diag->overflow = 0;
+	}
+	WRITE_ONCE(diag->sport, (u16)val);
+	return 0;
+}
+DEFINE_DEBUGFS_ATTRIBUTE(airoha_rx_sport_fops, airoha_rx_sport_get,
+			 airoha_rx_sport_set, "%llu\n");
+
+static int airoha_rx_stats_show(struct seq_file *m, void *unused)
+{
+	struct airoha_ppe_rx_diag *diag = m->private;
+	int i;
+
+	guard(spinlock_bh)(&diag->lock);
+	seq_printf(m, "overflow_skbs %llu\n", diag->overflow);
+	seq_puts(m, "reason foe skbs bytes\n");
+	for (i = 0; i < diag->used; i++) {
+		const struct airoha_ppe_rx_count *count = &diag->counts[i];
+
+		seq_printf(m, "0x%02x 0x%04x %llu %llu\n", count->reason,
+			   count->foe, count->skbs, count->bytes);
+	}
+	return 0;
+}
+DEFINE_SHOW_ATTRIBUTE(airoha_rx_stats);
+
 int airoha_ppe_debugfs_init(struct airoha_ppe *ppe)
 {
 	ppe->debugfs_dir = debugfs_create_dir("ppe", NULL);
+	if (airoha_is_7581(ppe->eth)) {
+		spin_lock_init(&ppe->rx_diag.lock);
+		debugfs_create_file("gdm4_rx_stats", 0400, ppe->debugfs_dir,
+				    &ppe->rx_diag, &airoha_rx_stats_fops);
+		debugfs_create_file("gdm4_rx_tcp_sport", 0600, ppe->debugfs_dir,
+				    &ppe->rx_diag, &airoha_rx_sport_fops);
+	}
 	if (ppe->cpu_init && ros_ppe_debugfs_init(ppe->debugfs_dir)) {
 		debugfs_create_file("stats", 0444, ppe->debugfs_dir, ppe, &airoha_ppe_stats_fops);
 		debugfs_create_file("config", 0444, ppe->debugfs_dir, ppe, &airoha_config_fops);

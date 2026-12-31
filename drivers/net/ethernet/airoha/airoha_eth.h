@@ -733,6 +733,23 @@ struct airoha_gdm_port {
 #define AIROHA_RXD4_PPE_CPU_REASON	GENMASK(20, 16)
 #define AIROHA_RXD4_FOE_ENTRY		GENMASK(15, 0)
 
+#ifdef CONFIG_DEBUG_FS
+struct airoha_ppe_rx_count {
+	u64 skbs;
+	u64 bytes;
+	u16 foe;
+	u8 reason;
+};
+
+struct airoha_ppe_rx_diag {
+	spinlock_t lock;
+	u16 sport;
+	u16 used;
+	u64 overflow;
+	struct airoha_ppe_rx_count counts[32];
+};
+#endif
+
 struct airoha_ppe_errors {
 	u64 ifc_enospc;
 	u64 ifc_unsupported;
@@ -763,6 +780,9 @@ struct airoha_ppe {
 	dma_addr_t foe_stats_dma;
 
 	struct dentry *debugfs_dir;
+#ifdef CONFIG_DEBUG_FS
+	struct airoha_ppe_rx_diag rx_diag;
+#endif
 	/* IFC slots and their owners are protected by ppe_lock. */
 	struct {
 		struct airoha_flow_table_entry *owner;
