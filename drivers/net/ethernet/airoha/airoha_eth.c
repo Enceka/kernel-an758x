@@ -4345,6 +4345,14 @@ static int airoha_nway_reset(struct net_device *netdev)
 	return phy_ethtool_nway_reset(netdev);
 }
 
+static int airoha_get_eee(struct net_device *netdev, struct ethtool_keee *eee)
+{
+	if (!netdev->phydev)
+		return -EOPNOTSUPP;
+
+	return phy_ethtool_get_eee(netdev->phydev, eee);
+}
+
 static const struct ethtool_ops airoha_ethtool_ops = {
 	.get_drvinfo		= airoha_ethtool_get_drvinfo,
 	.get_eth_mac_stats      = airoha_ethtool_get_mac_stats,
@@ -4352,6 +4360,7 @@ static const struct ethtool_ops airoha_ethtool_ops = {
 	.get_link_ksettings	= phy_ethtool_get_link_ksettings,
 	.set_link_ksettings	= airoha_set_link_ksettings,
 	.nway_reset		= airoha_nway_reset,
+	.get_eee		= airoha_get_eee,
 	.get_link		= ethtool_op_get_link,
 };
 
