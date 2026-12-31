@@ -207,10 +207,16 @@ struct led {
 #define clk_hw_to_en8811h_priv(_hw)			\
 	container_of(_hw, struct en8811h_priv, hw)
 
+enum en8811h_retry_stage {
+	EN8811H_RETRY_INITIAL,
+	EN8811H_RETRY_AFTER_100M,
+	EN8811H_RETRY_DONE,
+};
+
 struct en8811h_priv {
 	u32			firmware_version;
 	bool			mcu_needs_restart;
-	bool			downshift_retried;
+	enum en8811h_retry_stage retry_stage;
 	unsigned long		lp_2p5g_expires;
 	unsigned long		restore_2p5g_at;
 	struct led		led[EN8811H_LED_COUNT];
@@ -1441,7 +1447,7 @@ static int en8811h_config_aneg(struct phy_device *phydev)
 		return ret;
 
 	priv->lp_2p5g_expires = 0;
-	priv->downshift_retried = false;
+	priv->retry_stage = EN8811H_RETRY_INITIAL;
 	return __genphy_config_aneg(phydev, ret > 0);
 }
 
@@ -1465,52 +1471,10 @@ static int en8811h_restart_training(struct phy_device *phydev)
 	return 0;
 }
 
-/* MD32 25062302 can switch to forced master after failed 2.5G training.
- * The peer may then withdraw both gigabit rates. Remember its AN 7.33
- * ability for one training cycle (about 20 s on an RTL8156), since the
- * final partner advertisement only lists 10/100 in this case.
- * MD32 can leave forced master set after a successful 2.5G link,
- * so sample the peer's ability even if training starts in that mode.
- */
-static int en8811h_retry_downshift(struct phy_device *phydev)
+static int en8811h_retry_100m(struct phy_device *phydev)
 {
 	struct en8811h_priv *priv = phydev->priv;
-	unsigned long expires = priv->lp_2p5g_expires;
 	int ret;
-
-	if (!phy_id_compare_model(phydev->phy_id, EN8811H_PHY_ID) ||
-	    priv->firmware_version != 0x25062302 || !phy_polling_mode(phydev) ||
-	    phydev->autoneg != AUTONEG_ENABLE ||
-	    (phydev->master_slave_set != MASTER_SLAVE_CFG_UNSUPPORTED &&
-	     phydev->master_slave_set != MASTER_SLAVE_CFG_UNKNOWN) ||
-	    !linkmode_test_bit(ETHTOOL_LINK_MODE_2500baseT_Full_BIT,
-			       phydev->advertising))
-		return 0;
-
-	if (!phydev->link) {
-		if (priv->downshift_retried || phydev->state == PHY_RUNNING ||
-		    (expires && time_before_eq(jiffies, expires)))
-			return 0;
-
-		/* A continuously asserted LP bit must not renew the window. */
-		ret = phy_read_mmd(phydev, MDIO_MMD_AN, MDIO_AN_10GBT_STAT);
-		if (ret < 0 || ret == 0xffff)
-			return 0;
-		if (!(ret & MDIO_AN_10GBT_STAT_LP2_5G))
-			priv->lp_2p5g_expires = 0;
-		else if (!expires &&
-			 phydev->master_slave_get != MASTER_SLAVE_CFG_SLAVE_FORCE)
-			priv->lp_2p5g_expires = (jiffies + 25 * HZ) ?: 1;
-		return 0;
-	}
-
-	/* Consume the sample on the first link and accept any retry result. */
-	priv->lp_2p5g_expires = 0;
-	priv->downshift_retried = false;
-	if (!expires || time_after(jiffies, expires) ||
-	    phydev->speed != SPEED_100 ||
-	    phydev->master_slave_get != MASTER_SLAVE_CFG_MASTER_FORCE)
-		return 0;
 
 	ret = phy_clear_bits(phydev, MII_CTRL1000,
 			     CTL1000_ENABLE_MASTER | CTL1000_AS_MASTER);
@@ -1518,7 +1482,7 @@ static int en8811h_retry_downshift(struct phy_device *phydev)
 		return ret;
 
 	/* A direct restart can repeat the same downshift with RTL8156.
-	 * Allow one gigabit training interval before the final attempt.
+	 * Allow one gigabit training interval before restoring 2.5G.
 	 * Only change the PHY register, keeping the requested modes intact.
 	 */
 	if (linkmode_test_bit(ETHTOOL_LINK_MODE_1000baseT_Full_BIT,
@@ -1538,7 +1502,79 @@ static int en8811h_retry_downshift(struct phy_device *phydev)
 	}
 
 	phydev_info(phydev, "Retrying autonegotiation after 2.5G training fell back to 100M\n");
-	priv->downshift_retried = true;
+	priv->retry_stage = EN8811H_RETRY_AFTER_100M;
+	return 0;
+}
+
+/* MD32 25062302 can switch to forced master after failed 2.5G training.
+ * The peer may then withdraw 2.5G or both gigabit rates. Remember its
+ * AN 7.33 ability for one training cycle (about 20 s on an RTL8156).
+ * MD32 can leave forced master set after a successful 2.5G link,
+ * so sample the peer's ability even if training starts in that mode.
+ */
+static int en8811h_retry_downshift(struct phy_device *phydev)
+{
+	struct en8811h_priv *priv = phydev->priv;
+	bool after_100m = priv->retry_stage == EN8811H_RETRY_AFTER_100M;
+	unsigned long expires = priv->lp_2p5g_expires;
+	int speed = phydev->speed;
+	int ret;
+
+	if (!phy_id_compare_model(phydev->phy_id, EN8811H_PHY_ID) ||
+	    priv->firmware_version != 0x25062302 || !phy_polling_mode(phydev) ||
+	    phydev->autoneg != AUTONEG_ENABLE ||
+	    (phydev->master_slave_set != MASTER_SLAVE_CFG_UNSUPPORTED &&
+	     phydev->master_slave_set != MASTER_SLAVE_CFG_UNKNOWN) ||
+	    !linkmode_test_bit(ETHTOOL_LINK_MODE_2500baseT_Full_BIT,
+			       phydev->advertising))
+		return 0;
+
+	if (!phydev->link) {
+		if (priv->retry_stage == EN8811H_RETRY_DONE ||
+		    phydev->state == PHY_RUNNING ||
+		    (expires && time_before_eq(jiffies, expires)))
+			return 0;
+
+		/* A continuously asserted LP bit must not renew the window. */
+		ret = phy_read_mmd(phydev, MDIO_MMD_AN, MDIO_AN_10GBT_STAT);
+		if (ret < 0 || ret == 0xffff)
+			return 0;
+		if (!(ret & MDIO_AN_10GBT_STAT_LP2_5G))
+			priv->lp_2p5g_expires = 0;
+		else if (!expires &&
+			 phydev->master_slave_get != MASTER_SLAVE_CFG_SLAVE_FORCE)
+			priv->lp_2p5g_expires = (jiffies + 25 * HZ) ?: 1;
+		return 0;
+	}
+
+	/* Consume the sample on the first link. The final attempt takes
+	 * no samples, so its result is always accepted. A later link loss
+	 * starts a new episode.
+	 */
+	priv->lp_2p5g_expires = 0;
+	priv->retry_stage = EN8811H_RETRY_INITIAL;
+
+	if (!expires || time_after(jiffies, expires) ||
+	    phydev->master_slave_get != MASTER_SLAVE_CFG_MASTER_FORCE)
+		return 0;
+
+	if (speed == SPEED_100) {
+		if (!after_100m)
+			return en8811h_retry_100m(phydev);
+	} else if (speed != SPEED_1000 ||
+		   linkmode_test_bit(ETHTOOL_LINK_MODE_2500baseT_Full_BIT,
+				     phydev->lp_advertising)) {
+		return 0;
+	}
+
+	/* Keep the role and advertisement intact for the final restart. */
+	ret = en8811h_restart_training(phydev);
+	if (ret < 0)
+		return ret;
+
+	priv->retry_stage = EN8811H_RETRY_DONE;
+	phydev_info(phydev, "Final autonegotiation restart after 2.5G training fell back to %dM\n",
+		    speed);
 	return 0;
 }
 
@@ -1634,7 +1670,7 @@ static int en8811h_read_status(struct phy_device *phydev)
 	/* Only supports full duplex */
 	phydev->duplex = DUPLEX_FULL;
 
-	if (priv->lp_2p5g_expires || priv->downshift_retried)
+	if (priv->lp_2p5g_expires || priv->retry_stage != EN8811H_RETRY_INITIAL)
 		return en8811h_retry_downshift(phydev);
 
 	return 0;
