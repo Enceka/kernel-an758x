@@ -4325,11 +4325,33 @@ void airoha_eth_pon_unregister_controller(struct net_device *netdev,
 }
 EXPORT_SYMBOL_GPL(airoha_eth_pon_unregister_controller);
 
+static int airoha_set_link_ksettings(struct net_device *netdev,
+				     const struct ethtool_link_ksettings *cmd)
+{
+	/* The rate-adapting copper PHY needs autonegotiation. Reject forced
+	 * modes before phylib applies the request asynchronously.
+	 */
+	if (!netdev->phydev || cmd->base.autoneg != AUTONEG_ENABLE)
+		return -EOPNOTSUPP;
+
+	return phy_ethtool_set_link_ksettings(netdev, cmd);
+}
+
+static int airoha_nway_reset(struct net_device *netdev)
+{
+	if (!netdev->phydev)
+		return -EOPNOTSUPP;
+
+	return phy_ethtool_nway_reset(netdev);
+}
+
 static const struct ethtool_ops airoha_ethtool_ops = {
 	.get_drvinfo		= airoha_ethtool_get_drvinfo,
 	.get_eth_mac_stats      = airoha_ethtool_get_mac_stats,
 	.get_rmon_stats		= airoha_ethtool_get_rmon_stats,
 	.get_link_ksettings	= phy_ethtool_get_link_ksettings,
+	.set_link_ksettings	= airoha_set_link_ksettings,
+	.nway_reset		= airoha_nway_reset,
 	.get_link		= ethtool_op_get_link,
 };
 
