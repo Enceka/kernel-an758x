@@ -186,6 +186,8 @@
 
 #define EN8811H_PBUS_ADDR_OFFS	8
 
+#include "air_en8811h_diag.h"
+
 /* Default LED setup:
  * GPIO5 <-> LED0  On: Link detected, blink Rx/Tx
  * GPIO4 <-> LED1  On: Link detected at 2500 or 1000 Mbps
@@ -214,6 +216,8 @@ enum en8811h_retry_stage {
 };
 
 struct en8811h_priv {
+	struct en8811h_diag	*diag;
+	unsigned long		fast_poll_until;
 	u32			firmware_version;
 	bool			mcu_needs_restart;
 	enum en8811h_retry_stage retry_stage;
@@ -1239,7 +1243,25 @@ static int en8811h_probe(struct phy_device *phydev)
 	if (ret)
 		return ret;
 
+	priv->diag = en8811h_diag_init(phydev, priv->firmware_version);
 	return 0;
+}
+
+static void en8811h_remove(struct phy_device *phydev)
+{
+	struct en8811h_priv *priv = phydev->priv;
+
+	en8811h_diag_remove(priv->diag);
+}
+
+static unsigned int en8811h_get_next_update_time(struct phy_device *phydev)
+{
+	struct en8811h_priv *priv = phydev->priv;
+
+	if (priv->diag && time_before(jiffies, priv->fast_poll_until))
+		return msecs_to_jiffies(200);
+
+	return HZ;
 }
 
 static int an8811hb_config_serdes_polarity(struct phy_device *phydev)
@@ -1449,12 +1471,14 @@ static int en8811h_config_aneg(struct phy_device *phydev)
 
 	priv->lp_2p5g_expires = 0;
 	priv->retry_stage = EN8811H_RETRY_INITIAL;
+	priv->fast_poll_until = jiffies + 25 * HZ;
 	return __genphy_config_aneg(phydev, ret > 0);
 }
 
 /* Keep intermediate links private to the training sequence. */
 static int en8811h_restart_training(struct phy_device *phydev)
 {
+	struct en8811h_priv *priv = phydev->priv;
 	int ret = genphy_restart_aneg(phydev);
 
 	if (ret < 0)
@@ -1469,6 +1493,8 @@ static int en8811h_restart_training(struct phy_device *phydev)
 	phydev->master_slave_get = MASTER_SLAVE_CFG_UNKNOWN;
 	phydev->master_slave_state = MASTER_SLAVE_STATE_UNKNOWN;
 	linkmode_zero(phydev->lp_advertising);
+	priv->fast_poll_until = jiffies + 25 * HZ;
+	en8811h_diag_sample(priv->diag, phydev, "restart");
 	return 0;
 }
 
@@ -1598,6 +1624,8 @@ static int en8811h_read_status(struct phy_device *phydev)
 	if (priv->restore_2p5g_at) {
 		int adv;
 
+		if (!ret)
+			en8811h_diag_sample(priv->diag, phydev, NULL);
 		if (!ret && !phydev->link && time_before(jiffies, priv->restore_2p5g_at))
 			return 0;
 
@@ -1646,8 +1674,12 @@ static int en8811h_read_status(struct phy_device *phydev)
 	if (phydev->autoneg_complete)
 		phy_resolve_aneg_pause(phydev);
 
-	if (!phydev->link)
+	if (!phydev->link) {
+		if (phydev->state == PHY_RUNNING)
+			priv->fast_poll_until = jiffies + 25 * HZ;
+		en8811h_diag_sample(priv->diag, phydev, NULL);
 		return en8811h_retry_downshift(phydev);
+	}
 
 	/* Get real speed from vendor register */
 	val = phy_read(phydev, AIR_AUX_CTRL_STATUS);
@@ -1679,6 +1711,10 @@ static int en8811h_read_status(struct phy_device *phydev)
 
 	/* Only supports full duplex */
 	phydev->duplex = DUPLEX_FULL;
+
+	if (phydev->state != PHY_RUNNING)
+		priv->fast_poll_until = jiffies + 5 * HZ;
+	en8811h_diag_sample(priv->diag, phydev, NULL);
 
 	if (priv->lp_2p5g_expires || priv->retry_stage != EN8811H_RETRY_INITIAL)
 		return en8811h_retry_downshift(phydev);
@@ -1747,6 +1783,8 @@ static struct phy_driver en8811h_driver[] = {
 	PHY_ID_MATCH_MODEL(EN8811H_PHY_ID),
 	.name			= "Airoha EN8811H",
 	.probe			= en8811h_probe,
+	.remove			= en8811h_remove,
+	.get_next_update_time	= en8811h_get_next_update_time,
 	.get_features		= en8811h_get_features,
 	.config_init		= en8811h_config_init,
 	.get_rate_matching	= en8811h_get_rate_matching,
