@@ -18,6 +18,7 @@
 #include <linux/phy/phy-common-props.h>
 #include <linux/firmware.h>
 #include <linux/bitfield.h>
+#include <linux/jiffies.h>
 #include <linux/property.h>
 #include <linux/wordpart.h>
 #include <linux/unaligned.h>
@@ -209,6 +210,8 @@ struct led {
 struct en8811h_priv {
 	u32			firmware_version;
 	bool			mcu_needs_restart;
+	bool			downshift_retried;
+	unsigned long		lp_2p5g_expires;
 	struct led		led[EN8811H_LED_COUNT];
 	struct clk_hw		hw;
 	struct phy_device	*phydev;
@@ -1410,9 +1413,13 @@ static int en8811h_get_rate_matching(struct phy_device *phydev,
 
 static int en8811h_config_aneg(struct phy_device *phydev)
 {
+	struct en8811h_priv *priv = phydev->priv;
 	bool changed = false;
 	int ret;
 	u32 adv;
+
+	priv->lp_2p5g_expires = 0;
+	priv->downshift_retried = false;
 
 	if (phydev->autoneg == AUTONEG_DISABLE) {
 		phydev_warn(phydev, "Disabling autoneg is not supported\n");
@@ -1429,6 +1436,74 @@ static int en8811h_config_aneg(struct phy_device *phydev)
 		changed = true;
 
 	return __genphy_config_aneg(phydev, changed);
+}
+
+/* MD32 25062302 can switch to forced master after failed 2.5G training.
+ * The peer may then withdraw both gigabit rates. Remember its AN 7.33
+ * ability for one training cycle (about 20 s on an RTL8156), since the
+ * final partner advertisement only lists 10/100 in this case.
+ */
+static int en8811h_retry_downshift(struct phy_device *phydev)
+{
+	struct en8811h_priv *priv = phydev->priv;
+	unsigned long expires = priv->lp_2p5g_expires;
+	int ret;
+
+	if (!phy_id_compare_model(phydev->phy_id, EN8811H_PHY_ID) ||
+	    priv->firmware_version != 0x25062302 || !phy_polling_mode(phydev) ||
+	    phydev->autoneg != AUTONEG_ENABLE ||
+	    (phydev->master_slave_set != MASTER_SLAVE_CFG_UNSUPPORTED &&
+	     phydev->master_slave_set != MASTER_SLAVE_CFG_UNKNOWN) ||
+	    !linkmode_test_bit(ETHTOOL_LINK_MODE_2500baseT_Full_BIT,
+			       phydev->advertising))
+		return 0;
+
+	if (!phydev->link) {
+		if (priv->downshift_retried || phydev->state == PHY_RUNNING ||
+		    (expires && time_before_eq(jiffies, expires)))
+			return 0;
+
+		/* A continuously asserted LP bit must not renew the window. */
+		ret = phy_read_mmd(phydev, MDIO_MMD_AN, MDIO_AN_10GBT_STAT);
+		if (ret < 0 || ret == 0xffff)
+			return 0;
+		if (!(ret & MDIO_AN_10GBT_STAT_LP2_5G))
+			priv->lp_2p5g_expires = 0;
+		else if (!expires &&
+			 phydev->master_slave_get != MASTER_SLAVE_CFG_MASTER_FORCE &&
+			 phydev->master_slave_get != MASTER_SLAVE_CFG_SLAVE_FORCE)
+			priv->lp_2p5g_expires = (jiffies + 25 * HZ) ?: 1;
+		return 0;
+	}
+
+	/* Consume the sample on the first link and accept any retry result. */
+	priv->lp_2p5g_expires = 0;
+	priv->downshift_retried = false;
+	if (!expires || time_after(jiffies, expires) ||
+	    phydev->speed != SPEED_100 ||
+	    phydev->master_slave_get != MASTER_SLAVE_CFG_MASTER_FORCE)
+		return 0;
+
+	ret = phy_clear_bits(phydev, MII_CTRL1000,
+			     CTL1000_ENABLE_MASTER | CTL1000_AS_MASTER);
+	if (ret < 0)
+		return ret;
+	ret = genphy_restart_aneg(phydev);
+	if (ret < 0)
+		return ret;
+
+	phydev_info(phydev, "Retrying autonegotiation after 2.5G training fell back to 100M\n");
+	priv->downshift_retried = true;
+	phydev->link = false;
+	phydev->autoneg_complete = false;
+	phydev->speed = SPEED_UNKNOWN;
+	phydev->duplex = DUPLEX_UNKNOWN;
+	phydev->pause = 0;
+	phydev->asym_pause = 0;
+	phydev->master_slave_get = MASTER_SLAVE_CFG_UNKNOWN;
+	phydev->master_slave_state = MASTER_SLAVE_STATE_UNKNOWN;
+	linkmode_zero(phydev->lp_advertising);
+	return 0;
 }
 
 static int en8811h_read_status(struct phy_device *phydev)
@@ -1479,7 +1554,7 @@ static int en8811h_read_status(struct phy_device *phydev)
 		phy_resolve_aneg_pause(phydev);
 
 	if (!phydev->link)
-		return 0;
+		return en8811h_retry_downshift(phydev);
 
 	/* Get real speed from vendor register */
 	val = phy_read(phydev, AIR_AUX_CTRL_STATUS);
@@ -1511,6 +1586,9 @@ static int en8811h_read_status(struct phy_device *phydev)
 
 	/* Only supports full duplex */
 	phydev->duplex = DUPLEX_FULL;
+
+	if (priv->lp_2p5g_expires || priv->downshift_retried)
+		return en8811h_retry_downshift(phydev);
 
 	return 0;
 }
