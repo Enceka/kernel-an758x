@@ -1960,8 +1960,11 @@ training:
 
 	val = phy_read_mmd(phydev, MDIO_MMD_AN, MDIO_AN_10GBT_STAT);
 	en8811h_diag_sample(priv->diag, phydev, val, NULL);
+	/* A missing sample breaks continuity of receiver readiness. It
+	 * supplies neither a partner ability nor a master/slave fault.
+	 */
 	if (val < 0 || val == 0xffff)
-		return 0;
+		val = 0;
 
 	return en8811h_monitor_training(phydev, val);
 }
