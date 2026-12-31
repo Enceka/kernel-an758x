@@ -865,6 +865,16 @@ static bool mt7915_band_config(struct mt7915_dev *dev)
 	return ret;
 }
 
+static void mt7915_disable_rx_napi(struct mt7915_dev *dev)
+{
+	int i;
+
+	mt76_for_each_q_rx(&dev->mt76, i) {
+		if (!mt76_queue_is_wed_rro(&dev->mt76.q_rx[i]))
+			napi_disable(&dev->mt76.napi[i]);
+	}
+}
+
 static int
 mt7915_init_hardware(struct mt7915_dev *dev, struct mt7915_phy *phy2)
 {
@@ -887,6 +897,8 @@ mt7915_init_hardware(struct mt7915_dev *dev, struct mt7915_phy *phy2)
 
 	ret = mt7915_mcu_init(dev);
 	if (ret) {
+		clear_bit(MT76_STATE_INITIALIZED, &dev->mphy.state);
+		mt7915_disable_rx_napi(dev);
 		mt7915_dma_cleanup(dev);
 		return ret;
 	}
@@ -1266,12 +1278,7 @@ static void mt7915_unregister_ext_phy(struct mt7915_dev *dev)
 
 static void mt7915_stop_hardware(struct mt7915_dev *dev)
 {
-	int i;
-
-	mt76_for_each_q_rx(&dev->mt76, i) {
-		if (!mt76_queue_is_wed_rro(&dev->mt76.q_rx[i]))
-			napi_disable(&dev->mt76.napi[i]);
-	}
+	mt7915_disable_rx_napi(dev);
 	mt7915_mcu_exit(dev);
 	mt76_connac2_tx_token_put(&dev->mt76);
 	mt7915_dma_cleanup(dev);
