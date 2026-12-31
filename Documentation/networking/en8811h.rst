@@ -1,0 +1,79 @@
+EN8811H training diagnostics
+============================
+
+Enable CONFIG_AIR_EN8811H_PHY and CONFIG_DEBUG_FS. Each EN8811H instance
+has a read-only directory under /sys/kernel/debug/en8811h-N. Numbers are
+assigned at probe. Rebinding a PHY starts a new history.
+
+Read status for the most recent values and link_history for up to 64
+changes in boot-time order. The link field describes the PHY sample
+before recovery or receiver qualification. Check the interface carrier
+counter separately for changes delivered to the MAC. Explicit retrain
+and mcu events mark driver actions. register_diff compares the two
+latest distinct samples. error_counters reports sampling errors,
+observed link drops and overwritten entries. A value of -1 indicates an
+unavailable field or unknown speed.
+
+Register map
+------------
+
+The driver uses the phylib lock and the standard indirect MMD and
+BUCKPBUS accessors. The following table lists the fields used in traces.
+The control registers are writable by the driver. Reading a debugfs file
+only formats the stored samples.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Register
+     - Fields and interpretation
+   * - C22.1
+     - Link [2] and AN complete [5] from genphy_update_link(). Link is
+       latched low. A diagnostic read would consume the latch.
+   * - C22.9
+     - Force [12], master [11], preference [10] and gigabit full [9].
+   * - C22.10
+     - Resolved role [14] and fault [15] from genphy_read_master_slave().
+   * - C22.29
+     - AUX speed [4:2]. Codes 0 through 3 select 10, 100, 1000 and
+       2500 Mbps. During training this can change before link is valid.
+   * - AN 7.32
+     - Role [15:13], 2.5G advertisement [7] and fast retrain [5].
+   * - AN 7.33
+     - Fault [15], master [14], local and remote receiver OK [13:12],
+       partner training reset [9] and partner 2.5G ability [5].
+       The ability bit can clear on link-up. Capture it while training.
+   * - BUCKPBUS 0x3b30
+     - Partner 2.5G ability [0] on firmware 24011202 and newer.
+   * - BUCKPBUS 0x3b3c
+     - MD32 firmware version.
+   * - BUCKPBUS 0x3a48, 0x3a64
+     - MD32 loop and RX sync counters, sampled at change events.
+   * - BUCKPBUS 0xc0b04, 0xe0004
+     - SS link status and system link mode, reported as whole words
+       in serdes. Match entries by boot_ms and event order.
+   * - BUCKPBUS 0xca0f8
+     - TX normal [0], RX reversed [1]. Configured from PHY properties.
+   * - BUCKPBUS 0x1e00d0, 0x1e0228
+     - SDK TX sequencing words. Mute with 0x0f and 0xf0. The first
+       config_init releases TX with 0x0f at 0x1e0228.
+   * - BUCKPBUS 0xf0018, 0x800000
+     - MCU stop/start (0/1) and firmware download enable [11].
+   * - MMD 30.0x8009
+     - Clear before a warm restart. MD32 writes 2 when ready.
+   * - MMD 30.0x800c through 0x800f
+     - Mode 1 command words for rate adaptation over 2500BASE-X.
+
+Configuration values use the ethtool master/slave enums. Preferences
+are 2 (master) and 3 (slave), forced settings are 4 and 5. The resolved
+role is 2 for master and 3 for slave. Firmware may change the hardware
+configuration after phylib sets the requested policy.
+
+Sources
+-------
+
+* Linux include/uapi/linux/mii.h and mdio.h, and drivers/net/phy/phy_device.c.
+* MediaTek mtk-openwrt-feeds commit c41d66aa50c7, 25.12 Linux 6.12
+  EN8811H patches 999-ephy-en8811h-01 and -02, versions 2.0.8 and 2.0.9.
+  The SDK names the SS status and RX sync words. Their individual bits
+  and the reset values of private registers are undocumented here.

@@ -28,6 +28,7 @@ Contents:
    net_failover
    page_pool
    phy
+   en8811h
    sfp-phylink
    alias
    bridge
