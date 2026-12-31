@@ -1799,20 +1799,23 @@ static bool en8811h_fw_modes(struct phy_device *phydev, bool pending)
 	       !!(flags & EN8811H_DM_RESTORE_PENDING) == pending;
 }
 
-/* MD32 can restore the advertisements after negotiating 100M and leave
- * forced master selected. Confirm the live settings before one last AN.
+/* Both cases require live 2.5G advertising. During a stalled restore
+ * 1G is still missing. After fallback to 100M both modes must be back
+ * with forced master selected before one last AN.
  */
-static bool en8811h_modes_restored(struct phy_device *phydev)
+static bool en8811h_modes_match(struct phy_device *phydev, bool pending)
 {
-	const u16 mask = CTL1000_ENABLE_MASTER | CTL1000_AS_MASTER | ADVERTISE_1000FULL;
+	u16 mask = ADVERTISE_1000FULL;
 	int ctl, adv;
 
 	if (!linkmode_test_bit(ETHTOOL_LINK_MODE_1000baseT_Full_BIT,
-			       phydev->advertising) || !en8811h_fw_modes(phydev, false))
+			       phydev->advertising) || !en8811h_fw_modes(phydev, pending))
 		return false;
 
+	if (!pending)
+		mask |= CTL1000_ENABLE_MASTER | CTL1000_AS_MASTER;
 	ctl = phy_read(phydev, MII_CTRL1000);
-	if (ctl < 0 || ctl == 0xffff || (ctl & mask) != mask)
+	if (ctl < 0 || ctl == 0xffff || (ctl & mask) != (pending ? 0 : mask))
 		return false;
 
 	adv = phy_read_mmd(phydev, MDIO_MMD_AN, MDIO_AN_10GBT_CTRL);
@@ -1908,6 +1911,17 @@ static int en8811h_monitor_training(struct phy_device *phydev, int status)
 		}
 		if (fault && forced && can_retry)
 			return en8811h_recover_training(phydev, true);
+
+		/* With both receivers down, rx_pending() only lets us through
+		 * at timeout. Replaying AN alone can leave this link at 100M.
+		 */
+		if (can_retry && valid && !fault &&
+		    !(status & (MDIO_AN_10GBT_STAT_LOCOK | MDIO_AN_10GBT_STAT_REMOK |
+				MDIO_AN_10GBT_STAT_LP2_5G)) &&
+		    linkmode_test_bit(ETHTOOL_LINK_MODE_2500baseT_Full_BIT,
+				      phydev->lp_advertising) &&
+		    en8811h_modes_match(phydev, true))
+			return en8811h_recover_training(phydev, true);
 	} else if (can_retry && (forced || retrained) && seen &&
 		   (phydev->speed == SPEED_100 ||
 		    (phydev->speed == SPEED_1000 &&
@@ -1916,7 +1930,7 @@ static int en8811h_monitor_training(struct phy_device *phydev, int status)
 		return en8811h_recover_training(phydev, fault || retrained);
 	} else if (priv->retry_stage == EN8811H_RETRY_AFTER_MCU &&
 		   phydev->speed == SPEED_100 && forced && seen && valid && !fault &&
-		   en8811h_modes_restored(phydev)) {
+		   en8811h_modes_match(phydev, false)) {
 		ret = phy_clear_bits(phydev, MII_CTRL1000,
 				     CTL1000_ENABLE_MASTER | CTL1000_AS_MASTER);
 		if (ret < 0)

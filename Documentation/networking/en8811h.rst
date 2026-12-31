@@ -27,6 +27,14 @@ driver looks for 400 ms of continuous receiver readiness and limits
 the initial check to three seconds. Once phylib reaches PHY_RUNNING,
 it reports link loss immediately.
 
+At the three-second timeout, a new 2.5G link can still have both RX OK
+bits, partner 2.5G ability and master/slave fault clear in a valid AN
+7.33 sample while the vendor register reports a 2.5G partner. If 1G
+was requested, MD32 bits 23, 21 and 20 at 0x3a9c are set, and valid
+C22.9 and AN 7.32 reads show 1G withdrawn but 2.5G still advertised,
+the driver uses the remaining MCU retry directly. This path requires
+neither forced master nor a prior AN 7.33 partner ability observation.
+
 Compare requested_cfg with c22_cfg and an_cfg, and the requested
 ethtool modes with adv1000 and adv2500. A transition to forced master
 with both advertisements withdrawn can occur during training. Check
