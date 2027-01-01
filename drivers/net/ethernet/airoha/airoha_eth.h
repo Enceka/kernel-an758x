@@ -548,6 +548,7 @@ struct airoha_flow_table_entry {
 	bool rx_wlan;
 	bool wifi_peer;
 	bool ifc_attempted;
+	unsigned long ifc_retry_at;
 	u32 bind_id;
 	int ingress_ifindex;
 	int egress_ifindex;

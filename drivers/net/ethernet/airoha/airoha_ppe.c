@@ -1011,6 +1011,7 @@ static void airoha_ifc_release(struct airoha_ppe *ppe,
 
 	lockdep_assert_held(&ppe_lock);
 	e->ifc_attempted = false;
+	e->ifc_retry_at = 0;
 	if (!ppe->ifc_enabled)
 		return;
 
@@ -1053,6 +1054,8 @@ static int airoha_ifc_bind(struct airoha_ppe *ppe,
 		return 0;
 	if (e->ifc_attempted)
 		return 0;
+	if (time_before(jiffies, e->ifc_retry_at))
+		return -EAGAIN;
 	e->ifc_attempted = true;
 	if (!ppe->ifc_enabled)
 		return -EOPNOTSUPP;
@@ -1060,8 +1063,11 @@ static int airoha_ifc_bind(struct airoha_ppe *ppe,
 	for (group = 0; group < ARRAY_SIZE(ppe->ifc); group++)
 		if (!ppe->ifc[group].owner)
 			break;
-	if (group == ARRAY_SIZE(ppe->ifc))
+	if (group == ARRAY_SIZE(ppe->ifc)) {
+		e->ifc_attempted = false;
+		e->ifc_retry_at = jiffies + HZ;
 		return -ENOSPC;
+	}
 
 	ppe->ifc[group].owner = e;
 	/* Pair the 64 TCAM rows by counter group. IPv6 needs a type 2
@@ -1124,9 +1130,10 @@ static int airoha_ifc_reserve(struct airoha_ppe *ppe,
 {
 	int err = airoha_ifc_bind(ppe, e, rx_wlan);
 
-	if (err == -ENOSPC)
+	if (err == -ENOSPC) {
 		ppe->errors.ifc_enospc++;
-	else if (err == -EOPNOTSUPP)
+		return err;
+	} else if (err == -EOPNOTSUPP)
 		ppe->errors.ifc_unsupported++;
 	else
 		return err;
