@@ -2,6 +2,7 @@
 /* Airoha legacy NPU receive transport for PCIe MT7915/MT7916 radios. */
 #include <linux/debugfs.h>
 #include <linux/dma-mapping.h>
+#include <linux/if_vlan.h>
 #include <linux/mm.h>
 #include <linux/netfilter/x_tables.h>
 #include <linux/of.h>
@@ -175,6 +176,31 @@ static bool npu_enable;
 module_param(npu_enable, bool, 0644);
 MODULE_PARM_DESC(npu_enable,
 		 "Enable the Airoha NPU Wi-Fi RX offload path (default: 0)");
+
+static bool mt7915_npu_is_eapol(const struct sk_buff *skb)
+{
+	__be16 proto;
+	unsigned int offset = offsetof(struct ethhdr, h_proto);
+	int i;
+
+	if (skb->len < ETH_HLEN)
+		return false;
+
+	proto = get_unaligned_be16(skb->data + offset);
+	for (i = 0; i < 2; i++) {
+		if (proto == htons(ETH_P_PAE))
+			return true;
+		if (proto != htons(ETH_P_8021Q) &&
+		    proto != htons(ETH_P_8021AD))
+			return false;
+		offset += VLAN_HLEN;
+		if (skb->len < offset + sizeof(proto))
+			return false;
+		proto = get_unaligned_be16(skb->data + offset);
+	}
+
+	return proto == htons(ETH_P_PAE);
+}
 
 static bool npu_fast_flag = true;
 module_param(npu_fast_flag, bool, 0644);
@@ -745,7 +771,6 @@ void mt7915_npu_rx_status(struct mt7915_dev *dev, struct sk_buff *skb, u32 info)
 
 	/* 98K delivers reordered 802.3 frames, including split A-MSDUs. */
 	status->aggr = false;
-	status->flag |= RX_FLAG_DUP_VALIDATED | RX_FLAG_PN_VALIDATED;
 	priv->last_crsn = reason;
 	atomic64_inc(&priv->ppe_reason[reason]);
 	if (hash == READ_ONCE(priv->ppe_watch_hash))
@@ -757,8 +782,15 @@ void mt7915_npu_rx_status(struct mt7915_dev *dev, struct sk_buff *skb, u32 info)
 		return;
 
 	msta = container_of(status->wcid, struct mt7915_sta, wcid);
-	if (READ_ONCE(dev->mt76.mmio.wed.quiescing) || !READ_ONCE(msta->npu_authorized))
+	if (READ_ONCE(dev->mt76.mmio.wed.quiescing) ||
+	    !READ_ONCE(msta->npu_authorized))
 		return;
+	/* The NPU has already reordered ordinary authorized data frames. Keep
+	 * mac80211's duplicate and PN checks in the SAE/EAPOL path, where a
+	 * repeated frame can otherwise disturb the RSN state machine.
+	 */
+	if (!mt7915_npu_is_eapol(skb))
+		status->flag |= RX_FLAG_DUP_VALIDATED | RX_FLAG_PN_VALIDATED;
 	if (reason == PPE_CPU_REASON_HIT_UNBIND ||
 	    reason == PPE_CPU_REASON_HIT_UNBIND_RATE_REACHED) {
 		atomic64_inc(&priv->ppe_learn);
