@@ -3,9 +3,94 @@
 #ifndef AIR_EN8811H_DIAG_H
 #define AIR_EN8811H_DIAG_H
 
+#include <linux/int_log.h>
 #include <linux/phy.h>
 
 struct en8811h_diag;
+
+/* EN8811H revision 1, MD32 25062302, BUCKPBUS per-pair MSE registers. */
+#define EN8811H_MSE_REG_A		0x080a58
+#define EN8811H_MSE_REG_B		0x080a5c
+#define EN8811H_MSE_REG_C		0x080a60
+#define EN8811H_MSE_REG_D		0x080a64
+#define EN8811H_MSE_REG_COUNT		4
+
+static const u32 en8811h_mse_regs[EN8811H_MSE_REG_COUNT] = {
+	EN8811H_MSE_REG_A, EN8811H_MSE_REG_B,
+	EN8811H_MSE_REG_C, EN8811H_MSE_REG_D,
+};
+
+/* Return SNR in dB * 100 without floating point. */
+static u16 en8811h_mse_snr_db_x100(u16 raw)
+{
+	u64 log_mdb, snr_mdb;
+
+	if (!raw)
+		return 5100;
+
+	/* 48.165 - 10 * log10(raw), in milli-dB. */
+	log_mdb = div_u64((u64)intlog10(raw) * 10000 + (1U << 23),
+			  1U << 24);
+	if (log_mdb >= 48165)
+		return 0;
+
+	snr_mdb = 48165 - log_mdb;
+	return min_t(u64, DIV_ROUND_CLOSEST(snr_mdb, 10), 5100);
+}
+
+static int en8811h_mse_check_link(struct phy_device *phydev)
+{
+	int val;
+
+	lockdep_assert_held(&phydev->lock);
+	if (phydev->suspended || phydev->suspended_by_mdio_bus)
+		return -EBUSY;
+	if (!phydev->link || phydev->state != PHY_RUNNING ||
+	    !phydev->autoneg_complete)
+		return -ENOLINK;
+	if (phydev->speed != SPEED_2500)
+		return -EOPNOTSUPP;
+
+	val = __phy_read(phydev, MII_BMCR);
+	if (val < 0)
+		return val;
+	if (val == U16_MAX)
+		return -EIO;
+	if (val & (BMCR_RESET | BMCR_ANRESTART | BMCR_PDOWN | BMCR_ISOLATE))
+		return -EAGAIN;
+
+	val = __phy_read(phydev, AIR_AUX_CTRL_STATUS);
+	if (val < 0)
+		return val;
+	if (val == U16_MAX)
+		return -EIO;
+	if ((val & AIR_AUX_CTRL_STATUS_SPEED_MASK) !=
+	    AIR_AUX_CTRL_STATUS_SPEED_2500)
+		return -EAGAIN;
+
+	return 0;
+}
+
+static int en8811h_read_mse_raw(struct phy_device *phydev, u16 raw[EN8811H_MSE_REG_COUNT])
+{
+	u32 value;
+	int ret;
+
+	ret = en8811h_mse_check_link(phydev);
+	if (ret)
+		return ret;
+
+	for (unsigned int i = 0; i < EN8811H_MSE_REG_COUNT; i++) {
+		ret = air_phy_buckpbus_reg_read(phydev, en8811h_mse_regs[i], &value);
+		if (ret < 0)
+			return ret;
+		if (value == U32_MAX)
+			return -EIO;
+		raw[i] = value;
+	}
+
+	return 0;
+}
 
 #ifdef CONFIG_DEBUG_FS
 #include <linux/bitfield.h>
@@ -92,6 +177,8 @@ struct en8811h_rx_stats {
 struct en8811h_pair_sample {
 	s64 ms;
 	u16 margin[4];
+	u16 mse[EN8811H_MSE_REG_COUNT];
+	u16 mse_snr_db_x100[EN8811H_MSE_REG_COUNT];
 	u8 role;
 	bool valid;
 };
@@ -666,15 +753,27 @@ static int en8811h_pair_quality_show(struct seq_file *s, struct en8811h_diag *di
 		   !!(diag->previous_rx & MDIO_AN_10GBT_STAT_REMOK));
 	seq_printf(s, "role %u\nrole_local_loss %llu\nrole_remote_loss %llu\n", sample.role,
 		   diag->active->local_loss, diag->active->remote_loss);
-	seq_puts(s, "mse_raw unavailable\n");
 	if (prev->valid)
 		seq_printf(s, "previous_ms %lld\nelapsed_ms %lld\n",
 			   prev->ms, sample.ms - prev->ms);
 	else
 		seq_puts(s, "previous_ms NA\nelapsed_ms NA\n");
-	seq_puts(s, "channel snr_margin_raw delta_raw\n");
+	ret = en8811h_read_mse_raw(phydev, sample.mse);
+	if (ret) {
+		if (ret == -ENOLINK)
+			prev->valid = false;
+		else
+			diag->read_errors++;
+		return ret;
+	}
+	for (unsigned int i = 0; i < EN8811H_MSE_REG_COUNT; i++)
+		sample.mse_snr_db_x100[i] = en8811h_mse_snr_db_x100(sample.mse[i]);
+	seq_puts(s, "channel snr_margin_raw mse_raw mse_snr_db delta_raw\n");
 	for (unsigned int i = 0; i < ARRAY_SIZE(sample.margin); i++) {
-		seq_printf(s, "%c 0x%04x ", 'A' + i, sample.margin[i]);
+		seq_printf(s, "%c 0x%04x 0x%04x %u.%02u ", 'A' + i,
+			   sample.margin[i], sample.mse[i],
+			   sample.mse_snr_db_x100[i] / 100,
+			   sample.mse_snr_db_x100[i] % 100);
 		if (prev->valid)
 			seq_printf(s, "%+d\n", sample.margin[i] - prev->margin[i]);
 		else

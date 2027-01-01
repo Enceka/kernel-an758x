@@ -2156,6 +2156,62 @@ static int en8811h_suspend(struct phy_device *phydev)
 	return genphy_suspend(phydev);
 }
 
+static int en8811h_get_mse_capability(struct phy_device *phydev,
+				      struct phy_mse_capability *cap)
+{
+	int ret;
+
+	ret = en8811h_mse_check_link(phydev);
+	if (ret)
+		return ret;
+
+	*cap = (struct phy_mse_capability) {
+		.max_average_mse = U16_MAX,
+		.supported_caps = PHY_MSE_CAP_CHANNEL_A |
+				  PHY_MSE_CAP_CHANNEL_B |
+				  PHY_MSE_CAP_CHANNEL_C |
+				  PHY_MSE_CAP_CHANNEL_D |
+				  PHY_MSE_CAP_WORST_CHANNEL |
+				  PHY_MSE_CAP_AVG,
+	};
+
+	return 0;
+}
+
+static int en8811h_get_mse_snapshot(struct phy_device *phydev,
+				    enum phy_mse_channel channel,
+				    struct phy_mse_snapshot *snapshot)
+{
+	struct phy_mse_snapshot result = {};
+	u16 raw[EN8811H_MSE_REG_COUNT];
+	u32 sum = 0;
+	int ret;
+
+	if (channel < PHY_MSE_CHANNEL_A || channel > PHY_MSE_CHANNEL_WORST)
+		return -EOPNOTSUPP;
+
+	ret = en8811h_read_mse_raw(phydev, raw);
+	if (ret)
+		return ret;
+
+	if (channel <= PHY_MSE_CHANNEL_D) {
+		result.average_mse = raw[channel];
+	} else {
+		for (unsigned int i = 0; i < EN8811H_MSE_REG_COUNT; i++)
+			sum += raw[i];
+		if (channel == PHY_MSE_CHANNEL_WORST) {
+			result.average_mse = raw[0];
+			for (unsigned int i = 1; i < EN8811H_MSE_REG_COUNT; i++)
+				result.average_mse = max_t(u16, result.average_mse, raw[i]);
+		} else {
+			result.average_mse = sum / EN8811H_MSE_REG_COUNT;
+		}
+	}
+
+	*snapshot = result;
+	return 0;
+}
+
 static void an8811hb_remove(struct phy_device *phydev)
 {
 	struct en8811h_priv *priv = phydev->priv;
@@ -2181,6 +2237,8 @@ static struct phy_driver en8811h_driver[] = {
 	.get_rate_matching	= en8811h_get_rate_matching,
 	.config_aneg		= en8811h_config_aneg,
 	.read_status		= en8811h_read_status,
+	.get_mse_capability	= en8811h_get_mse_capability,
+	.get_mse_snapshot	= en8811h_get_mse_snapshot,
 	.resume			= en8811h_resume,
 	.suspend		= en8811h_suspend,
 	.config_intr		= en8811h_clear_intr,

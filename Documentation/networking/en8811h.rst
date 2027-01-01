@@ -121,10 +121,24 @@ Open and short results include a fault distance in centimetres.
 pair_quality is a read-only live diagnostic for a running 2.5G
 link. It reports four raw PMA/PMD channel values, their signed change
 since the previous read, local and remote receiver status, the resolved
-role, and role-specific receiver-loss counters. The SDK source reviewed
-for this PHY does not define a reliable EN8811H per-pair MSE register,
-so mse_raw is reported as unavailable. The four pair-specific distance
-and termination values come from the disruptive cable test.
+role, and role-specific receiver-loss counters. It also reports the
+EN8811H BUCKPBUS MSE registers at 0x080a58 through 0x080a64 and the
+fixed-point SNR conversion
+
+  SNR(dB) = 48.165 - 10 * log10(mse_raw)
+
+The debugfs output prints SNR with two decimal places. A zero raw value
+is reported as 51.00 dB. A failed read returns an error and leaves the
+previous valid pair sample intact. The four pair-specific distance and
+termination values come from the disruptive cable test.
+
+The standard ethtool MSE netlink operation is available only on a
+stable 2.5G link. The driver exposes channels A through D, a software
+selected WORST channel, and AVG. All values use the 16-bit hardware MSE
+scale directly, with max_average_mse set to 65535. WORST selects the
+largest of the four raw values and AVG is the integer average of the four
+values. The callback returns a negative errno while the link is unstable,
+at another speed, suspended, or when a BUCKPBUS read fails.
 
 
 MD32 diagnostics
