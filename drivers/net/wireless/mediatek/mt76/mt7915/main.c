@@ -724,9 +724,13 @@ mt7915_start_ap(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 	mt7915_vif_check_caps(phy, vif);
 
 	err = mt7915_mcu_add_bss_info(phy, vif, true);
-	if (err)
+	if (err) {
+		dev_err(dev->mt76.dev, "start AP: add BSS info failed: %d\n", err);
 		goto out;
+	}
 	err = mt7915_mcu_add_sta(dev, vif, NULL, CONN_STATE_PORT_SECURE, false);
+	if (err)
+		dev_err(dev->mt76.dev, "start AP: add broadcast station failed: %d\n", err);
 out:
 	mutex_unlock(&dev->mt76.mutex);
 
