@@ -1470,18 +1470,28 @@ static void airoha_bridge_refresh(struct airoha_flow_table_entry *e)
 static bool airoha_bridge_reap(struct airoha_ppe *ppe, int slot, bool force)
 {
 	struct airoha_flow_table_entry *e = ppe->bridge[slot];
+	bool early = !force && time_before(jiffies, e->bridge_expires);
 	struct airoha_foe_entry *hw;
+
+	if (early && e->hash == 0xffff)
+		return false;
 
 	if (e->hash != 0xffff) {
 		hw = airoha_ppe_foe_get_entry_locked(ppe, e->hash);
 		if (!hw && !force)
 			return false;
-		if (hw && (!airoha_ppe_foe_compare_entry(e, hw) ||
+		/* A FIN or aged-out row can strand an IFC meter for a full
+		 * lease. Release the owner without rewriting the hardware row.
+		 */
+		if (hw && (FIELD_GET(AIROHA_FOE_IB1_BIND_STATE, hw->ib1) != AIROHA_FOE_STATE_BIND ||
+			   !airoha_ppe_foe_compare_entry(e, hw) ||
 			   ((e->data.ib1 ^ hw->ib1) & AIROHA_FOE_IB1_BIND_PACKET_TYPE))) {
 			e->hash = 0xffff;
-		} else if (!force &&
-			   FIELD_GET(AIROHA_FOE_IB1_BIND_STATE, hw->ib1) == AIROHA_FOE_STATE_BIND &&
-			   airoha_ppe_get_entry_idle_time(ppe, hw->ib1) < 30) {
+			if (early)
+				atomic64_inc(&ppe->dev.l2.reaped_early);
+		} else if (early) {
+			return false;
+		} else if (!force && airoha_ppe_get_entry_idle_time(ppe, hw->ib1) < 30) {
 			if ((hw->ib1 ^ e->data.ib1) & AIROHA_FOE_IB1_BIND_TIMESTAMP) {
 				e->data.ib1 &= ~AIROHA_FOE_IB1_BIND_TIMESTAMP;
 				e->data.ib1 |= hw->ib1 & AIROHA_FOE_IB1_BIND_TIMESTAMP;
@@ -1556,8 +1566,7 @@ static void airoha_bridge_purge(struct airoha_ppe *ppe, enum airoha_bridge_purge
 
 		if (!e || (mode == BRIDGE_PEERS && !e->wifi_peer))
 			continue;
-		if ((mode == BRIDGE_EXPIRED && time_before(jiffies, e->bridge_expires)) ||
-		    !airoha_bridge_reap(ppe, i, mode != BRIDGE_EXPIRED))
+		if (!airoha_bridge_reap(ppe, i, mode != BRIDGE_EXPIRED))
 			pending = true;
 	}
 	if (pending)
@@ -2245,6 +2254,7 @@ int airoha_ppe_stats_show(struct seq_file *m, void *unused)
 	seq_printf(m, "l2_admitted %lld\n", atomic64_read(&ppe->dev.l2.admitted));
 	seq_printf(m, "l2_bound %lld\n", atomic64_read(&ppe->dev.l2.bound));
 	seq_printf(m, "l2_renewed %lld\n", atomic64_read(&ppe->dev.l2.renewed));
+	seq_printf(m, "l2_reaped_early %lld\n", atomic64_read(&ppe->dev.l2.reaped_early));
 	seq_printf(m, "unbind_min_pkts %u\ncold_hits %llu\n",
 		   READ_ONCE(ppe->min_pkts), READ_ONCE(ppe->cold_hits));
 	seq_printf(m, "wifi_ul_bind_0e %llu\nwifi_ul_bind_0f %llu\n",

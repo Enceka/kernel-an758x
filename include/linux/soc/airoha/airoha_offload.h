@@ -50,6 +50,7 @@ struct airoha_ppe_dev {
 		atomic64_t admitted;
 		atomic64_t bound;
 		atomic64_t renewed;
+		atomic64_t reaped_early;
 	} l2;
 	struct {
 		int (*setup_tc_block_cb)(struct airoha_ppe_dev *dev,
