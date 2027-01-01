@@ -513,4 +513,11 @@ config XILINX_GMII2RGMII
 	  the Reduced Gigabit Media Independent Interface(RGMII) between
 	  Ethernet physical media devices and the Gigabit Ethernet controller.
 
+config ZX279133_GE_PHY
+	tristate "ZTE ZX279133 integrated Gigabit PHYs"
+	depends on MDIO_ZX279133
+	help
+	  Initialize the internal Clause 22 Gigabit copper transceivers
+	  connected to the ZX279133 SMACs.
+
 endif # PHYLIB
