@@ -889,8 +889,14 @@ static void mt7915_irq_tasklet(struct tasklet_struct *t)
 		if (val & (MT_MCU_CMD_ERROR_MASK | MT_MCU_CMD_WDT_MASK)) {
 			dev->recovery.state = val;
 			mt7915_reset(dev);
+			return;
 		}
 	}
+
+	/* The handler masks the device before scheduling this tasklet. Keep
+	 * the current mask live when no NAPI completion has to re-enable it.
+	 */
+	mt7915_irq_disable(dev, 0);
 }
 
 irqreturn_t mt7915_irq_handler(int irq, void *dev_instance)

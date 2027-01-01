@@ -2161,8 +2161,6 @@ static int mt7915_load_firmware(struct mt7915_dev *dev)
 				 Q_READ(tx, cpu_idx), Q_READ(tx, dma_idx),
 				 Q_READ(rx, cpu_idx), Q_READ(rx, dma_idx),
 				 READ_ONCE(dev->mt76.mmio.irqmask));
-			/* Service a missed WM completion before the next command. */
-			tasklet_schedule(&dev->mt76.irq_tasklet);
 		}
 	}
 

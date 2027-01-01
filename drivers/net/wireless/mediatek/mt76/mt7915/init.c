@@ -896,15 +896,18 @@ mt7915_init_hardware(struct mt7915_dev *dev, struct mt7915_phy *phy2)
 	set_bit(MT76_STATE_INITIALIZED, &dev->mphy.state);
 
 	/* An early WED IRQ can mask both HIFs before the handler sees
-	 * INITIALIZED. Drain pending status and rearm the current mask
-	 * before waiting for the first patch semaphore response.
+	 * INITIALIZED. Rearm the current mask before draining pending status
+	 * and waiting for the first patch semaphore response.
 	 */
-	if (dev->npu)
+	if (dev->npu) {
+		mt7915_irq_disable(dev, 0);
 		tasklet_schedule(&dev->mt76.irq_tasklet);
+	}
 
 	ret = mt7915_mcu_init(dev);
 	if (ret) {
 		clear_bit(MT76_STATE_INITIALIZED, &dev->mphy.state);
+		tasklet_kill(&dev->mt76.irq_tasklet);
 		mt7915_disable_rx_napi(dev);
 		mt7915_dma_cleanup(dev);
 		return ret;
