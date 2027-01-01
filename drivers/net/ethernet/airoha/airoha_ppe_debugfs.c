@@ -177,6 +177,7 @@ static int airoha_ppe_debugfs_foe_bind_show(struct seq_file *m, void *private)
 DEFINE_SHOW_ATTRIBUTE(airoha_ppe_debugfs_foe_bind);
 
 DEFINE_SHOW_ATTRIBUTE(airoha_ppe_stats);
+DEFINE_SHOW_ATTRIBUTE(airoha_ppe_ifc_slots);
 
 static int airoha_config_show(struct seq_file *m, void *unused)
 {
@@ -278,6 +279,8 @@ int airoha_ppe_debugfs_init(struct airoha_ppe *ppe)
 	}
 	if (ppe->cpu_init && ros_ppe_debugfs_init(ppe->debugfs_dir)) {
 		debugfs_create_file("stats", 0444, ppe->debugfs_dir, ppe, &airoha_ppe_stats_fops);
+		debugfs_create_file("ifc_slots", 0400, ppe->debugfs_dir, ppe,
+				    &airoha_ppe_ifc_slots_fops);
 		debugfs_create_file("config", 0444, ppe->debugfs_dir, ppe, &airoha_config_fops);
 		debugfs_create_file("offload_min_pkts", 0600, ppe->debugfs_dir, ppe,
 				    &airoha_min_fops);

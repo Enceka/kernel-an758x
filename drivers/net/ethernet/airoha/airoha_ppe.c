@@ -2312,6 +2312,75 @@ int airoha_ppe_stats_show(struct seq_file *m, void *unused)
 	return 0;
 }
 
+#ifdef CONFIG_DEBUG_FS
+int airoha_ppe_ifc_slots_show(struct seq_file *m, void *unused)
+{
+	struct airoha_ppe *ppe = m->private;
+	struct {
+		u32 hash;
+		u32 bind_id;
+		u32 relearn_ms;
+		u8 type;
+		bool rx_wlan;
+		bool bridge;
+		enum { IFC_FREE, IFC_QUARANTINED, IFC_RESERVED, IFC_ACTIVE } state;
+	} slots[ARRAY_SIZE(ppe->ifc)] = {};
+	unsigned long now;
+	int i;
+
+	/* Copy owner data under the lock without polling hardware counters. */
+	spin_lock_bh(&ppe_lock);
+	now = jiffies;
+	for (i = 0; i < ARRAY_SIZE(slots); i++) {
+		struct airoha_flow_table_entry *e = ppe->ifc[i].owner;
+		unsigned long until = ppe->ifc[i].relearn_until;
+
+		if (!e)
+			continue;
+		if (IS_ERR(e)) {
+			slots[i].state = IFC_QUARANTINED;
+			continue;
+		}
+
+		slots[i].type = FIELD_GET(AIROHA_FOE_IB1_BIND_PACKET_TYPE, e->data.ib1);
+		slots[i].rx_wlan = e->rx_wlan;
+		slots[i].bridge = !!e->bridge_expires;
+		if (ppe->ifc[i].active) {
+			slots[i].state = IFC_ACTIVE;
+			slots[i].hash = e->hash;
+			slots[i].bind_id = e->bind_id;
+		} else {
+			slots[i].state = IFC_RESERVED;
+			if (time_before(now, until))
+				slots[i].relearn_ms = jiffies_to_msecs(until - now);
+		}
+	}
+	spin_unlock_bh(&ppe_lock);
+
+	seq_puts(m, "slot status hash bind_id relearn_ms packet_type rx_wlan bridge\n");
+	for (i = 0; i < ARRAY_SIZE(slots); i++) {
+		switch (slots[i].state) {
+		case IFC_FREE:
+			seq_printf(m, "%d free - - 0 - - -\n", i);
+			continue;
+		case IFC_QUARANTINED:
+			seq_printf(m, "%d quarantined - - 0 - - -\n", i);
+			continue;
+		case IFC_RESERVED:
+			seq_printf(m, "%d reserved - - ", i);
+			break;
+		case IFC_ACTIVE:
+			seq_printf(m, "%d active %04x %u ", i, slots[i].hash,
+				   slots[i].bind_id);
+			break;
+		}
+		seq_printf(m, "%u %u %u %u\n", slots[i].relearn_ms, slots[i].type,
+			   slots[i].rx_wlan, slots[i].bridge);
+	}
+	return 0;
+}
+#endif
+
 /* WDMA bypasses mac80211's software counters. Charge only new IFC
  * deltas consumed by flow stats, never observational debugfs reads.
  */

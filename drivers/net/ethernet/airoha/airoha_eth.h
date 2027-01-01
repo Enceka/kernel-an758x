@@ -951,6 +951,7 @@ void airoha_ppe_foe_entry_get_stats(struct airoha_ppe *ppe, u32 hash,
 
 #ifdef CONFIG_DEBUG_FS
 int airoha_ppe_debugfs_init(struct airoha_ppe *ppe);
+int airoha_ppe_ifc_slots_show(struct seq_file *m, void *unused);
 #else
 static inline int airoha_ppe_debugfs_init(struct airoha_ppe *ppe)
 {
