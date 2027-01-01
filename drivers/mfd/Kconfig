@@ -2597,5 +2597,13 @@ config MFD_MAX7360
 	  additional drivers must be enabled in order to use the functionality
 	  of the device.
 
+config MFD_ZX279201
+	tristate "ZTE ZX279201 companion switch management"
+	depends on SPI && OF_MDIO
+	select REGMAP
+	help
+	  Configure the ZTE ZX279201 companion over SPI, including the
+	  10GBASE-R CPU link and the 2500BASE-X port to the copper PHY.
+
 endmenu
 endif
