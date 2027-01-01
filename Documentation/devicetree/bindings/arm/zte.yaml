@@ -10,14 +10,18 @@ maintainers:
   - Stefan Dösinger <stefandoesinger@gmail.com>
 
 description: |
-  ARM platforms using SoCs designed by ZTE. Currently this supports devices
-  based on the zx297520v3 SoC which is found in LTE routers.
+  ARM platforms using SoCs designed by ZTE for LTE routers and optical gateways.
 
 properties:
   $nodename:
     const: "/"
   compatible:
     oneOf:
+      - items:
+          - const: zte,g7715v5
+          - const: zte,zxhn-g7715v5
+          - const: zte,zx279133-g7715v5
+          - const: zte,zx279133
       - items:
           - enum:
               - dlink,dwr932m
