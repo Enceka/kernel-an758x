@@ -1120,8 +1120,16 @@ int __init early_init_dt_scan_chosen(char *cmdline)
 				fdt_totalsize(initial_boot_params));
 	}
 
-	/* Retrieve command line */
-	p = of_get_flat_dt_prop(node, "bootargs", &l);
+	/*
+	 * ZXIC bootm can replace bootargs with the OEM flash layout. The FIT
+	 * carries its own per-image initrd and persistence policy.
+	 */
+	p = NULL;
+	if (IS_ENABLED(CONFIG_ARCH_ZX279133) &&
+	    of_flat_dt_is_compatible(of_get_flat_dt_root(), "zte,zx279133"))
+		p = of_get_flat_dt_prop(node, "zxic,bootargs", &l);
+	if (!p || l <= 1)
+		p = of_get_flat_dt_prop(node, "bootargs", &l);
 	if (p != NULL && l > 0)
 		strscpy(cmdline, p, min(l, COMMAND_LINE_SIZE));
 
