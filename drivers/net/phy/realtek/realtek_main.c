@@ -11,6 +11,7 @@
 #include <linux/crc32.h>
 #include <linux/ethtool_netlink.h>
 #include <linux/firmware.h>
+#include <linux/iopoll.h>
 #include <linux/of.h>
 #include <linux/phy.h>
 #include <linux/pm_wakeirq.h>
@@ -155,6 +156,8 @@
 #define RTL822X_VND1_SERDES_CTRL3_MODE_MASK		GENMASK(5, 0)
 #define RTL822X_VND1_SERDES_CTRL3_MODE_SGMII			0x02
 #define RTL822X_VND1_SERDES_CTRL3_MODE_2500BASEX		0x16
+#define RTL822X_VND1_SERDES_CTRL3_MODE_OFF			0x1f
+#define RTL822X_VND1_SERDES_DELAY			0x75b5
 
 #define RTL822X_VND1_SERDES_CMD			0x7587
 #define  RTL822X_VND1_SERDES_CMD_WRITE		BIT(1)
@@ -262,6 +265,7 @@
 #define RTL_GENERIC_PHYID			0x001cc800
 #define RTL_8211FVD_PHYID			0x001cc878
 #define RTL_8221B				0x001cc840
+#define RTL_8221B_CG				0x001cc848
 #define RTL_8221B_VB_CG				0x001cc849
 #define RTL_8221B_VM_CG				0x001cc84a
 #define RTL_8251B				0x001cc862
@@ -2060,6 +2064,21 @@ static int rtl8226_probe(struct phy_device *phydev)
 	return rtl8226_config_mdi_order(phydev);
 }
 
+static int rtl822xb_tune_serdes(struct phy_device *phydev)
+{
+	int ret;
+
+	ret = phy_write_mmd(phydev, MDIO_MMD_VEND1, 0x6a04, 0x0503);
+	if (ret < 0)
+		return ret;
+
+	ret = phy_write_mmd(phydev, MDIO_MMD_VEND1, 0x6f10, 0xd455);
+	if (ret < 0)
+		return ret;
+
+	return phy_write_mmd(phydev, MDIO_MMD_VEND1, 0x6f11, 0x8020);
+}
+
 static int rtl822x_set_serdes_option_mode(struct phy_device *phydev, bool gen1)
 {
 	bool has_2500, has_sgmii;
@@ -2109,25 +2128,12 @@ static int rtl822x_set_serdes_option_mode(struct phy_device *phydev, bool gen1)
 	if (gen1 || ret < 0)
 		return ret;
 
-	ret = phy_write_mmd(phydev, MDIO_MMD_VEND1, 0x6a04, 0x0503);
-	if (ret < 0)
-		return ret;
-
-	ret = phy_write_mmd(phydev, MDIO_MMD_VEND1, 0x6f10, 0xd455);
-	if (ret < 0)
-		return ret;
-
-	return phy_write_mmd(phydev, MDIO_MMD_VEND1, 0x6f11, 0x8020);
+	return rtl822xb_tune_serdes(phydev);
 }
 
 static int rtl822x_config_init(struct phy_device *phydev)
 {
 	return rtl822x_set_serdes_option_mode(phydev, true);
-}
-
-static int rtl822xb_config_init(struct phy_device *phydev)
-{
-	return rtl822x_set_serdes_option_mode(phydev, false);
 }
 
 static int rtl822x_serdes_write(struct phy_device *phydev, u16 reg, u16 val)
@@ -2160,6 +2166,84 @@ static int rtl822x_config_inband(struct phy_device *phydev, unsigned int modes)
 				    (modes != LINK_INBAND_DISABLE) ?
 				    RTL822X_VND1_SERDES_INBAND_ENABLE :
 				    RTL822X_VND1_SERDES_INBAND_DISABLE);
+}
+
+/* The ZX279201 copper port runs at a fixed 2500BASE-X host rate. Latch
+ * that mode on a cold boot or after the bootloader selected HiSGMII.
+ */
+static int rtl822xb_zte_latch_serdes(struct phy_device *phydev, bool changed)
+{
+	int delay, mode, status, ret, release;
+
+	delay = phy_read_mmd(phydev, MDIO_MMD_VEND1, RTL822X_VND1_SERDES_DELAY);
+	if (delay < 0)
+		return delay;
+	mode = phy_read_mmd(phydev, MDIO_MMD_VEND1, RTL822X_VND1_SERDES_CTRL3);
+	if (mode < 0)
+		return mode;
+	mode &= RTL822X_VND1_SERDES_CTRL3_MODE_MASK;
+	if (!changed && (delay & GENMASK(3, 0)) == BIT(3) &&
+	    (mode == RTL822X_VND1_SERDES_CTRL3_MODE_2500BASEX ||
+	     mode == RTL822X_VND1_SERDES_CTRL3_MODE_OFF))
+		return 0;
+
+	/* Pulse PHY_HOLD even with copper down. Always release the latch. */
+	ret = phy_set_bits_mmd(phydev, MDIO_MMD_VEND2,
+			       RTL822X_VND2_C22_REG(MII_BMCR), BMCR_LOOPBACK);
+	if (ret)
+		return ret;
+	ret = read_poll_timeout(phy_read_mmd, status, status < 0 || (status & BIT(2)),
+				10000, 200000, false, phydev, MDIO_MMD_VEND2, 0xa434);
+	release = phy_clear_bits_mmd(phydev, MDIO_MMD_VEND2,
+				     RTL822X_VND2_C22_REG(MII_BMCR), BMCR_LOOPBACK);
+	if (release)
+		return release;
+	if (status < 0)
+		return status;
+	if (ret && ret != -ETIMEDOUT)
+		return ret;
+
+	ret = phy_set_bits_mmd(phydev, MDIO_MMD_AN, MDIO_CTRL1, MDIO_AN_CTRL1_RESTART);
+	if (ret)
+		return ret;
+	ret = phy_modify_mmd(phydev, MDIO_MMD_VEND1, RTL822X_VND1_SERDES_DELAY,
+			     GENMASK(3, 0), BIT(3));
+	if (ret)
+		return ret;
+	return rtl822xb_tune_serdes(phydev);
+}
+
+static int rtl822xb_config_init(struct phy_device *phydev)
+{
+	int option, ret;
+
+	if (!phydev->is_c45 || phydev->interface != PHY_INTERFACE_MODE_2500BASEX ||
+	    !of_device_is_compatible(phydev->mdio.bus->dev.of_node, "zte,zx279133-mdio"))
+		return rtl822x_set_serdes_option_mode(phydev, false);
+
+	/* phy_init_hw precedes phy_resume. The PMA drops tuning writes in LPOWER. */
+	ret = phy_read_mmd(phydev, MDIO_MMD_PMAPMD, MDIO_CTRL1);
+	if (ret < 0)
+		return ret;
+	if (ret & MDIO_CTRL1_LPOWER) {
+		ret = genphy_c45_pma_resume(phydev);
+		if (ret)
+			return ret;
+		msleep(20);
+	}
+
+	option = phy_read_mmd(phydev, MDIO_MMD_VEND1, RTL822X_VND1_SERDES_OPTION);
+	if (option < 0)
+		return option;
+	ret = rtl822x_set_serdes_option_mode(phydev, false);
+	if (ret < 0)
+		return ret;
+	option &= RTL822X_VND1_SERDES_OPTION_MODE_MASK;
+	ret = rtl822xb_zte_latch_serdes(phydev, option != RTL822X_VND1_SERDES_OPTION_MODE_2500BASEX);
+	if (ret)
+		return ret;
+
+	return rtl822x_config_inband(phydev, LINK_INBAND_DISABLE);
 }
 
 static unsigned int rtl822x_inband_caps(struct phy_device *phydev,
@@ -2884,6 +2968,18 @@ static int rtl8221b_match_phy_device(struct phy_device *phydev,
 	return phydev->phy_id == RTL_8221B && rtlgen_supports_mmd(phydev);
 }
 
+static int rtl8221b_cg_c22_match_phy_device(struct phy_device *phydev,
+					    const struct phy_driver *phydrv)
+{
+	return rtlgen_is_c45_match(phydev, RTL_8221B_CG, false);
+}
+
+static int rtl8221b_cg_c45_match_phy_device(struct phy_device *phydev,
+					    const struct phy_driver *phydrv)
+{
+	return rtlgen_is_c45_match(phydev, RTL_8221B_CG, true);
+}
+
 static int rtl8221b_vb_cg_match_phy_device(struct phy_device *phydev,
 					   const struct phy_driver *phydrv)
 {
@@ -3337,8 +3433,8 @@ static struct phy_driver realtek_drvs[] = {
 		.read_mmd	= rtl822xb_read_mmd,
 		.write_mmd	= rtl822xb_write_mmd,
 	}, {
-		PHY_ID_MATCH_EXACT(0x001cc848),
-		.name		= "RTL8226B-CG_RTL8221B-CG 2.5Gbps PHY",
+		.match_phy_device = rtl8221b_cg_c22_match_phy_device,
+		.name		= "RTL8226B-CG_RTL8221B-CG 2.5Gbps PHY (C22)",
 		.get_features	= rtl822x_get_features,
 		.config_aneg	= rtl822x_config_aneg,
 		.config_init	= rtl822xb_config_init,
@@ -3348,6 +3444,22 @@ static struct phy_driver realtek_drvs[] = {
 		.read_status	= rtl822xb_read_status,
 		.suspend	= genphy_suspend,
 		.resume		= rtlgen_resume,
+		.read_page	= rtl821x_read_page,
+		.write_page	= rtl821x_write_page,
+		.read_mmd	= rtl822xb_read_mmd,
+		.write_mmd	= rtl822xb_write_mmd,
+	}, {
+		.match_phy_device = rtl8221b_cg_c45_match_phy_device,
+		.name		= "RTL8226B-CG_RTL8221B-CG 2.5Gbps PHY (C45)",
+		.config_init	= rtl822xb_config_init,
+		.inband_caps	= rtl822x_inband_caps,
+		.config_inband	= rtl822x_config_inband,
+		.get_rate_matching = rtl822xb_get_rate_matching,
+		.get_features	= rtl822x_c45_get_features,
+		.config_aneg	= rtl822x_c45_config_aneg,
+		.read_status	= rtl822xb_c45_read_status,
+		.suspend	= genphy_c45_pma_suspend,
+		.resume		= rtlgen_c45_resume,
 		.read_page	= rtl821x_read_page,
 		.write_page	= rtl821x_write_page,
 		.read_mmd	= rtl822xb_read_mmd,
