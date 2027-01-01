@@ -1022,7 +1022,7 @@ static bool sta_info_pending_auth(struct sta_info *sta)
 {
 	return sta->sdata->vif.type == NL80211_IFTYPE_AP &&
 	       !sta->sdata->vif.valid_links && !sta->sta.mlo &&
-	       sta->sta.aid && sta->sta_state == IEEE80211_STA_NONE;
+	       sta->sta_state == IEEE80211_STA_NONE;
 }
 
 static void sta_info_auth_timeout(struct wiphy *wiphy, struct wiphy_work *work)
