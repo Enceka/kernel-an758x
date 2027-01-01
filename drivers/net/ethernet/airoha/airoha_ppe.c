@@ -1041,6 +1041,18 @@ static int airoha_ifc_rule(struct airoha_ppe *ppe, int row, u32 key[][2],
 	return 0;
 }
 
+static int airoha_ifc_free_group(struct airoha_ppe *ppe)
+{
+	int group;
+
+	lockdep_assert_held(&ppe_lock);
+	for (group = 0; group < ARRAY_SIZE(ppe->ifc); group++)
+		if (!ppe->ifc[group].owner)
+			return group;
+
+	return -ENOSPC;
+}
+
 static int airoha_ifc_bind(struct airoha_ppe *ppe,
 			    struct airoha_flow_table_entry *e, bool rx_wlan)
 {
@@ -1065,13 +1077,11 @@ static int airoha_ifc_bind(struct airoha_ppe *ppe,
 	if (!ppe->ifc_enabled)
 		return -EOPNOTSUPP;
 
-	for (group = 0; group < ARRAY_SIZE(ppe->ifc); group++)
-		if (!ppe->ifc[group].owner)
-			break;
-	if (group == ARRAY_SIZE(ppe->ifc)) {
+	group = airoha_ifc_free_group(ppe);
+	if (group < 0) {
 		e->ifc_attempted = false;
 		e->ifc_full_seq = ppe->ifc_release_seq;
-		return -ENOSPC;
+		return group;
 	}
 
 	ppe->ifc[group].owner = e;
@@ -1531,8 +1541,16 @@ static int airoha_bridge_slot(struct airoha_ppe *ppe)
 		    time_before(e->bridge_expires, ppe->bridge[oldest]->bridge_expires))
 			oldest = i;
 	}
-	if (oldest >= 0)
-		airoha_bridge_reap(ppe, oldest, true);
+	if (oldest < 0)
+		return -ENOSPC;
+
+	/* A burst can fill the bridge table before the first hot hits.
+	 * Replacing cold leases cannot admit a flow while IFC is full.
+	 */
+	if (ppe->ifc_enabled && airoha_ifc_free_group(ppe) < 0)
+		return -ENOSPC;
+
+	airoha_bridge_reap(ppe, oldest, true);
 	return oldest;
 }
 
