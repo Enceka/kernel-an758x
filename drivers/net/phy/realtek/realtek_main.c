@@ -2203,9 +2203,6 @@ static int rtl822xb_zte_latch_serdes(struct phy_device *phydev, bool changed)
 	if (ret && ret != -ETIMEDOUT)
 		return ret;
 
-	ret = phy_set_bits_mmd(phydev, MDIO_MMD_AN, MDIO_CTRL1, MDIO_AN_CTRL1_RESTART);
-	if (ret)
-		return ret;
 	ret = phy_modify_mmd(phydev, MDIO_MMD_VEND1, RTL822X_VND1_SERDES_DELAY,
 			     GENMASK(3, 0), BIT(3));
 	if (ret)
@@ -2213,12 +2210,18 @@ static int rtl822xb_zte_latch_serdes(struct phy_device *phydev, bool changed)
 	return rtl822xb_tune_serdes(phydev);
 }
 
+static bool rtl822xb_zte_2500basex(struct phy_device *phydev)
+{
+	return phydev->is_c45 && phydev->interface == PHY_INTERFACE_MODE_2500BASEX &&
+	       of_device_is_compatible(phydev->mdio.bus->dev.of_node,
+				       "zte,zx279133-mdio");
+}
+
 static int rtl822xb_config_init(struct phy_device *phydev)
 {
 	int option, ret;
 
-	if (!phydev->is_c45 || phydev->interface != PHY_INTERFACE_MODE_2500BASEX ||
-	    !of_device_is_compatible(phydev->mdio.bus->dev.of_node, "zte,zx279133-mdio"))
+	if (!rtl822xb_zte_2500basex(phydev))
 		return rtl822x_set_serdes_option_mode(phydev, false);
 
 	/* phy_init_hw precedes phy_resume. The PMA drops tuning writes in LPOWER. */
@@ -2243,7 +2246,12 @@ static int rtl822xb_config_init(struct phy_device *phydev)
 	if (ret)
 		return ret;
 
-	return rtl822x_config_inband(phydev, LINK_INBAND_DISABLE);
+	ret = rtl822x_config_inband(phydev, LINK_INBAND_DISABLE);
+	if (ret || phydev->attached_dev || phydev->autoneg != AUTONEG_ENABLE)
+		return ret;
+
+	/* A standalone companion has no phylib state machine. */
+	return genphy_c45_restart_aneg(phydev);
 }
 
 static unsigned int rtl822x_inband_caps(struct phy_device *phydev,
@@ -2406,6 +2414,14 @@ static int rtl822x_c45_config_aneg(struct phy_device *phydev)
 	if (ret < 0)
 		return ret;
 	if (ret > 0)
+		changed = true;
+
+	/* The bootloader may have finished copper AN before the ZX279201
+	 * PCS and the fixed host rate were latched. Restart once at phy_start
+	 * with both the 1000BASE-T and NBASE-T advertisements in place, even
+	 * when their register values already match.
+	 */
+	if (phydev->state == PHY_UP && rtl822xb_zte_2500basex(phydev))
 		changed = true;
 
 	return genphy_c45_check_and_restart_aneg(phydev, changed);

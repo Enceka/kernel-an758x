@@ -286,9 +286,24 @@ static int zx201_rj45_phy_status(struct device *dev, unsigned int *speed,
 	bool link;
 	int ret;
 
+	/* Port 3 belongs to the UNI57 netdev. Older trees put the PHY on
+	 * the switch itself and have no per-port Ethernet driver.
+	 */
 	np = of_parse_phandle(dev->of_node, "phy-handle", 0);
-	if (!np)
-		return -ENODEV;
+	if (!np) {
+		struct device_node *ports __free(device_node) =
+			of_get_child_by_name(dev->of_node, "ports");
+		u32 reg;
+
+		for_each_available_child_of_node_scoped(ports, port) {
+			if (!of_property_read_u32(port, "reg", &reg) && reg == 3) {
+				np = of_parse_phandle(port, "phy-handle", 0);
+				break;
+			}
+		}
+		if (!np)
+			return -ENODEV;
+	}
 	phydev = of_phy_find_device(np);
 	of_node_put(np);
 	if (!phydev)
@@ -296,6 +311,16 @@ static int zx201_rj45_phy_status(struct device *dev, unsigned int *speed,
 
 	/* The Realtek copper link bit is latched low. */
 	mutex_lock(&phydev->lock);
+	if (phydev->attached_dev) {
+		link = phydev->link;
+		if (link) {
+			*speed = phydev->speed;
+			*full_duplex = phydev->duplex == DUPLEX_FULL;
+		}
+		mutex_unlock(&phydev->lock);
+		put_device(&phydev->mdio.dev);
+		return link;
+	}
 	ret = phy_read_mmd(phydev, MDIO_MMD_VEND2, RTL8221B_LINK_STATUS);
 	if (ret >= 0 && !(ret & RTL8221B_LINK_UP))
 		ret = phy_read_mmd(phydev, MDIO_MMD_VEND2, RTL8221B_LINK_STATUS);
@@ -515,9 +540,14 @@ static int zx201_probe(struct spi_device *spi)
 		dev_info(&spi->dev, "ZX279201 management interface, chip ID %08x\n", id);
 	}
 
-	ret = zx201_configure_rj45_phy(&spi->dev);
-	if (ret)
-		return dev_err_probe(&spi->dev, ret, "RJ45 PHY 2500BASE-X setup failed\n");
+	/* With a PHY on port 3, phylib starts it once both XMACs are ready.
+	 * Keep the standalone setup for switches without a port netdev.
+	 */
+	if (of_property_present(spi->dev.of_node, "phy-handle")) {
+		ret = zx201_configure_rj45_phy(&spi->dev);
+		if (ret)
+			return dev_err_probe(&spi->dev, ret, "RJ45 PHY setup failed\n");
+	}
 	ret = devm_add_action_or_reset(&spi->dev, zx201_disable_ports, regmap);
 	if (ret)
 		return ret;
