@@ -17,7 +17,9 @@ observed link drops and overwritten entries. A value of -1 indicates an
 unavailable field or unknown speed.
 
 Read live_status while the PHY is running or negotiating to check TX
-after a warm restart. fw_status reports MMD 30.0x8009 (2 when ready).
+after a warm restart. Compare requested_2500, the current phylib setting,
+with adv2500 in status, the last AN 7.32 sample.
+fw_status reports MMD 30.0x8009 (2 when ready).
 With training enabled on revision 1, the driver writes 0x0f to
 tx_ctrl and releases TX by writing 0x0f to tx_gate. Check the low
 byte of tx_gate (0xf0 for mute, 0x0f for release). The HM2004-DU

@@ -791,6 +791,9 @@ static int en8811h_live_status_show(struct seq_file *s, struct en8811h_diag *dia
 	}
 
 	seq_printf(s, "boot_ms %lld\n", ktime_to_ms(ktime_get_boottime()));
+	seq_printf(s, "requested_2500 %d\n",
+		   linkmode_test_bit(ETHTOOL_LINK_MODE_2500baseT_Full_BIT,
+				     phydev->advertising));
 	seq_printf(s, "fw_status 0x%04x\n", fw_status);
 	seq_printf(s, "tx_ctrl 0x%08x\ntx_gate 0x%08x\n", ctrl, gate);
 	seq_printf(s, "polarity 0x%08x\n", polarity);
