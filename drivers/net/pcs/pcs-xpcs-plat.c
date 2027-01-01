@@ -12,6 +12,7 @@
 #include <linux/kernel.h>
 #include <linux/mdio.h>
 #include <linux/module.h>
+#include <linux/of.h>
 #include <linux/pcs/pcs-xpcs.h>
 #include <linux/phy.h>
 #include <linux/platform_device.h>
@@ -28,6 +29,7 @@ struct dw_xpcs_plat {
 	struct platform_device *pdev;
 	struct mii_bus *bus;
 	bool reg_indir;
+	bool flush_writes;
 	int reg_width;
 	void __iomem *reg_base;
 	struct clk *cclk;
@@ -151,6 +153,11 @@ static int xpcs_mmio_write_reg_direct(struct dw_xpcs_plat *pxpcs,
 	switch (pxpcs->reg_width) {
 	case 4:
 		writel(val, pxpcs->reg_base + (csr << 2));
+		/* Drain posted ZX279133 writes before runtime PM gates CSR. */
+		if (pxpcs->flush_writes) {
+			csr = xpcs_mmio_addr_format(MDIO_MMD_PCS, MDIO_CTRL1);
+			readl(pxpcs->reg_base + (csr << 2));
+		}
 		break;
 	default:
 		writew(val, pxpcs->reg_base + (csr << 1));
@@ -255,6 +262,7 @@ static int xpcs_plat_init_res(struct dw_xpcs_plat *pxpcs)
 
 	if (!strcmp(res->name, "indirect"))
 		pxpcs->reg_indir = true;
+	pxpcs->flush_writes = of_device_is_compatible(dev->of_node, "zte,zx279133-xpcs");
 
 	if (pxpcs->reg_indir)
 		spc_size = pxpcs->reg_width * SZ_256;
