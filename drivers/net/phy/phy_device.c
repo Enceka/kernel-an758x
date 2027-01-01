@@ -2307,7 +2307,8 @@ static int genphy_setup_master_slave(struct phy_device *phydev)
 				   CTL1000_PREFER_MASTER), ctl);
 }
 
-int genphy_read_master_slave(struct phy_device *phydev)
+/* Return the raw MII_STAT1000 word on success. */
+static int __genphy_read_master_slave(struct phy_device *phydev)
 {
 	int cfg, state;
 	int val;
@@ -2350,7 +2351,14 @@ int genphy_read_master_slave(struct phy_device *phydev)
 	phydev->master_slave_get = cfg;
 	phydev->master_slave_state = state;
 
-	return 0;
+	return val;
+}
+
+int genphy_read_master_slave(struct phy_device *phydev)
+{
+	int ret = __genphy_read_master_slave(phydev);
+
+	return ret < 0 ? ret : 0;
 }
 EXPORT_SYMBOL(genphy_read_master_slave);
 
@@ -2570,9 +2578,9 @@ done:
 }
 EXPORT_SYMBOL(genphy_update_link);
 
-int genphy_read_lpa(struct phy_device *phydev)
+static int __genphy_read_lpa(struct phy_device *phydev, int lpagb)
 {
-	int lpa, lpagb;
+	int lpa;
 
 	if (phydev->autoneg == AUTONEG_ENABLE) {
 		if (!phydev->autoneg_complete) {
@@ -2583,9 +2591,11 @@ int genphy_read_lpa(struct phy_device *phydev)
 		}
 
 		if (phydev->is_gigabit_capable) {
-			lpagb = phy_read(phydev, MII_STAT1000);
-			if (lpagb < 0)
-				return lpagb;
+			if (lpagb < 0) {
+				lpagb = phy_read(phydev, MII_STAT1000);
+				if (lpagb < 0)
+					return lpagb;
+			}
 
 			if (lpagb & LPA_1000MSFAIL) {
 				int adv = phy_read(phydev, MII_CTRL1000);
@@ -2615,7 +2625,32 @@ int genphy_read_lpa(struct phy_device *phydev)
 
 	return 0;
 }
+
+int genphy_read_lpa(struct phy_device *phydev)
+{
+	return __genphy_read_lpa(phydev, -1);
+}
 EXPORT_SYMBOL(genphy_read_lpa);
+
+/**
+ * genphy_read_master_slave_lpa - Read gigabit status and partner abilities
+ * @phydev: target PHY
+ * @stat1000: raw MII_STAT1000 sample, negative if unavailable
+ *
+ * Share the master/slave status read with partner resolution so drivers
+ * can account for clear-on-read idle errors even if a later read fails.
+ *
+ * Return: 0 on success or a negative errno.
+ */
+int genphy_read_master_slave_lpa(struct phy_device *phydev, int *stat1000)
+{
+	*stat1000 = __genphy_read_master_slave(phydev);
+	if (*stat1000 < 0)
+		return *stat1000;
+
+	return __genphy_read_lpa(phydev, *stat1000);
+}
+EXPORT_SYMBOL_GPL(genphy_read_master_slave_lpa);
 
 /**
  * genphy_read_status_fixed - read the link parameters for !aneg mode
