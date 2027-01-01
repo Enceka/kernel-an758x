@@ -149,6 +149,11 @@ standard ``SymbolErrorDuringCarrier`` value includes the accumulated PCS
 errored-block and Clause 22 idle-error counters. ``RxErrors`` additionally
 includes RX fault events, while ``TxErrors`` includes TX fault events.
 
+The status poll reads Clause 22 register 10 once for master/slave resolution,
+partner abilities and idle errors. The low eight bits contribute once to
+``idle_errors``. Loss snapshots report that poll's sample in ``idle_raw``.
+Bit 2 in the snapshot error mask marks an unavailable sample.
+
 The named PHY statistics include the current PCS block-lock and high-BER
 states, the PCS errored-block accumulator, the current PCS BER field, PCS and
 PMA RX/TX fault event counters, the Clause 22 idle-error accumulator, current

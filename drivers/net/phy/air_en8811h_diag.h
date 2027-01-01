@@ -57,7 +57,6 @@ struct en8811h_stat_sample {
 	int pcs_stat2;
 	int pcs_fault;
 	int pma_fault;
-	int idle;
 };
 
 static void en8811h_collect_stats(struct phy_device *phydev,
@@ -78,6 +77,7 @@ struct en8811h_phy_stats {
 	u64 false_2p5g;
 	u64 downshift_100m;
 	u64 downshift_1g;
+	int idle_sample;
 	u16 pcs_stat1;
 	u8 pcs_ber;
 	bool pcs_rx_fault;
@@ -947,10 +947,10 @@ static void en8811h_diag_snapshot(struct en8811h_diag *diag,
 		snapshot->pcs_stat2 = raw.pcs_stat2;
 	snapshot->pcs_fault = raw.pcs_fault < 0 ? U16_MAX : raw.pcs_fault;
 	snapshot->pma_fault = raw.pma_fault < 0 ? U16_MAX : raw.pma_fault;
-	if (raw.idle < 0)
+	if (diag->phy_stats->idle_sample < 0)
 		snapshot->errors |= BIT(2);
 	else
-		snapshot->idle_errors = raw.idle;
+		snapshot->idle_errors = diag->phy_stats->idle_sample;
 
 	if (en8811h_has_dm(diag)) {
 		ret = air_phy_buckpbus_reg_read(phydev, EN8811H_DM_LOG_CURSOR,

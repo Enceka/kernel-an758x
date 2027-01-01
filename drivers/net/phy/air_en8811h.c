@@ -2020,6 +2020,30 @@ static int en8811h_monitor_training(struct phy_device *phydev, int status)
 	return 0;
 }
 
+static int en8811h_read_partner(struct phy_device *phydev)
+{
+	struct en8811h_priv *priv = phydev->priv;
+	struct en8811h_phy_stats *stats = &priv->phy_stats;
+	int stat1000, ret;
+
+	if (phy_id_compare_model(phydev->phy_id, AN8811HB_PHY_ID)) {
+		ret = genphy_read_master_slave(phydev);
+		if (ret < 0)
+			return ret;
+		return genphy_read_lpa(phydev);
+	}
+
+	ret = genphy_read_master_slave_lpa(phydev, &stat1000);
+	if (stat1000 >= 0 && stat1000 != U16_MAX) {
+		stats->idle_sample = FIELD_GET(EN8811H_IDLE_ERROR_MASK, stat1000);
+		stats->idle_errors += stats->idle_sample;
+	} else {
+		stats->read_errors++;
+	}
+
+	return ret;
+}
+
 static int en8811h_read_status(struct phy_device *phydev)
 {
 	struct en8811h_priv *priv = phydev->priv;
@@ -2027,6 +2051,7 @@ static int en8811h_read_status(struct phy_device *phydev)
 	int ret, val;
 	bool monitor, recover;
 
+	priv->phy_stats.idle_sample = -ENODATA;
 	ret = genphy_update_link(phydev);
 	if (priv->restore_2p5g_at) {
 		int adv;
@@ -2052,12 +2077,8 @@ static int en8811h_read_status(struct phy_device *phydev)
 	phydev->asym_pause = 0;
 	phydev->rate_matching = RATE_MATCH_PAUSE;
 
-	ret = genphy_read_master_slave(phydev);
-	if (ret < 0)
-		return ret;
-
 	monitor = en8811h_use_training(phydev);
-	ret = genphy_read_lpa(phydev);
+	ret = en8811h_read_partner(phydev);
 	if (ret == -ENOLINK && monitor && phy_polling_mode(phydev)) {
 		/* A Clause 22 master/slave conflict is a negotiation outcome.
 		 * Keep polling, including when the user selected a fixed role.
@@ -2222,7 +2243,6 @@ static void en8811h_collect_stats(struct phy_device *phydev,
 	sample->pcs_fault = en8811h_stats_value(stats, ret);
 	ret = __phy_read_mmd(phydev, MDIO_MMD_PMAPMD, MDIO_STAT2);
 	sample->pma_fault = en8811h_stats_value(stats, ret);
-	sample->idle = en8811h_stats_value(stats, __phy_read(phydev, MII_STAT1000));
 	phy_unlock_mdio_bus(phydev);
 
 	if (sample->pcs_stat1 >= 0)
@@ -2232,10 +2252,6 @@ static void en8811h_collect_stats(struct phy_device *phydev,
 						       sample->pcs_stat2);
 		stats->pcs_ber = FIELD_GET(MDIO_PCS_10GBRT_STAT2_BER, sample->pcs_stat2);
 		stats->pcs_ber_total += stats->pcs_ber;
-	}
-	if (sample->idle >= 0) {
-		sample->idle = FIELD_GET(EN8811H_IDLE_ERROR_MASK, sample->idle);
-		stats->idle_errors += sample->idle;
 	}
 	if (sample->pcs_fault >= 0) {
 		bool rx = sample->pcs_fault & MDIO_STAT2_RXFAULT;
