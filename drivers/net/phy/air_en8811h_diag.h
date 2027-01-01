@@ -126,14 +126,10 @@ static int en8811h_mse_check_link(struct phy_device *phydev)
 	return 0;
 }
 
-static int en8811h_read_mse_raw(struct phy_device *phydev, u16 raw[EN8811H_MSE_REG_COUNT])
+static int en8811h_read_mse_regs(struct phy_device *phydev, u16 raw[EN8811H_MSE_REG_COUNT])
 {
 	u32 value;
 	int ret;
-
-	ret = en8811h_mse_check_link(phydev);
-	if (ret)
-		return ret;
 
 	for (unsigned int i = 0; i < EN8811H_MSE_REG_COUNT; i++) {
 		ret = air_phy_buckpbus_reg_read(phydev, en8811h_mse_regs[i], &value);
@@ -145,6 +141,17 @@ static int en8811h_read_mse_raw(struct phy_device *phydev, u16 raw[EN8811H_MSE_R
 	}
 
 	return 0;
+}
+
+static int en8811h_read_mse_raw(struct phy_device *phydev, u16 raw[EN8811H_MSE_REG_COUNT])
+{
+	int ret;
+
+	ret = en8811h_mse_check_link(phydev);
+	if (ret)
+		return ret;
+
+	return en8811h_read_mse_regs(phydev, raw);
 }
 
 #ifdef CONFIG_DEBUG_FS
@@ -252,6 +259,9 @@ struct en8811h_pair_sample {
 };
 
 struct en8811h_link_snapshot {
+	s64 pair_ms;
+	u16 event_margin[EN8811H_MSE_REG_COUNT];
+	u16 event_mse[EN8811H_MSE_REG_COUNT];
 	s64 ms;
 	const char *event;
 	int an_status;
@@ -422,7 +432,7 @@ static void en8811h_diag_sample(struct en8811h_diag *diag, struct phy_device *ph
 				int lp, const char *event)
 {
 	static const int speeds[] = { SPEED_10, SPEED_100, SPEED_1000, SPEED_2500 };
-	const struct en8811h_diag_entry *prev;
+	const struct en8811h_diag_entry *prev = NULL;
 	struct en8811h_diag_entry entry;
 	unsigned int idx, i;
 	int ctl, adv, aux;
@@ -478,14 +488,19 @@ static void en8811h_diag_sample(struct en8811h_diag *diag, struct phy_device *ph
 		if (prev->value[0] && !phydev->link)
 			diag->link_drops++;
 		link_loss = (prev->value[0] && !entry.value[0]) ||
-			(prev->value[15] && !entry.value[15]) ||
-			(prev->value[16] && !entry.value[16]);
-		if (!event && !memcmp(prev->value, entry.value, sizeof(entry.value)))
-			return;
+			    (prev->value[15] == 1 && !entry.value[15]) ||
+			    (prev->value[16] == 1 && !entry.value[16]);
+		if (link_loss)
+			en8811h_diag_snapshot(diag, phydev, lp, event ?: "link_loss");
 	}
 
-	if (phydev->link && phydev->autoneg_complete && phydev->speed == SPEED_2500 &&
-	    (!diag->last_pair.valid || now_ms - diag->last_pair.ms >= 1000)) {
+	/* Refresh the pre-loss sample even when the history row is unchanged. */
+	if (event || !phydev->link || phydev->state != PHY_RUNNING ||
+	    !phydev->autoneg_complete || phydev->speed != SPEED_2500) {
+		diag->last_pair.valid = false;
+	} else if (entry.value[15] == 1 && entry.value[16] == 1 &&
+		   !en8811h_pair_training(lp) &&
+		   (!diag->last_pair.valid || now_ms - diag->last_pair.ms >= 1000)) {
 		struct en8811h_pair_sample sample = {
 			.role = phydev->master_slave_state,
 		};
@@ -493,6 +508,8 @@ static void en8811h_diag_sample(struct en8811h_diag *diag, struct phy_device *ph
 		if (!en8811h_diag_refresh_pair(phydev, &sample))
 			diag->last_pair = sample;
 	}
+	if (prev && !event && !memcmp(prev->value, entry.value, sizeof(entry.value)))
+		return;
 
 	/* Sample after deduplication so the MD32 loop never triggers a record. */
 	for (i = 0; i < ARRAY_SIZE(en8811h_serdes_regs); i++) {
@@ -518,8 +535,6 @@ static void en8811h_diag_sample(struct en8811h_diag *diag, struct phy_device *ph
 			entry.dm[i] = reg->mask ? field_get(reg->mask, value) : value;
 		}
 	}
-	if (link_loss)
-		en8811h_diag_snapshot(diag, phydev, lp, event ?: "link_loss");
 	diag->history[diag->records++ % EN8811H_HISTORY_LEN] = entry;
 }
 
@@ -841,7 +856,7 @@ static int __en8811h_check_pair_link(struct phy_device *phydev)
 /* Clause 45 PMA/PMD 1.133..136: SNR operating margin, logical A..D.
  * Keep the raw codes. The EN8811H SDK does not define per-pair MSE here.
  */
-static int en8811h_read_margins(struct phy_device *phydev, struct en8811h_pair_sample *sample)
+static int en8811h_read_margins(struct phy_device *phydev, u16 *margin, bool check_link)
 {
 	int page, ret;
 
@@ -855,10 +870,12 @@ static int en8811h_read_margins(struct phy_device *phydev, struct en8811h_pair_s
 		if (ret < 0)
 			goto out;
 	}
-	ret = __en8811h_check_pair_link(phydev);
-	if (ret)
-		goto out;
-	for (unsigned int i = 0; i < ARRAY_SIZE(sample->margin); i++) {
+	if (check_link) {
+		ret = __en8811h_check_pair_link(phydev);
+		if (ret)
+			goto out;
+	}
+	for (unsigned int i = 0; i < EN8811H_MSE_REG_COUNT; i++) {
 		ret = __en8811h_read_margin(phydev, i);
 		if (ret < 0)
 			goto out;
@@ -866,9 +883,9 @@ static int en8811h_read_margins(struct phy_device *phydev, struct en8811h_pair_s
 			ret = -EIO;
 			goto out;
 		}
-		sample->margin[i] = ret;
+		margin[i] = ret;
 	}
-	ret = __en8811h_check_pair_link(phydev);
+	ret = check_link ? __en8811h_check_pair_link(phydev) : 0;
 out:
 	return phy_restore_page(phydev, page, ret);
 }
@@ -882,7 +899,7 @@ static int en8811h_diag_refresh_pair(struct phy_device *phydev,
 	    !phydev->autoneg_complete || phydev->speed != SPEED_2500)
 		return -ENOLINK;
 
-	ret = en8811h_read_margins(phydev, sample);
+	ret = en8811h_read_margins(phydev, sample->margin, true);
 	if (ret)
 		return ret;
 	ret = en8811h_read_mse_raw(phydev, sample->mse);
@@ -914,6 +931,7 @@ static void en8811h_diag_snapshot(struct en8811h_diag *diag,
 		memcpy(snapshot->mse, diag->last_pair.mse, sizeof(snapshot->mse));
 		memcpy(snapshot->mse_snr_db_x100, diag->last_pair.mse_snr_db_x100,
 		       sizeof(snapshot->mse_snr_db_x100));
+		snapshot->pair_ms = diag->last_pair.ms;
 		snapshot->pair_valid = true;
 	}
 
@@ -939,6 +957,13 @@ static void en8811h_diag_snapshot(struct en8811h_diag *diag,
 						&snapshot->log_cursor);
 		if (ret < 0 || !en8811h_log_cursor_valid(snapshot->log_cursor))
 			snapshot->errors |= BIT(3);
+		/* The link can already be down. Keep these raw values separate
+		 * from the last qualified measurement.
+		 */
+		if (en8811h_read_margins(phydev, snapshot->event_margin, false))
+			snapshot->errors |= BIT(4);
+		if (en8811h_read_mse_regs(phydev, snapshot->event_mse))
+			snapshot->errors |= BIT(5);
 	}
 	if (diag->phy_stats) {
 		snapshot->pcs_errored_blocks = diag->phy_stats->pcs_errored_blocks;
@@ -1063,7 +1088,9 @@ static int en8811h_diag_show(struct seq_file *s, void *unused)
 		seq_puts(s, "A_margin A_mse A_snr B_margin B_mse B_snr ");
 		seq_puts(s, "C_margin C_mse C_snr D_margin D_mse D_snr ");
 		seq_puts(s, "pcs_errored_blocks idle_errors pcs_rx_fault_events ");
-		seq_puts(s, "pcs_tx_fault_events pma_rx_fault_events pma_tx_fault_events errors\n");
+		seq_puts(s, "pcs_tx_fault_events pma_rx_fault_events pma_tx_fault_events errors ");
+		seq_puts(s, "pair_ms A_event_margin A_event_mse B_event_margin B_event_mse ");
+		seq_puts(s, "C_event_margin C_event_mse D_event_margin D_event_mse\n");
 		count = min_t(u64, diag->snapshot_records, EN8811H_SNAPSHOT_LEN);
 		for (n = diag->snapshot_records - count; n < diag->snapshot_records; n++) {
 			const struct en8811h_link_snapshot *snapshot =
@@ -1080,14 +1107,18 @@ static int en8811h_diag_show(struct seq_file *s, void *unused)
 					   snapshot->margin[i], snapshot->mse[i],
 					   snapshot->mse_snr_db_x100[i] / 100,
 					   snapshot->mse_snr_db_x100[i] % 100);
-			seq_printf(s, " %llu %llu %llu %llu %llu %llu 0x%02x\n",
+			seq_printf(s, " %llu %llu %llu %llu %llu %llu 0x%02x %lld",
 				   snapshot->pcs_errored_blocks,
 				   snapshot->idle_errors_total,
 				   snapshot->pcs_rx_fault_events,
 				   snapshot->pcs_tx_fault_events,
 				   snapshot->pma_rx_fault_events,
 				   snapshot->pma_tx_fault_events,
-				   snapshot->errors);
+				   snapshot->errors, snapshot->pair_ms);
+			for (i = 0; i < EN8811H_MSE_REG_COUNT; i++)
+				seq_printf(s, " 0x%04x 0x%04x", snapshot->event_margin[i],
+					   snapshot->event_mse[i]);
+			seq_putc(s, '\n');
 		}
 		return 0;
 	}

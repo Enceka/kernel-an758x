@@ -167,7 +167,13 @@ The ``link_snapshots`` debugfs file records the most recent link-loss or
 master/slave ``local_ok`` and ``remote_ok`` transition. Each record combines
 the previous four-pair margin and MSE sample with PCS/PMA status, the Clause
 22 idle-error sample, cumulative PHY error counters, the MD32 log cursor, and
-the boot-time timestamp.
+the boot-time timestamp. The driver refreshes the pre-loss sample once per
+second while the 2.5G link is running. The appended ``pair_ms`` field dates
+the sample on the same clock as ``boot_ms``. A zero value indicates that the
+current link had no valid sample before the event. The final eight fields
+record the raw margin and MSE words at the event, including during retraining.
+Bits 4 and 5 of the error mask invalidate the event margin and MSE groups,
+respectively.
 
 The ``fabric_counters`` debugfs file exposes the five raw BUCKPBUS counters
 polled by the EN8811H MD32 firmware at ``0x0e0098``, ``0x0e009c``,
