@@ -79,24 +79,6 @@ static const u32 en8811h_mse_regs[EN8811H_MSE_REG_COUNT] = {
 	EN8811H_MSE_REG_C, EN8811H_MSE_REG_D,
 };
 
-/* Return SNR in dB * 100 without floating point. */
-static u16 en8811h_mse_snr_db_x100(u16 raw)
-{
-	u64 log_mdb, snr_mdb;
-
-	if (!raw)
-		return 5100;
-
-	/* 48.165 - 10 * log10(raw), in milli-dB. */
-	log_mdb = div_u64((u64)intlog10(raw) * 10000 + (1U << 23),
-			  1U << 24);
-	if (log_mdb >= 48165)
-		return 0;
-
-	snr_mdb = 48165 - log_mdb;
-	return min_t(u64, DIV_ROUND_CLOSEST(snr_mdb, 10), 5100);
-}
-
 static int en8811h_mse_check_link(struct phy_device *phydev)
 {
 	int val;
@@ -305,6 +287,24 @@ static bool en8811h_has_dm(const struct en8811h_diag *diag)
 static bool en8811h_log_cursor_valid(u32 cursor)
 {
 	return cursor < EN8811H_DM_LOG_BYTES;
+}
+
+/* Return SNR in dB * 100 without floating point. */
+static u16 en8811h_mse_snr_db_x100(u16 raw)
+{
+	u64 log_mdb, snr_mdb;
+
+	if (!raw)
+		return 5100;
+
+	/* 48.165 - 10 * log10(raw), in milli-dB. */
+	log_mdb = div_u64((u64)intlog10(raw) * 10000 + (1U << 23),
+			  1U << 24);
+	if (log_mdb >= 48165)
+		return 0;
+
+	snr_mdb = 48165 - log_mdb;
+	return min_t(u64, DIV_ROUND_CLOSEST(snr_mdb, 10), 5100);
 }
 
 static bool en8811h_pair_training(int status)
@@ -1197,7 +1197,9 @@ static void en8811h_diag_remove(struct en8811h_diag *diag)
 	kfree(diag);
 }
 
-static struct en8811h_diag *en8811h_diag_init(struct phy_device *phydev, u32 fw_version)
+static struct en8811h_diag *
+en8811h_diag_init(struct phy_device *phydev, u32 fw_version,
+		  struct en8811h_phy_stats *stats)
 {
 	static const char * const files[] = {
 		[EN8811H_STATUS] = "status", [EN8811H_HISTORY] = "link_history",
@@ -1228,6 +1230,7 @@ static struct en8811h_diag *en8811h_diag_init(struct phy_device *phydev, u32 fw_
 		return NULL;
 	}
 	diag->phydev = phydev;
+	diag->phy_stats = stats;
 	diag->fw_version = fw_version;
 	snprintf(name, sizeof(name), "en8811h-%d", diag->id);
 	diag->dir = debugfs_create_dir(name, NULL);
@@ -1247,7 +1250,9 @@ fail:
 	return NULL;
 }
 #else
-static inline struct en8811h_diag *en8811h_diag_init(struct phy_device *phydev, u32 fw_version)
+static inline struct en8811h_diag *
+en8811h_diag_init(struct phy_device *phydev, u32 fw_version,
+		  struct en8811h_phy_stats *stats)
 {
 	return NULL;
 }

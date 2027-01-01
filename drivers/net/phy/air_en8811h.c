@@ -1324,9 +1324,7 @@ static int en8811h_probe(struct phy_device *phydev)
 	if (ret)
 		return ret;
 
-	priv->diag = en8811h_diag_init(phydev, priv->firmware_version);
-	if (priv->diag)
-		priv->diag->phy_stats = &priv->phy_stats;
+	priv->diag = en8811h_diag_init(phydev, priv->firmware_version, &priv->phy_stats);
 	en8811h_cable_debugfs(priv);
 	return 0;
 }
