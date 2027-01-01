@@ -1050,6 +1050,55 @@ static int airoha_ifc_free_group(struct airoha_ppe *ppe)
 		if (!ppe->ifc[group].owner)
 			return group;
 
+	/* A short-connection burst can leave stale reservations or hardware
+	 * entries behind until the bridge GC timer runs. Reap only slots whose
+	 * owner no longer represents a live BIND before reporting the table full.
+	 */
+	for (group = 0; group < ARRAY_SIZE(ppe->ifc); group++) {
+		struct airoha_flow_table_entry *e = ppe->ifc[group].owner;
+		struct airoha_foe_entry *hw;
+		u32 state;
+
+		if (IS_ERR(e)) {
+			airoha_ifc_disable(ppe, group);
+			if (!ppe->ifc[group].owner)
+				return group;
+			continue;
+		}
+		if (!e)
+			return group;
+
+		if (!ppe->ifc[group].active) {
+			if (time_before(jiffies, ppe->ifc[group].relearn_until))
+				continue;
+			airoha_ifc_release(ppe, e);
+			if (!ppe->ifc[group].owner)
+				return group;
+			continue;
+		}
+
+		if (e->hash == 0xffff)
+			goto stale;
+		hw = airoha_ppe_foe_get_entry_locked(ppe, e->hash);
+		if (!hw)
+			goto stale;
+		state = FIELD_GET(AIROHA_FOE_IB1_BIND_STATE, hw->ib1);
+		if (state == AIROHA_FOE_STATE_BIND &&
+		    airoha_ppe_foe_compare_entry(e, hw) &&
+		    !((e->data.ib1 ^ hw->ib1) &
+		      AIROHA_FOE_IB1_BIND_PACKET_TYPE))
+			continue;
+
+stale:
+		/* The flow remains in the software table and may be rebound to a
+		 * new hash, so mark the old hardware association gone first.
+		 */
+		e->hash = 0xffff;
+		airoha_ifc_release(ppe, e);
+		if (!ppe->ifc[group].owner)
+			return group;
+	}
+
 	return -ENOSPC;
 }
 
