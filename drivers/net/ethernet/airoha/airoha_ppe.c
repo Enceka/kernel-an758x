@@ -953,12 +953,13 @@ static int airoha_ifc_read(struct airoha_ppe *ppe, int group,
 	return 0;
 }
 
-/* IFC reads are cumulative. Advance one cursor for all readers while
- * keeping the flow's lifetime totals independent of the TC stats cursor.
+/* Keep per-BIND samples separate from the owner's unreported TC deltas.
+ * A final poll at release may precede TC stats by several rebinds.
  */
 static int airoha_ifc_poll(struct airoha_ppe *ppe, int group)
 {
 	struct airoha_foe_stats64 *prev = &ppe->ifc[group].baseline;
+	struct airoha_flow_table_entry *owner = ppe->ifc[group].owner;
 	struct airoha_foe_stats64 raw;
 	u64 bytes, packets;
 	int err;
@@ -978,10 +979,21 @@ static int airoha_ifc_poll(struct airoha_ppe *ppe, int group)
 	*prev = raw;
 	ppe->ifc[group].total.bytes += bytes;
 	ppe->ifc[group].total.packets += packets;
+	if (!owner->bridge_expires) {
+		owner->stats.bytes += bytes;
+		owner->stats.packets += packets;
+	}
 	ppe->hw_bytes += bytes;
 	ppe->hw_packets += packets;
 
 	return 0;
+}
+
+static void airoha_ppe_schedule_gc(struct airoha_ppe *ppe)
+{
+	lockdep_assert_held(&ppe_lock);
+	if (!timer_pending(&ppe->bridge_gc))
+		mod_timer(&ppe->bridge_gc, jiffies + HZ);
 }
 
 static void airoha_ifc_disable(struct airoha_ppe *ppe, int i)
@@ -998,11 +1010,11 @@ static void airoha_ifc_disable(struct airoha_ppe *ppe, int i)
 	ppe->ifc[i].active = false;
 	ppe->ifc[i].owner = err ? ERR_PTR(err) : NULL;
 	if (!err) {
+		ppe->ifc_free |= BIT(i);
 		ppe->ifc_release_seq++;
 	} else {
 		ppe->errors.ifc_release_errors++;
-		if (!timer_pending(&ppe->bridge_gc))
-			mod_timer(&ppe->bridge_gc, jiffies + HZ);
+		airoha_ppe_schedule_gc(ppe);
 	}
 }
 
@@ -1012,8 +1024,10 @@ static void airoha_ifc_release(struct airoha_ppe *ppe,
 	int i;
 
 	lockdep_assert_held(&ppe_lock);
-	e->ifc_attempted = false;
 	e->ifc_full_seq = 0;
+	if (!e->ifc_attempted)
+		return;
+	e->ifc_attempted = false;
 	if (!ppe->ifc_enabled)
 		return;
 
@@ -1041,68 +1055,88 @@ static int airoha_ifc_rule(struct airoha_ppe *ppe, int row, u32 key[][2],
 	return 0;
 }
 
-static int airoha_ifc_free_group(struct airoha_ppe *ppe)
+/* Keep the owner on a failed read so the next poll can retry. Destroy
+ * may invalidate the hardware row only after verifying a matching BIND.
+ */
+static bool airoha_ppe_foe_update_l4(struct airoha_ppe *ppe,
+				     struct airoha_flow_table_entry *e)
 {
-	int group;
+	struct airoha_foe_entry *hwe_p, hwe;
 
 	lockdep_assert_held(&ppe_lock);
-	for (group = 0; group < ARRAY_SIZE(ppe->ifc); group++)
-		if (!ppe->ifc[group].owner)
-			return group;
+	if (e->hash == 0xffff)
+		return false;
 
-	/* A short-connection burst can leave stale reservations or hardware
-	 * entries behind until the bridge GC timer runs. Reap only slots whose
-	 * owner no longer represents a live BIND before reporting the table full.
-	 */
-	for (group = 0; group < ARRAY_SIZE(ppe->ifc); group++) {
-		struct airoha_flow_table_entry *e = ppe->ifc[group].owner;
-		struct airoha_foe_entry *hw;
-		u32 state;
+	hwe_p = airoha_ppe_foe_get_entry_locked(ppe, e->hash);
+	if (!hwe_p)
+		return false;
 
-		if (IS_ERR(e)) {
-			airoha_ifc_disable(ppe, group);
-			if (!ppe->ifc[group].owner)
-				return group;
-			continue;
+	memcpy(&hwe, hwe_p, sizeof(*hwe_p));
+	if (airoha_ppe_foe_compare_entry(e, &hwe) &&
+	    !((e->data.ib1 ^ hwe.ib1) & AIROHA_FOE_IB1_BIND_PACKET_TYPE)) {
+		u32 state = FIELD_GET(AIROHA_FOE_IB1_BIND_STATE, hwe.ib1);
+
+		/* UNBIND packet counts overlap BIND encapsulation flags. */
+		if (state == AIROHA_FOE_STATE_BIND) {
+			e->data.ib1 &= ~AIROHA_FOE_IB1_BIND_TIMESTAMP;
+			e->data.ib1 |= hwe.ib1 & AIROHA_FOE_IB1_BIND_TIMESTAMP;
+			return true;
 		}
-		if (!e)
-			return group;
-
-		if (!ppe->ifc[group].active) {
-			if (time_before(jiffies, ppe->ifc[group].relearn_until))
-				continue;
-			airoha_ifc_release(ppe, e);
-			if (!ppe->ifc[group].owner)
-				return group;
-			continue;
-		}
-
-		if (e->hash == 0xffff)
-			goto stale;
-		hw = airoha_ppe_foe_get_entry_locked(ppe, e->hash);
-		if (!hw)
-			/* A SRAM read failure does not establish that the FOE is stale.
-			 * Keep the software owner and hardware association intact until a
-			 * later scan can read the entry successfully.
-			 */
-			continue;
-		state = FIELD_GET(AIROHA_FOE_IB1_BIND_STATE, hw->ib1);
-		if (state == AIROHA_FOE_STATE_BIND &&
-		    airoha_ppe_foe_compare_entry(e, hw) &&
-		    !((e->data.ib1 ^ hw->ib1) &
-		      AIROHA_FOE_IB1_BIND_PACKET_TYPE))
-			continue;
-
-stale:
-		/* The flow remains in the software table and may be rebound to a
-		 * new hash, so mark the old hardware association gone first.
-		 */
-		e->hash = 0xffff;
-		airoha_ifc_release(ppe, e);
-		if (!ppe->ifc[group].owner)
-			return group;
+		/* Keep the cookie for destroy, but never rebind a closed TCP flow. */
+		if (state == AIROHA_FOE_STATE_FIN && !(hwe.ib1 & AIROHA_FOE_IB1_BIND_UDP))
+			hlist_del_init(&e->list);
 	}
 
+	e->hash = 0xffff;
+	airoha_ifc_release(ppe, e);
+	return false;
+}
+
+static bool airoha_bridge_reap(struct airoha_ppe *ppe, int slot, bool force);
+
+static void airoha_ifc_reap(struct airoha_ppe *ppe, int group)
+{
+	struct airoha_flow_table_entry *e = ppe->ifc[group].owner;
+
+	lockdep_assert_held(&ppe_lock);
+	if (e->hash == 0xffff) {
+		if (ppe->ifc[group].active ||
+		    time_after_eq(jiffies, ppe->ifc[group].relearn_until))
+			airoha_ifc_release(ppe, e);
+		return;
+	}
+
+	if (e->bridge_expires)
+		airoha_bridge_reap(ppe, e->bridge_slot, false);
+	else
+		airoha_ppe_foe_update_l4(ppe, e);
+}
+
+static int airoha_ifc_free_group(struct airoha_ppe *ppe)
+{
+	int i;
+
+	lockdep_assert_held(&ppe_lock);
+	if (ppe->ifc_free)
+		return __ffs(ppe->ifc_free);
+
+	/* Share one batch per 50 ms across hot tuples and bridge admissions,
+	 * including batches that free slots. GC retries quarantined writes.
+	 */
+	if (time_before(jiffies, ppe->ifc_scan_after))
+		return -ENOSPC;
+
+	for (i = 0; i < 4; i++) {
+		int group = ppe->ifc_scan_pos;
+
+		ppe->ifc_scan_pos = (group + 1) % ARRAY_SIZE(ppe->ifc);
+		if (IS_ERR_OR_NULL(ppe->ifc[group].owner))
+			continue;
+		airoha_ifc_reap(ppe, group);
+	}
+	ppe->ifc_scan_after = jiffies + msecs_to_jiffies(50);
+	if (ppe->ifc_free)
+		return __ffs(ppe->ifc_free);
 	return -ENOSPC;
 }
 
@@ -1121,22 +1155,21 @@ static int airoha_ifc_bind(struct airoha_ppe *ppe,
 		return 0;
 	if (e->ifc_attempted)
 		return 0;
-	/* Only a successful disable can make a full table available again.
-	 * Leave the other UNBIND probe budget intact while waiting.
-	 */
-	if (e->ifc_full_seq == ppe->ifc_release_seq)
-		return -EBUSY;
-	e->ifc_attempted = true;
-	if (!ppe->ifc_enabled)
+	if (!ppe->ifc_enabled) {
+		e->ifc_attempted = true;
 		return -EOPNOTSUPP;
+	}
 
 	group = airoha_ifc_free_group(ppe);
 	if (group < 0) {
-		e->ifc_attempted = false;
+		if (e->ifc_full_seq == ppe->ifc_release_seq)
+			return -EBUSY;
 		e->ifc_full_seq = ppe->ifc_release_seq;
 		return group;
 	}
 
+	e->ifc_attempted = true;
+	ppe->ifc_free &= ~BIT(group);
 	ppe->ifc[group].owner = e;
 	/* Pair the 64 TCAM rows by counter group. IPv6 needs a type 2
 	 * address qualifier (low words first) chained to the type 1
@@ -1173,6 +1206,8 @@ static int airoha_ifc_bind(struct airoha_ppe *ppe,
 	if (airoha_ifc_rule(ppe, 2 * group + 1, key, 0xc8000000 | (group << 16)))
 		goto fail;
 
+	/* Keep GC running even with only active TC owners. */
+	airoha_ppe_schedule_gc(ppe);
 	/* A new IFC rule can change the FOE hash on wired ingress. */
 	if (rx_wlan)
 		return 0;
@@ -1181,8 +1216,6 @@ static int airoha_ifc_bind(struct airoha_ppe *ppe,
 	 * independent of the bridge lease and TC stats polls.
 	 */
 	ppe->ifc[group].relearn_until = jiffies + 3 * HZ;
-	if (!timer_pending(&ppe->bridge_gc))
-		mod_timer(&ppe->bridge_gc, jiffies + HZ);
 	return -EAGAIN;
 fail:
 	ppe->errors.ifc_program_errors++;
@@ -1213,6 +1246,7 @@ static int airoha_ifc_snapshot(struct airoha_ppe *ppe,
 {
 	int i, err;
 
+	lockdep_assert_held(&ppe_lock);
 	if (!ppe->ifc_enabled || e->hash != 0xffff)
 		return 0;
 
@@ -1242,7 +1276,7 @@ static int airoha_ifc_stats_locked(struct airoha_ppe *ppe,
 		if (ppe->ifc[i].owner != owner)
 			continue;
 		err = airoha_ifc_poll(ppe, i);
-		if (!err)
+		if (!err && stats)
 			*stats = ppe->ifc[i].total;
 		return err;
 	}
@@ -1289,10 +1323,14 @@ static void airoha_ppe_foe_flow_remove_entry(struct airoha_ppe *ppe,
 {
 	spin_lock_bh(&ppe_lock);
 
-	if (e->type == FLOW_TYPE_L2)
+	if (e->type == FLOW_TYPE_L2) {
 		airoha_ppe_foe_remove_l2_flow(ppe, e);
-	else
+	} else {
+		/* Destroy can beat GC after the hardware reused this hash. */
+		if (ppe->ifc_enabled && !airoha_ppe_foe_update_l4(ppe, e))
+			e->hash = 0xffff;
 		airoha_ppe_foe_remove_flow(ppe, e);
+	}
 
 	spin_unlock_bh(&ppe_lock);
 }
@@ -1419,12 +1457,22 @@ static void airoha_ppe_foe_insert_entry(struct airoha_ppe *ppe,
 		if (ppe->cpu_init && !ros_ppe_wifi_enabled() &&
 		    (rx_wlan || airoha_foe_wifi_out(&e->data)))
 			continue;
-		/* Only hot tuples compete for the shared IFC slots. */
+		/* Keep each active meter on its original hash. Retire stale
+		 * bindings before the next probe.
+		 */
+		if (ppe->ifc_enabled && e->hash != 0xffff) {
+			if (e->bridge_expires)
+				airoha_bridge_reap(ppe, e->bridge_slot, false);
+			else
+				airoha_ppe_foe_update_l4(ppe, e);
+			return;
+		}
+		/* Reclaim can unlink the saved next node in this bucket. Exit
+		 * the walk after attempting IFC admission, even on failure.
+		 */
 		if (e->hash == 0xffff) {
 			int err = airoha_ifc_reserve(ppe, e, rx_wlan);
 
-			if (err == -ENOSPC || err == -EBUSY)
-				return;
 			if (err == -EAGAIN) {
 				/* Drain in-flight hits for the old hash across
 				 * both ordinary and rate-reached callbacks.
@@ -1436,7 +1484,7 @@ static void airoha_ppe_foe_insert_entry(struct airoha_ppe *ppe,
 				return;
 			}
 			if (err)
-				continue;
+				return;
 		}
 		e->data.ib1 &= ~AIROHA_FOE_IB1_BIND_STATE;
 		e->data.ib1 |= FIELD_PREP(AIROHA_FOE_IB1_BIND_STATE,
@@ -1445,10 +1493,15 @@ static void airoha_ppe_foe_insert_entry(struct airoha_ppe *ppe,
 		    airoha_ppe_foe_commit_entry(ppe, &e->data, hash, rx_wlan)) {
 			if (e->hash == 0xffff)
 				airoha_ifc_release(ppe, e);
+			if (ppe->ifc_enabled)
+				return;
 			continue;
 		}
 		if (active)
 			*active = true;
+		/* The NPU starts a new cumulative counter at each BIND. */
+		if (!ppe->cpu_init)
+			e->stats = (struct airoha_foe_stats64){};
 		ppe->offload_adds++;
 		if (rx_wlan || airoha_foe_wifi_out(&e->data))
 			ppe->wifi_binds[!rx_wlan][rate]++;
@@ -1536,6 +1589,7 @@ static bool airoha_bridge_reap(struct airoha_ppe *ppe, int slot, bool force)
 	bool early = !force && time_before(jiffies, e->bridge_expires);
 	struct airoha_foe_entry *hw;
 
+	lockdep_assert_held(&ppe_lock);
 	if (early && e->hash == 0xffff)
 		return false;
 
@@ -1546,9 +1600,9 @@ static bool airoha_bridge_reap(struct airoha_ppe *ppe, int slot, bool force)
 		/* A FIN or aged-out row can strand an IFC meter for a full
 		 * lease. Release the owner without rewriting the hardware row.
 		 */
-		if (hw && (FIELD_GET(AIROHA_FOE_IB1_BIND_STATE, hw->ib1) != AIROHA_FOE_STATE_BIND ||
-			   !airoha_ppe_foe_compare_entry(e, hw) ||
-			   ((e->data.ib1 ^ hw->ib1) & AIROHA_FOE_IB1_BIND_PACKET_TYPE))) {
+		if (!hw || FIELD_GET(AIROHA_FOE_IB1_BIND_STATE, hw->ib1) != AIROHA_FOE_STATE_BIND ||
+		    !airoha_ppe_foe_compare_entry(e, hw) ||
+		    ((e->data.ib1 ^ hw->ib1) & AIROHA_FOE_IB1_BIND_PACKET_TYPE)) {
 			e->hash = 0xffff;
 			if (early)
 				atomic64_inc(&ppe->dev.l2.reaped_early);
@@ -1575,13 +1629,28 @@ static int airoha_bridge_slot(struct airoha_ppe *ppe)
 {
 	int i, oldest = -1;
 
+	lockdep_assert_held(&ppe_lock);
 	for (i = 0; i < ARRAY_SIZE(ppe->bridge); i++) {
 		struct airoha_flow_table_entry *e = ppe->bridge[i];
 
 		if (!e)
 			return i;
 		if (time_after_eq(jiffies, e->bridge_expires) &&
+		    (e->hash == 0xffff || !ppe->ifc_enabled || ppe->ifc_free) &&
 		    airoha_bridge_reap(ppe, i, false))
+			return i;
+	}
+
+	/* Reclaim can free a lease or change the release generation. Pick
+	 * a victim only after the scan, preferring any newly vacant slot.
+	 */
+	if (ppe->ifc_enabled && airoha_ifc_free_group(ppe) < 0)
+		return -ENOSPC;
+
+	for (i = 0; i < ARRAY_SIZE(ppe->bridge); i++) {
+		struct airoha_flow_table_entry *e = ppe->bridge[i];
+
+		if (!e)
 			return i;
 		/* Replacing a hot waiter loses its full-table retry marker.
 		 * Keep it until a meter is released, and let reserved flows
@@ -1595,12 +1664,6 @@ static int airoha_bridge_slot(struct airoha_ppe *ppe)
 			oldest = i;
 	}
 	if (oldest < 0)
-		return -ENOSPC;
-
-	/* A burst can fill the bridge table before the first hot hits.
-	 * Replacing cold leases cannot admit a flow while IFC is full.
-	 */
-	if (ppe->ifc_enabled && airoha_ifc_free_group(ppe) < 0)
 		return -ENOSPC;
 
 	airoha_bridge_reap(ppe, oldest, true);
@@ -1618,7 +1681,7 @@ static void airoha_bridge_purge(struct airoha_ppe *ppe, enum airoha_bridge_purge
 	bool pending = false;
 	int i;
 
-	spin_lock_bh(&ppe_lock);
+	lockdep_assert_held(&ppe_lock);
 	if (mode == BRIDGE_EXPIRED) {
 		for (i = 0; i < ARRAY_SIZE(ppe->ifc); i++) {
 			struct airoha_flow_table_entry *e = ppe->ifc[i].owner;
@@ -1627,12 +1690,12 @@ static void airoha_bridge_purge(struct airoha_ppe *ppe, enum airoha_bridge_purge
 				airoha_ifc_disable(ppe, i);
 				continue;
 			}
-			if (!e || ppe->ifc[i].active || e->hash != 0xffff)
+			/* The bridge loop below checks active leases once. */
+			if (!e || (e->bridge_expires && e->hash != 0xffff))
 				continue;
-			if (time_before(jiffies, ppe->ifc[i].relearn_until))
+			airoha_ifc_reap(ppe, i);
+			if (ppe->ifc[i].owner)
 				pending = true;
-			else
-				airoha_ifc_release(ppe, e);
 		}
 	}
 	/* An FDB notification can race a packet preparing its WDMA path. */
@@ -1647,21 +1710,24 @@ static void airoha_bridge_purge(struct airoha_ppe *ppe, enum airoha_bridge_purge
 			pending = true;
 	}
 	if (pending)
-		mod_timer(&ppe->bridge_gc, jiffies + HZ);
-	spin_unlock_bh(&ppe_lock);
+		airoha_ppe_schedule_gc(ppe);
 }
 
 static void airoha_bridge_gc(struct timer_list *timer)
 {
 	struct airoha_ppe *ppe = timer_container_of(ppe, timer, bridge_gc);
 
+	guard(spinlock_bh)(&ppe_lock);
 	airoha_bridge_purge(ppe, BRIDGE_EXPIRED);
 }
 
 void airoha_ppe_bridge_flush(struct airoha_ppe_dev *dev, bool peers_only)
 {
-	if (dev)
-		airoha_bridge_purge(dev->priv, peers_only ? BRIDGE_PEERS : BRIDGE_ALL);
+	if (!dev)
+		return;
+
+	guard(spinlock_bh)(&ppe_lock);
+	airoha_bridge_purge(dev->priv, peers_only ? BRIDGE_PEERS : BRIDGE_ALL);
 }
 
 void airoha_ppe_bridge_fdb_del(struct airoha_ppe_dev *dev, int ifindex, const u8 *addr)
@@ -1833,10 +1899,10 @@ void airoha_ppe_bridge_learn(struct airoha_ppe_dev *dev, struct sk_buff *skb,
 	e->rx_wlan = wifi_in;
 	e->wifi_peer = wifi_in && wifi_out;
 	e->bridge_expires = (jiffies + 30 * HZ) ?: 1;
+	e->bridge_slot = slot;
 	ppe->bridge[slot] = e;
 	hlist_add_head(&e->list, &ppe->foe_flow[index]);
-	if (!timer_pending(&ppe->bridge_gc))
-		mod_timer(&ppe->bridge_gc, jiffies + HZ);
+	airoha_ppe_schedule_gc(ppe);
 unlock:
 	spin_unlock_bh(&ppe_lock);
 }
@@ -1847,12 +1913,13 @@ static int airoha_ppe_foe_flow_commit_entry(struct airoha_ppe *ppe,
 	int type = FIELD_GET(AIROHA_FOE_IB1_BIND_PACKET_TYPE, e->data.ib1);
 	u32 hash;
 
+	/* Only subflows have hardware hashes for an L2 rule. */
+	e->hash = 0xffff;
 	if (type == PPE_PKT_TYPE_BRIDGE)
 		return airoha_ppe_foe_l2_flow_commit_entry(ppe, e);
 
 	hash = airoha_ppe_foe_get_entry_hash(ppe, &e->data);
 	e->type = FLOW_TYPE_L4;
-	e->hash = 0xffff;
 
 	spin_lock_bh(&ppe_lock);
 	hlist_add_head(&e->list, &ppe->foe_flow[hash]);
@@ -1896,57 +1963,6 @@ airoha_ppe_foe_flow_l2_entry_update(struct airoha_ppe *ppe,
 		e->data.ib1 &= ~AIROHA_FOE_IB1_BIND_TIMESTAMP;
 		e->data.ib1 |= ib1 & AIROHA_FOE_IB1_BIND_TIMESTAMP;
 	}
-}
-
-static void airoha_ppe_foe_flow_entry_update(struct airoha_ppe *ppe,
-					     struct airoha_flow_table_entry *e)
-{
-	struct airoha_foe_entry *hwe_p, hwe = {};
-
-	spin_lock_bh(&ppe_lock);
-
-	if (e->type == FLOW_TYPE_L2) {
-		airoha_ppe_foe_flow_l2_entry_update(ppe, e);
-		goto unlock;
-	}
-
-	if (e->hash == 0xffff)
-		goto unlock;
-
-	hwe_p = airoha_ppe_foe_get_entry_locked(ppe, e->hash);
-	if (!hwe_p)
-		goto unlock;
-
-	memcpy(&hwe, hwe_p, sizeof(*hwe_p));
-	if (airoha_ppe_foe_compare_entry(e, &hwe) &&
-	    !((e->data.ib1 ^ hwe.ib1) & AIROHA_FOE_IB1_BIND_PACKET_TYPE)) {
-		u32 state = FIELD_GET(AIROHA_FOE_IB1_BIND_STATE, hwe.ib1);
-
-		/* UNBIND packet counts overlap BIND encapsulation flags. */
-		if (state == AIROHA_FOE_STATE_BIND) {
-			e->data.ib1 &= ~AIROHA_FOE_IB1_BIND_TIMESTAMP;
-			e->data.ib1 |= hwe.ib1 & AIROHA_FOE_IB1_BIND_TIMESTAMP;
-			goto unlock;
-		}
-		/* Keep the cookie for destroy, but never rebind a closed TCP flow. */
-		if (state == AIROHA_FOE_STATE_FIN && !(hwe.ib1 & AIROHA_FOE_IB1_BIND_UDP))
-			hlist_del_init(&e->list);
-	}
-
-	e->hash = 0xffff;
-	airoha_ifc_release(ppe, e);
-	if (ppe->ifc_enabled)
-		memset(&e->stats, 0, sizeof(e->stats));
-unlock:
-	spin_unlock_bh(&ppe_lock);
-}
-
-static int airoha_ppe_entry_idle_time(struct airoha_ppe *ppe,
-				      struct airoha_flow_table_entry *e)
-{
-	airoha_ppe_foe_flow_entry_update(ppe, e);
-
-	return airoha_ppe_get_entry_idle_time(ppe, READ_ONCE(e->data.ib1));
 }
 
 static int airoha_ppe_flow_offload_replace(struct airoha_eth *eth,
@@ -2468,8 +2484,6 @@ static void airoha_ppe_link_stats(const struct airoha_flow_table_entry *e,
 {
 	struct net_device *dev;
 
-	if (!packets)
-		return;
 	rcu_read_lock();
 	dev = dev_get_by_index_rcu(&init_net, e->ingress_ifindex);
 	if (dev) {
@@ -2488,7 +2502,9 @@ static void airoha_ppe_link_stats(const struct airoha_flow_table_entry *e,
 static int airoha_ppe_flow_offload_stats(struct airoha_eth *eth,
 					 struct flow_cls_offload *f)
 {
+	struct airoha_ppe *ppe = eth->ppe;
 	struct airoha_flow_table_entry *e;
+	struct airoha_foe_stats64 delta = {};
 	u32 idle;
 
 	e = rhashtable_lookup(&eth->flow_table, &f->cookie,
@@ -2496,39 +2512,43 @@ static int airoha_ppe_flow_offload_stats(struct airoha_eth *eth,
 	if (!e)
 		return -ENOENT;
 
-	idle = airoha_ppe_entry_idle_time(eth->ppe, e);
-	/* nf_flow_table refreshes unmetered flows from lastused alone. */
-	f->stats.lastused = jiffies - idle * HZ;
+	spin_lock_bh(&ppe_lock);
+	if (e->type == FLOW_TYPE_L2)
+		airoha_ppe_foe_flow_l2_entry_update(ppe, e);
+	else
+		airoha_ppe_foe_update_l4(ppe, e);
+	idle = airoha_ppe_get_entry_idle_time(ppe, e->data.ib1);
 
-	if (e->hash != 0xffff) {
+	if (ppe->ifc_enabled) {
+		if (e->hash != 0xffff)
+			airoha_ifc_stats_locked(ppe, e, NULL);
+		/* Release may already have polled and detached this owner. */
+		delta = e->stats;
+		e->stats = (struct airoha_foe_stats64){};
+	} else if (!ppe->cpu_init && e->hash != 0xffff) {
 		struct airoha_foe_stats64 stats = {};
 
-		if (eth->ppe->cpu_init) {
-			u64 packets, bytes;
-			int err;
-
-			spin_lock_bh(&ppe_lock);
-			err = airoha_ifc_stats_locked(eth->ppe, e, &stats);
-			spin_unlock_bh(&ppe_lock);
-			if (err)
-				return 0;
-			packets = stats.packets - e->stats.packets;
-			bytes = stats.bytes - e->stats.bytes;
-			if (packets && e->egress_ifindex) {
-				airoha_ppe_wifi_stats(e->ingress_ifindex, true, packets, bytes);
-				airoha_ppe_wifi_stats(e->egress_ifindex, false, packets, bytes);
-			}
-		} else {
-			airoha_ppe_foe_entry_get_stats(eth->ppe, e->hash, &stats);
+		airoha_ppe_foe_entry_get_stats(ppe, e->hash, &stats);
+		/* The NPU publishes the high and low words separately. */
+		if (stats.packets >= e->stats.packets && stats.bytes >= e->stats.bytes) {
+			delta.packets = stats.packets - e->stats.packets;
+			delta.bytes = stats.bytes - e->stats.bytes;
+			e->stats = stats;
 		}
-#ifdef CONFIG_ROUTEROS_COMPAT
-		airoha_ppe_link_stats(e, stats.packets - e->stats.packets,
-				      stats.bytes - e->stats.bytes);
-#endif
-		f->stats.pkts += (stats.packets - e->stats.packets);
-		f->stats.bytes += (stats.bytes - e->stats.bytes);
-		e->stats = stats;
 	}
+	spin_unlock_bh(&ppe_lock);
+
+	/* nf_flow_table refreshes unmetered flows from lastused alone. */
+	f->stats.lastused = jiffies - idle * HZ;
+	if (ppe->ifc_enabled && delta.packets && e->egress_ifindex) {
+		airoha_ppe_wifi_stats(e->ingress_ifindex, true, delta.packets, delta.bytes);
+		airoha_ppe_wifi_stats(e->egress_ifindex, false, delta.packets, delta.bytes);
+#ifdef CONFIG_ROUTEROS_COMPAT
+		airoha_ppe_link_stats(e, delta.packets, delta.bytes);
+#endif
+	}
+	f->stats.pkts += delta.packets;
+	f->stats.bytes += delta.bytes;
 
 	return 0;
 }
@@ -3037,7 +3057,7 @@ void airoha_ppe_check_skb(struct airoha_ppe_dev *dev, struct sk_buff *skb,
 
 	spin_lock_bh(&ppe_lock);
 	now = jiffies;
-	if ((u16)(now - *last) >= HZ / 10) {
+	if (ppe->hw_initialized && (u16)(now - *last) >= HZ / 10) {
 		WRITE_ONCE(*last, now);
 		airoha_ppe_foe_insert_entry(ppe, skb, hash, rx_wlan, rate);
 	}
@@ -3173,6 +3193,8 @@ int airoha_ppe_init(struct airoha_eth *eth)
 	if (err)
 		goto error_flow_table_destroy;
 
+	ppe->ifc_free = GENMASK_U32(ARRAY_SIZE(ppe->ifc) - 1, 0);
+	ppe->ifc_scan_after = jiffies;
 	/* Zero identifies a flow that has never seen a full IFC table. */
 	ppe->ifc_release_seq = 1;
 	timer_setup(&ppe->bridge_gc, airoha_bridge_gc, 0);
@@ -3195,14 +3217,19 @@ void airoha_ppe_deinit(struct airoha_eth *eth)
 	struct airoha_ppe *ppe = eth->ppe;
 	struct airoha_npu *npu;
 	bool was_initialized;
+	int i;
 
 	debugfs_remove(ppe->debugfs_dir);
 	timer_shutdown_sync(&ppe->bridge_gc);
-	airoha_bridge_purge(ppe, BRIDGE_ALL);
 	mutex_lock(&flow_offload_mutex);
 
 	spin_lock_bh(&ppe_lock);
 	was_initialized = ppe->hw_initialized;
+	airoha_bridge_purge(ppe, BRIDGE_ALL);
+	/* Drain TC reservations and retry quarantined rows before IFC stops. */
+	for (i = 0; i < ARRAY_SIZE(ppe->ifc); i++)
+		if (ppe->ifc[i].owner)
+			airoha_ifc_disable(ppe, i);
 	WRITE_ONCE(ppe->hw_initialized, false);
 	spin_unlock_bh(&ppe_lock);
 

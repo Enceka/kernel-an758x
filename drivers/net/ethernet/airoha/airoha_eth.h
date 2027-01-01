@@ -548,10 +548,12 @@ struct airoha_flow_table_entry {
 	bool rx_wlan;
 	bool wifi_peer;
 	bool ifc_attempted;
+	u8 bridge_slot;
 	u64 ifc_full_seq;
 	u32 bind_id;
 	int ingress_ifindex;
 	int egress_ifindex;
+	/* Pending IFC deltas or the last NPU sample, under ppe_lock. */
 	struct airoha_foe_stats64 stats;
 	enum airoha_flow_entry_type type;
 
@@ -792,6 +794,9 @@ struct airoha_ppe {
 		unsigned long relearn_until;
 		bool active;
 	} ifc[32];
+	u32 ifc_free; /* Bit set only for a group with both TCAM rows disabled. */
+	u32 ifc_scan_pos;
+	unsigned long ifc_scan_after;
 	u64 ifc_release_seq;
 	u64 hw_bytes;
 	u64 hw_packets;
