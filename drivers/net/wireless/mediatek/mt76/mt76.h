@@ -403,6 +403,8 @@ struct mt76_wcid {
 
 	u8 rx_check_pn;
 	u8 rx_key_pn[IEEE80211_NUM_TIDS + 1][6];
+	u8 rx_amsdu_tid;
+	u16 rx_amsdu_seqno;
 	u16 cipher;
 
 	u32 tx_info;
@@ -540,6 +542,7 @@ struct mt76_hw_cap {
 #define MT_DRV_AMSDU_OFFLOAD		BIT(5)
 #define MT_DRV_IGNORE_TXS_FAILED	BIT(6)
 #define MT_DRV_HW_PS_BUFFERING		BIT(7)
+#define MT_DRV_RX_PN_CCMP256_GCMP	BIT(8)
 
 struct mt76_driver_ops {
 	u32 drv_flags;

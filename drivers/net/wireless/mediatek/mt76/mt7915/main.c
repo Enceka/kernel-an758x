@@ -434,7 +434,9 @@ static int mt7915_set_key(struct ieee80211_hw *hw, enum set_key_cmd cmd,
 	}
 
 	*wcid_keyidx = idx;
-	mt76_wcid_key_setup(&dev->mt76, wcid, key);
+	/* A BIP update reuses the data key and its existing replay counters. */
+	if (key->cipher != WLAN_CIPHER_SUITE_AES_CMAC)
+		mt76_wcid_key_setup(&dev->mt76, wcid, key);
 	err = mt76_connac_mcu_add_key(&dev->mt76, vif, &msta->bip,
 				      key, MCU_EXT_CMD(STA_REC_UPDATE),
 				      &msta->wcid, cmd);

@@ -1210,28 +1210,40 @@ void mt76_wcid_key_setup(struct mt76_dev *dev, struct mt76_wcid *wcid,
 			 struct ieee80211_key_conf *key)
 {
 	struct ieee80211_key_seq seq;
+	const u8 *pn = seq.ccmp.pn;
 	int i;
 
+	guard(spinlock_bh)(&dev->rx_lock);
+	wcid->rx_amsdu_tid = U8_MAX;
 	wcid->rx_check_pn = false;
 
 	if (!key)
 		return;
 
-	if (key->cipher != WLAN_CIPHER_SUITE_CCMP)
+	switch (key->cipher) {
+	case WLAN_CIPHER_SUITE_CCMP:
+		break;
+	case WLAN_CIPHER_SUITE_GCMP:
+	case WLAN_CIPHER_SUITE_GCMP_256:
+		pn = seq.gcmp.pn;
+		fallthrough;
+	case WLAN_CIPHER_SUITE_CCMP_256:
+		/* The driver must supply the RX PN when stripping the IV. */
+		if (!(dev->drv->drv_flags & MT_DRV_RX_PN_CCMP256_GCMP))
+			return;
+		break;
+	default:
 		return;
-
-	wcid->rx_check_pn = true;
-
-	/* data frame */
-	for (i = 0; i < IEEE80211_NUM_TIDS; i++) {
-		ieee80211_get_key_rx_seq(key, i, &seq);
-		memcpy(wcid->rx_key_pn[i], seq.ccmp.pn, sizeof(seq.ccmp.pn));
 	}
 
-	/* robust management frame */
-	ieee80211_get_key_rx_seq(key, -1, &seq);
-	memcpy(wcid->rx_key_pn[i], seq.ccmp.pn, sizeof(seq.ccmp.pn));
+	/* The last slot holds the robust management frame counter. */
+	for (i = 0; i <= IEEE80211_NUM_TIDS; i++) {
+		int tid = i == IEEE80211_NUM_TIDS ? -1 : i;
 
+		ieee80211_get_key_rx_seq(key, tid, &seq);
+		memcpy(wcid->rx_key_pn[i], pn, sizeof(wcid->rx_key_pn[i]));
+	}
+	wcid->rx_check_pn = true;
 }
 EXPORT_SYMBOL(mt76_wcid_key_setup);
 
@@ -1330,21 +1342,26 @@ mt76_check_ccmp_pn(struct sk_buff *skb)
 	struct mt76_rx_status *status = (struct mt76_rx_status *)skb->cb;
 	struct mt76_wcid *wcid = status->wcid;
 	struct ieee80211_hdr *hdr;
+	bool same_amsdu;
+	u8 amsdu_tid;
 	int security_idx;
 	int ret;
 
-	if (!(status->flag & RX_FLAG_DECRYPTED))
+	if (!wcid || !wcid->rx_check_pn)
 		return;
 
-	if (status->flag & RX_FLAG_ONLY_MONITOR)
-		return;
-
-	if ((status->flag & RX_FLAG_PN_VALIDATED) || !wcid || !wcid->rx_check_pn)
+	/* Any intervening MPDU from this peer closes the previous A-MSDU. */
+	amsdu_tid = wcid->rx_amsdu_tid;
+	wcid->rx_amsdu_tid = U8_MAX;
+	if (!(status->flag & RX_FLAG_DECRYPTED) ||
+	    (status->flag & RX_FLAG_ONLY_MONITOR))
 		return;
 
 	security_idx = status->qos_ctl & IEEE80211_QOS_CTL_TID_MASK;
 	if (status->flag & RX_FLAG_8023)
 		goto skip_hdr_check;
+	if (status->flag & RX_FLAG_PN_VALIDATED)
+		return;
 
 	hdr = mt76_skb_get_hdr(skb);
 	if (!(status->flag & RX_FLAG_IV_STRIPPED)) {
@@ -1371,12 +1388,25 @@ skip_hdr_check:
 	BUILD_BUG_ON(sizeof(status->iv) != sizeof(wcid->rx_key_pn[0]));
 	ret = memcmp(status->iv, wcid->rx_key_pn[security_idx],
 		     sizeof(status->iv));
-	if (ret <= 0) {
-		status->flag |= RX_FLAG_ONLY_MONITOR;
+	/* A split MPDU may mix translated data and restored control frames.
+	 * Accept an equal PN only within the same open sequence and TID.
+	 */
+	same_amsdu = (status->flag & RX_FLAG_ALLOW_SAME_PN) &&
+		     amsdu_tid == security_idx && wcid->rx_amsdu_seqno == status->seqno;
+	if (ret < 0 || (!ret && !same_amsdu)) {
+		/* Track the highest PN seen on offloaded data for subsequent
+		 * software checks, preserving the offload's delivery decision.
+		 */
+		if (!(status->flag & RX_FLAG_PN_VALIDATED))
+			status->flag |= RX_FLAG_ONLY_MONITOR;
 		return;
 	}
 
 	memcpy(wcid->rx_key_pn[security_idx], status->iv, sizeof(status->iv));
+	if (unlikely(status->flag & RX_FLAG_AMSDU_MORE)) {
+		wcid->rx_amsdu_tid = security_idx;
+		wcid->rx_amsdu_seqno = status->seqno;
+	}
 
 	if (status->flag & RX_FLAG_IV_STRIPPED)
 		status->flag |= RX_FLAG_PN_VALIDATED;
@@ -1553,18 +1583,27 @@ void mt76_rx_complete(struct mt76_dev *dev, struct sk_buff_head *frames,
 
 	spin_lock(&dev->rx_lock);
 	while ((skb = __skb_dequeue(frames)) != NULL) {
-		struct sk_buff *nskb = skb_shinfo(skb)->frag_list;
+		struct mt76_rx_status *status = (void *)skb->cb;
+		u32 monitor;
 
+		/* One PN covers every subframe linked to this MPDU. */
 		mt76_check_ccmp_pn(skb);
+		monitor = status->flag & RX_FLAG_ONLY_MONITOR;
+		skb->next = skb_shinfo(skb)->frag_list;
 		skb_shinfo(skb)->frag_list = NULL;
-		mt76_rx_convert(dev, skb, &hw, &link_sta);
-		ieee80211_rx_list(hw, link_sta, skb, &list);
+		skb_list_walk_safe(skb, skb, tmp) {
+			skb_mark_not_on_list(skb);
+			status = (void *)skb->cb;
+			status->flag |= monitor;
+			if (tmp)
+				status->flag |= RX_FLAG_AMSDU_MORE;
 
-		/* subsequent amsdu frames */
-		while (nskb) {
-			skb = nskb;
-			nskb = nskb->next;
-			skb->next = NULL;
+			/* Decapsulated frames bypass ieee80211_rx_monitor(). */
+			if (unlikely((status->flag & RX_FLAG_8023) &&
+				     (status->flag & RX_FLAG_ONLY_MONITOR))) {
+				dev_kfree_skb_any(skb);
+				continue;
+			}
 
 			mt76_rx_convert(dev, skb, &hw, &link_sta);
 			ieee80211_rx_list(hw, link_sta, skb, &list);
