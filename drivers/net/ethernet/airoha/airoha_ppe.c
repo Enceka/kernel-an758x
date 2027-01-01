@@ -1081,7 +1081,11 @@ static int airoha_ifc_free_group(struct airoha_ppe *ppe)
 			goto stale;
 		hw = airoha_ppe_foe_get_entry_locked(ppe, e->hash);
 		if (!hw)
-			goto stale;
+			/* A SRAM read failure does not establish that the FOE is stale.
+			 * Keep the software owner and hardware association intact until a
+			 * later scan can read the entry successfully.
+			 */
+			continue;
 		state = FIELD_GET(AIROHA_FOE_IB1_BIND_STATE, hw->ib1);
 		if (state == AIROHA_FOE_STATE_BIND &&
 		    airoha_ppe_foe_compare_entry(e, hw) &&
