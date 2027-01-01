@@ -16,6 +16,20 @@ latest distinct samples. error_counters reports sampling errors,
 observed link drops and overwritten entries. A value of -1 indicates an
 unavailable field or unknown speed.
 
+Read live_status while the PHY is running or negotiating to check TX
+after a warm restart. fw_status reports MMD 30.0x8009 (2 when ready).
+With training enabled on revision 1, the driver writes 0x0f to
+tx_ctrl and releases TX by writing 0x0f to tx_gate. Check the low
+byte of tx_gate (0xf0 for mute, 0x0f for release). The HM2004-DU
+reads back 0xffff000f on a running 2.5G link.
+polarity and the four SerDes words use the register layout below.
+Revision 1 with firmware 25062302 also reports dm_3a9c.
+
+Each read holds the PHY lock across sequential MDIO transactions.
+MD32 runs independently. boot_ms timestamps the end of the read.
+An MDIO failure returns its error to the reader. These on-demand
+reads leave the polling history and sampling counters untouched.
+
 Interpreting a training cycle
 -----------------------------
 

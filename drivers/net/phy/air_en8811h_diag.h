@@ -287,7 +287,7 @@ static void en8811h_diag_sample(struct en8811h_diag *diag, struct phy_device *ph
 
 enum en8811h_diag_view {
 	EN8811H_STATUS, EN8811H_HISTORY, EN8811H_DIFF, EN8811H_ERRORS,
-	EN8811H_SERDES, EN8811H_RX_STATS,
+	EN8811H_SERDES, EN8811H_RX_STATS, EN8811H_LIVE_STATUS,
 	EN8811H_DM_STATE, EN8811H_AN_SNAPSHOT, EN8811H_MD32_LOG,
 };
 
@@ -491,6 +491,50 @@ static int en8811h_md32_log_show(struct seq_file *s, struct phy_device *phydev)
 	return 0;
 }
 
+static int en8811h_live_status_show(struct seq_file *s, struct en8811h_diag *diag)
+{
+	struct phy_device *phydev = diag->phydev;
+	u32 serdes[ARRAY_SIZE(en8811h_serdes_regs)];
+	u32 ctrl, gate, polarity, training;
+	bool has_dm = en8811h_has_dm(diag);
+	int fw_status, ret;
+	unsigned int i;
+
+	fw_status = phy_read_mmd(phydev, MDIO_MMD_VEND1, EN8811H_PHY_FW_STATUS);
+	if (fw_status < 0)
+		return fw_status;
+	ret = air_phy_buckpbus_reg_read(phydev, EN8811H_TX_CTRL, &ctrl);
+	if (ret < 0)
+		return ret;
+	ret = air_phy_buckpbus_reg_read(phydev, EN8811H_TX_GATE, &gate);
+	if (ret < 0)
+		return ret;
+	ret = air_phy_buckpbus_reg_read(phydev, EN8811H_POLARITY, &polarity);
+	if (ret < 0)
+		return ret;
+	if (has_dm) {
+		ret = air_phy_buckpbus_reg_read(phydev, EN8811H_DM_TRAINING, &training);
+		if (ret < 0)
+			return ret;
+	}
+	for (i = 0; i < ARRAY_SIZE(serdes); i++) {
+		ret = air_phy_buckpbus_reg_read(phydev, en8811h_serdes_regs[i].reg,
+						&serdes[i]);
+		if (ret < 0)
+			return ret;
+	}
+
+	seq_printf(s, "boot_ms %lld\n", ktime_to_ms(ktime_get_boottime()));
+	seq_printf(s, "fw_status 0x%04x\n", fw_status);
+	seq_printf(s, "tx_ctrl 0x%08x\ntx_gate 0x%08x\n", ctrl, gate);
+	seq_printf(s, "polarity 0x%08x\n", polarity);
+	if (has_dm)
+		seq_printf(s, "dm_3a9c 0x%08x\n", training);
+	for (i = 0; i < ARRAY_SIZE(serdes); i++)
+		seq_printf(s, "%s 0x%08x\n", en8811h_serdes_regs[i].name, serdes[i]);
+	return 0;
+}
+
 static int en8811h_live_show(struct seq_file *s, unsigned long view)
 {
 	struct en8811h_diag *diag = s->private;
@@ -506,12 +550,14 @@ static int en8811h_live_show(struct seq_file *s, unsigned long view)
 		return ret;
 
 	guard(mutex)(&phydev->lock);
-	if (!en8811h_has_dm(diag) || !phydev->drv)
+	if (!phydev->drv || (view != EN8811H_LIVE_STATUS && !en8811h_has_dm(diag)))
 		return -ENODEV;
 	if (phydev->suspended || phydev->suspended_by_mdio_bus ||
 	    (phydev->state != PHY_RUNNING && phydev->state != PHY_NOLINK))
 		return -EBUSY;
 
+	if (view == EN8811H_LIVE_STATUS)
+		return en8811h_live_status_show(s, diag);
 	if (view == EN8811H_AN_SNAPSHOT)
 		return en8811h_an_snapshot_show(s, phydev);
 	return en8811h_md32_log_show(s, phydev);
@@ -525,7 +571,8 @@ static int en8811h_diag_show(struct seq_file *s, void *unused)
 	u64 count, n;
 	unsigned int i;
 
-	if (view == EN8811H_AN_SNAPSHOT || view == EN8811H_MD32_LOG)
+	if (view == EN8811H_LIVE_STATUS || view == EN8811H_AN_SNAPSHOT ||
+	    view == EN8811H_MD32_LOG)
 		return en8811h_live_show(s, view);
 
 	guard(mutex)(&diag->phydev->lock);
@@ -616,6 +663,7 @@ static struct en8811h_diag *en8811h_diag_init(struct phy_device *phydev, u32 fw_
 		[EN8811H_DIFF] = "register_diff", [EN8811H_ERRORS] = "error_counters",
 		[EN8811H_SERDES] = "serdes",
 		[EN8811H_RX_STATS] = "rx_stats",
+		[EN8811H_LIVE_STATUS] = "live_status",
 		[EN8811H_DM_STATE] = "dm_state",
 		[EN8811H_AN_SNAPSHOT] = "an_snapshot",
 		[EN8811H_MD32_LOG] = "md32_log",
