@@ -238,7 +238,7 @@ enum en8811h_cable_stage {
 };
 
 struct en8811h_cable {
-	enum en8811h_cable_stage stage;
+	enum en8811h_cable_stage stage, timeout_stage;
 	unsigned long next, deadline;
 	u32 saved_ec;
 	bool restore_ec;

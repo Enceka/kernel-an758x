@@ -152,6 +152,7 @@ static int en8811h_cable_start(struct phy_device *phydev)
 	 * interface stop, command failure or timeout goes via config_init.
 	 */
 	test->error = 0;
+	test->timeout_stage = EN8811H_CABLE_IDLE;
 	test->boot_ms = 0;
 	test->stage = EN8811H_CABLE_SELECT;
 	test->next = jiffies;
@@ -274,8 +275,12 @@ static int en8811h_cable_step(struct phy_device *phydev, bool *finished)
 	ret = phy_read_mmd(phydev, MDIO_MMD_VEND1, EN8811H_PHY_FW_STATUS);
 	if (ret < 0 || ret == U16_MAX)
 		return ret < 0 ? ret : -EIO;
-	if (ret != EN8811H_PHY_READY)
-		return time_after_eq(jiffies, test->deadline) ? -ETIMEDOUT : 0;
+	if (ret != EN8811H_PHY_READY) {
+		if (time_before(jiffies, test->deadline))
+			return 0;
+		test->timeout_stage = test->stage;
+		return -ETIMEDOUT;
+	}
 
 	switch (test->stage) {
 	case EN8811H_CABLE_MODE:
@@ -319,6 +324,12 @@ static int en8811h_cable_status(struct phy_device *phydev, bool *finished)
 #if defined(CONFIG_DEBUG_FS) && defined(CONFIG_ETHTOOL_NETLINK)
 static int en8811h_cable_show(struct seq_file *s, void *unused)
 {
+	static const char * const stages[] = {
+		[EN8811H_CABLE_MODE] = "mode",
+		[EN8811H_CABLE_RESET] = "reset",
+		[EN8811H_CABLE_PREPARE] = "prepare",
+		[EN8811H_CABLE_MEASURE] = "measure",
+	};
 	static const char * const names[] = { "unknown", "open", "short", "normal" };
 	struct en8811h_priv *priv = s->private;
 	struct en8811h_cable *test = &priv->cable;
@@ -327,6 +338,8 @@ static int en8811h_cable_show(struct seq_file *s, void *unused)
 	guard(mutex)(&priv->phydev->lock);
 	if (test->error) {
 		seq_printf(s, "error %d\n", test->error);
+		if (test->timeout_stage != EN8811H_CABLE_IDLE)
+			seq_printf(s, "timeout_stage %s\n", stages[test->timeout_stage]);
 		return 0;
 	}
 	if (!test->boot_ms) {

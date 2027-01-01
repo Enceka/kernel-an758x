@@ -117,7 +117,9 @@ reports four logical pairs, their termination result, and the distance
 reported by the PHY in decimetres. The test uses the SDK command
 sequence 0xd6, 0xd4, and 0xfa. The driver restores the
 echo-canceller training value and restarts autonegotiation on completion
-or abort.
+or abort. On a firmware readiness timeout, timeout_stage identifies
+which operation was waiting for completion (mode, reset, prepare or
+measure).
 
 The result is also available through the standard ethtool cable-test
 netlink notifications. Pair A through Pair D correspond to the
