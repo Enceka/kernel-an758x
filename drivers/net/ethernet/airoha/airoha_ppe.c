@@ -1109,14 +1109,12 @@ static int airoha_ifc_bind(struct airoha_ppe *ppe,
 	if (rx_wlan)
 		return 0;
 
-	/* Bridge leases have their own expiry. Give routed flows one
-	 * UNBIND aging interval to relearn, independent of TC stats polls.
+	/* Limit wired IFC reservations to one UNBIND aging interval,
+	 * independent of the bridge lease and TC stats polls.
 	 */
-	if (!e->bridge_expires) {
-		ppe->ifc[group].relearn_until = jiffies + 3 * HZ;
-		if (!timer_pending(&ppe->bridge_gc))
-			mod_timer(&ppe->bridge_gc, jiffies + HZ);
-	}
+	ppe->ifc[group].relearn_until = jiffies + 3 * HZ;
+	if (!timer_pending(&ppe->bridge_gc))
+		mod_timer(&ppe->bridge_gc, jiffies + HZ);
 	return -EAGAIN;
 fail:
 	ppe->errors.ifc_program_errors++;
@@ -1124,7 +1122,7 @@ fail:
 	return -EIO;
 }
 
-/* A missing meter does not prevent forwarding a supported tuple. */
+/* Retry a full meter table, but allow unmetered BIND without IFC support. */
 static int airoha_ifc_reserve(struct airoha_ppe *ppe,
 			      struct airoha_flow_table_entry *e, bool rx_wlan)
 {
@@ -1535,8 +1533,7 @@ static void airoha_bridge_purge(struct airoha_ppe *ppe, enum airoha_bridge_purge
 				airoha_ifc_disable(ppe, i);
 				continue;
 			}
-			if (!e || ppe->ifc[i].active || e->bridge_expires ||
-			    e->hash != 0xffff)
+			if (!e || ppe->ifc[i].active || e->hash != 0xffff)
 				continue;
 			if (time_before(jiffies, ppe->ifc[i].relearn_until))
 				pending = true;
