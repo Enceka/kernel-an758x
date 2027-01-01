@@ -229,6 +229,7 @@ mt7915_mcu_send_message(struct mt76_dev *mdev, struct sk_buff *skb,
 {
 	struct mt7915_dev *dev = container_of(mdev, struct mt7915_dev, mt76);
 	enum mt76_mcuq_id qid;
+	int ret;
 
 	if (cmd == MCU_CMD(FW_SCATTER))
 		qid = MT_MCUQ_FWDL;
@@ -239,7 +240,25 @@ mt7915_mcu_send_message(struct mt76_dev *mdev, struct sk_buff *skb,
 
 	mt7915_mcu_set_timeout(mdev, cmd);
 
-	return mt76_tx_queue_skb_raw(dev, mdev->q_mcu[qid], skb, 0);
+	ret = mt76_tx_queue_skb_raw(dev, mdev->q_mcu[qid], skb, 0);
+	if (ret < 0 || !wait_seq || cmd != MCU_CMD(PATCH_SEM_CONTROL) ||
+	    !dev->npu || dev->recovery.hw_init_done)
+		return ret;
+
+	/* A lost WM interrupt at warm boot can leave the reply on the
+	 * ring. Poll once via NAPI before the normal MCU timeout and
+	 * retry. The common response path still owns sequence matching.
+	 */
+	if (!wait_event_timeout(mdev->mcu.wait,
+				!skb_queue_empty(&mdev->mcu.res_q) ||
+				test_bit(MT76_MCU_RESET, &dev->mphy.state),
+				msecs_to_jiffies(100))) {
+		dev_warn(mdev->dev, "patch semaphore delayed, polling WM RX\n");
+		mt7915_irq_disable(dev, MT_INT_RX(MT_RXQ_MCU));
+		napi_schedule(&mdev->napi[MT_RXQ_MCU]);
+	}
+
+	return ret;
 }
 
 int mt7915_mcu_wa_cmd(struct mt7915_dev *dev, int cmd, u32 a1, u32 a2, u32 a3)
