@@ -154,6 +154,7 @@ static int en8811h_read_mse_raw(struct phy_device *phydev, u16 raw[EN8811H_MSE_R
 
 #define EN8811H_HISTORY_LEN 64
 #define EN8811H_SNAPSHOT_LEN 16
+#define EN8811H_FABRIC_COUNTER_COUNT 5
 
 /* Private DM layout of EN8811H revision 1, MD32 25062302. */
 #define EN8811H_DM_FW_VERSION		0x25062302
@@ -203,6 +204,17 @@ static const struct en8811h_diag_reg en8811h_dm_regs[] = {
 	{ 0x3025c, "state_3025c", GENMASK(4, 0) },
 	{ 0x30260, "bit8_30260", BIT(8) },
 	{ 0x1020c, "state_1020c", GENMASK(3, 1) },
+};
+
+/* Raw MD32-polled system-side counters. Their field meanings are kept
+ * separate until the values are calibrated against controlled traffic.
+ */
+static const struct en8811h_diag_reg en8811h_fabric_counters[] = {
+	{ 0x0e0098, "buckpbus_0e0098" },
+	{ 0x0e009c, "buckpbus_0e009c" },
+	{ 0x0e00a4, "buckpbus_0e00a4" },
+	{ 0x131004, "buckpbus_131004" },
+	{ 0x132004, "buckpbus_132004" },
 };
 
 struct en8811h_diag_entry {
@@ -493,7 +505,7 @@ enum en8811h_diag_view {
 	EN8811H_SERDES, EN8811H_RX_STATS, EN8811H_LIVE_STATUS,
 	EN8811H_PAIR_QUALITY,
 	EN8811H_DM_STATE, EN8811H_AN_SNAPSHOT, EN8811H_MD32_LOG,
-	EN8811H_LINK_SNAPSHOTS,
+	EN8811H_LINK_SNAPSHOTS, EN8811H_FABRIC_COUNTERS,
 };
 
 static void en8811h_show_rx_stats(struct seq_file *s, const char *role,
@@ -740,6 +752,28 @@ static int en8811h_live_status_show(struct seq_file *s, struct en8811h_diag *dia
 	return 0;
 }
 
+static int en8811h_fabric_counters_show(struct seq_file *s,
+					struct en8811h_diag *diag)
+{
+	struct phy_device *phydev = diag->phydev;
+	unsigned int i;
+	u32 value;
+	int ret;
+
+	seq_printf(s, "boot_ms %lld\n", ktime_to_ms(ktime_get_boottime()));
+	seq_puts(s, "name raw\n");
+	for (i = 0; i < ARRAY_SIZE(en8811h_fabric_counters); i++) {
+		ret = air_phy_buckpbus_reg_read(phydev, en8811h_fabric_counters[i].reg,
+						&value);
+		if (ret < 0 || value == U32_MAX)
+			seq_printf(s, "%s ERR\n", en8811h_fabric_counters[i].name);
+		else
+			seq_printf(s, "%s 0x%08x\n",
+				   en8811h_fabric_counters[i].name, value);
+	}
+	return 0;
+}
+
 /* C22 indirect MMD access. Check the address writes too: mmd_phy_indirect()
  * discards their errors and a stale data word could look like a valid margin.
  */
@@ -978,6 +1012,8 @@ static int en8811h_live_show(struct seq_file *s, unsigned long view)
 
 	if (view == EN8811H_LIVE_STATUS)
 		return en8811h_live_status_show(s, diag);
+	if (view == EN8811H_FABRIC_COUNTERS)
+		return en8811h_fabric_counters_show(s, diag);
 	if (view == EN8811H_PAIR_QUALITY)
 		return en8811h_pair_quality_show(s, diag);
 	if (view == EN8811H_AN_SNAPSHOT)
@@ -994,7 +1030,8 @@ static int en8811h_diag_show(struct seq_file *s, void *unused)
 	unsigned int i;
 
 	if (view == EN8811H_LIVE_STATUS || view == EN8811H_PAIR_QUALITY ||
-	    view == EN8811H_AN_SNAPSHOT || view == EN8811H_MD32_LOG)
+	    view == EN8811H_AN_SNAPSHOT || view == EN8811H_MD32_LOG ||
+	    view == EN8811H_FABRIC_COUNTERS)
 		return en8811h_live_show(s, view);
 
 	guard(mutex)(&diag->phydev->lock);
@@ -1152,6 +1189,7 @@ static struct en8811h_diag *en8811h_diag_init(struct phy_device *phydev, u32 fw_
 		[EN8811H_AN_SNAPSHOT] = "an_snapshot",
 		[EN8811H_MD32_LOG] = "md32_log",
 		[EN8811H_LINK_SNAPSHOTS] = "link_snapshots",
+		[EN8811H_FABRIC_COUNTERS] = "fabric_counters",
 	};
 	struct en8811h_diag *diag;
 	struct dentry *file;

@@ -167,6 +167,11 @@ the previous four-pair margin and MSE sample with PCS/PMA status, the Clause
 22 idle-error sample, cumulative PHY error counters, the MD32 log cursor, and
 the boot-time timestamp.
 
+The ``fabric_counters`` debugfs file exposes the five raw BUCKPBUS counters
+polled by the EN8811H MD32 firmware at ``0x0e0098``, ``0x0e009c``,
+``0x0e00a4``, ``0x131004``, and ``0x132004``. The file keeps these values raw
+until controlled traffic identifies their individual PAUSE and EFIFO fields.
+
 
 MD32 diagnostics
 ----------------
