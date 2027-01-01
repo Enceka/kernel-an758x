@@ -1291,10 +1291,14 @@ int nf_flow_table_offload_setup(struct nf_flowtable *flowtable,
 	if (!nf_flowtable_hw_offload(flowtable))
 		return nf_flow_offload_xdp_setup(flowtable, dev, cmd);
 
-	if (dev->netdev_ops->ndo_setup_tc)
+	if (dev->netdev_ops->ndo_setup_tc) {
 		err = nf_flow_table_offload_cmd(&bo, flowtable, dev, cmd,
 						&extack);
-	else
+		/* A WLAN driver can support TC without providing a flowtable. */
+		if (IS_ENABLED(CONFIG_ZTE_ZX279133_ETH) && err == -EOPNOTSUPP)
+			err = nf_flow_table_indr_offload_cmd(&bo, flowtable, dev,
+							     cmd, &extack);
+	} else
 		err = nf_flow_table_indr_offload_cmd(&bo, flowtable, dev, cmd,
 						     &extack);
 	if (err < 0)

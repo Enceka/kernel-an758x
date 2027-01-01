@@ -548,11 +548,16 @@ out:
 }
 EXPORT_SYMBOL(flow_indr_block_cb_alloc);
 
-static struct flow_indir_dev_info *find_indir_dev(void *data)
+static struct flow_indir_dev_info *find_indir_dev(void *data,
+						  struct net_device *dev)
 {
 	struct flow_indir_dev_info *cur;
 
 	list_for_each_entry(cur, &flow_indir_dev_list, list) {
+		/* One TC_SETUP_FT block can bind several indirect WLAN ports. */
+		if (IS_ENABLED(CONFIG_ZTE_ZX279133_ETH) &&
+		    cur->type == TC_SETUP_FT && cur->dev != dev)
+			continue;
 		if (cur->data == data)
 			return cur;
 	}
@@ -565,7 +570,7 @@ static int indir_dev_add(void *data, struct net_device *dev, struct Qdisc *sch,
 {
 	struct flow_indir_dev_info *info;
 
-	info = find_indir_dev(data);
+	info = find_indir_dev(data, dev);
 	if (info)
 		return -EEXIST;
 
@@ -586,11 +591,11 @@ static int indir_dev_add(void *data, struct net_device *dev, struct Qdisc *sch,
 	return 0;
 }
 
-static int indir_dev_remove(void *data)
+static int indir_dev_remove(void *data, struct net_device *dev)
 {
 	struct flow_indir_dev_info *info;
 
-	info = find_indir_dev(data);
+	info = find_indir_dev(data, dev);
 	if (!info)
 		return -ENOENT;
 
@@ -606,15 +611,16 @@ int flow_indr_dev_setup_offload(struct net_device *dev,	struct Qdisc *sch,
 				void (*cleanup)(struct flow_block_cb *block_cb))
 {
 	struct flow_indr_dev *this;
+	bool added = false;
 	u32 count = 0;
 	int err;
 
 	mutex_lock(&flow_indr_block_lock);
 	if (bo) {
 		if (bo->command == FLOW_BLOCK_BIND)
-			indir_dev_add(data, dev, sch, type, cleanup, bo);
+			added = !indir_dev_add(data, dev, sch, type, cleanup, bo);
 		else if (bo->command == FLOW_BLOCK_UNBIND)
-			indir_dev_remove(data);
+			indir_dev_remove(data, dev);
 	}
 
 	list_for_each_entry(this, &flow_block_indr_dev_list, list) {
@@ -622,6 +628,10 @@ int flow_indr_dev_setup_offload(struct net_device *dev,	struct Qdisc *sch,
 		if (!err)
 			count++;
 	}
+
+	if (IS_ENABLED(CONFIG_ZTE_ZX279133_ETH) && added &&
+	    type == TC_SETUP_FT && list_empty(&bo->cb_list))
+		indir_dev_remove(data, dev);
 
 	mutex_unlock(&flow_indr_block_lock);
 

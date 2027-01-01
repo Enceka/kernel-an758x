@@ -829,6 +829,8 @@ enum skb_tstamp_type {
  *	@_nfct: Associated connection, if any (with nfctinfo bits)
  *	@skb_iif: ifindex of device we arrived on
  *	@ros_imq_oif: original output interface while traversing RouterOS queues
+ *	@zte_wifi_punted: packet returned by NPPT to the WLAN slow path
+ *	@zte_usb_shaped: packet already queued by NPPT USB shaping
  *	@tc_depth: counter for packet duplication
  *	@tc_index: Traffic control index
  *	@hash: the packet hash
@@ -1040,6 +1042,10 @@ struct sk_buff {
 #endif
 	__u8			unreadable:1;
 	__u8			tc_depth:2;
+#if IS_ENABLED(CONFIG_ZTE_ZX279133_ETH)
+	__u8			zte_wifi_punted:1;
+	__u8			zte_usb_shaped:1;
+#endif
 #if defined(CONFIG_NET_SCHED) || defined(CONFIG_NET_XGRESS)
 	__u16			tc_index;	/* traffic control index */
 #endif
