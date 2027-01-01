@@ -470,6 +470,16 @@ config ARCH_XGENE
 	help
 	  This enables support for AppliedMicro X-Gene SOC Family
 
+config ARCH_ZX279133
+	bool "ZTE ZX279133 SoC"
+	select ARCH_HAS_RESET_CONTROLLER
+	select GPIOLIB
+	select MFD_SYSCON
+	select PINCTRL
+	select RESET_CONTROLLER
+	help
+	  Support ZTE ZX279133 dual Cortex-A53 optical gateways.
+
 config ARCH_ZYNQMP
 	bool "Xilinx ZynqMP Family"
 	help
