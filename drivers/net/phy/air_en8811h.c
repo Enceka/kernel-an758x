@@ -1886,6 +1886,28 @@ static bool en8811h_modes_match(struct phy_device *phydev, bool pending)
 	return adv >= 0 && adv != 0xffff && (adv & MDIO_AN_10GBT_CTRL_ADV2_5G);
 }
 
+/* A switch back from 1G-only advertising can complete at 1G with
+ * AN 7.32 still missing the requested 2.5G mode. The partner ability
+ * comes from the vendor LPA here, as AN 7.33 can already be clear.
+ */
+static bool en8811h_missing_2p5g(struct phy_device *phydev)
+{
+	u32 flags;
+	int adv;
+
+	if (!phydev->autoneg_complete ||
+	    !linkmode_test_bit(ETHTOOL_LINK_MODE_2500baseT_Full_BIT,
+			       phydev->lp_advertising))
+		return false;
+
+	adv = phy_read_mmd(phydev, MDIO_MMD_AN, MDIO_AN_10GBT_CTRL);
+	if (adv < 0 || (adv & MDIO_AN_10GBT_CTRL_ADV2_5G))
+		return false;
+
+	return !air_phy_buckpbus_reg_read(phydev, EN8811H_DM_TRAINING, &flags) &&
+	       !(flags & EN8811H_DM_RESTORE_PENDING);
+}
+
 static int en8811h_monitor_training(struct phy_device *phydev, int status)
 {
 	struct en8811h_priv *priv = phydev->priv;
@@ -2005,6 +2027,11 @@ static int en8811h_monitor_training(struct phy_device *phydev, int status)
 			priv->phy_stats.false_2p5g++;
 			return en8811h_recover_training(phydev, true);
 		}
+	} else if (priv->retry_stage == EN8811H_RETRY_INITIAL &&
+		   phydev->speed == SPEED_1000 && preferred && valid &&
+		   !fault && !c22_fault && en8811h_missing_2p5g(phydev)) {
+		priv->phy_stats.downshift_1g++;
+		return en8811h_recover_training(phydev, false);
 	} else if (can_retry && preferred && waiting && valid && !fault &&
 		   !c22_fault && phydev->speed == SPEED_100 &&
 		   en8811h_modes_match(phydev, false)) {

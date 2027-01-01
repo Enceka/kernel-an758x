@@ -218,10 +218,12 @@ reset on PHY rebind. One training attempt can increment several counters.
   are clear in AN 7.33 while the vendor register reports a 2.5G partner.
   This also increments ``rx_qual_timeout``.
 * ``downshift_100m`` and ``downshift_1g`` count retry decisions at the
-  respective speeds after observing 2.5G partner ability. At 1G the
-  partner must also have withdrawn 2.5G ability. Both recovery paths
-  count each qualifying fallback, including the final 100M retry after
-  MCU restart. Ordinary lower-speed links are excluded.
+  respective speeds after observing 2.5G partner ability. At 1G, either
+  the partner withdrew 2.5G ability or the local AN 7.32 register lost
+  the requested 2.5G advertisement. The latter permits one initial AN
+  retry in preferred-slave mode with negotiation complete, 2.5G present
+  in the vendor partner register and no pending MD32 restore. The 100M
+  counter includes the final retry after MCU restart.
 
 
 MD32 diagnostics
