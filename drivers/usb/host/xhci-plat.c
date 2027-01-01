@@ -125,6 +125,12 @@ static const struct xhci_plat_priv xhci_plat_brcm = {
 };
 
 static const struct of_device_id usb_xhci_of_match[] = {
+#ifdef CONFIG_ARCH_ZX279133
+	{
+		.compatible = "zte,zx279133-xhci",
+		.data = &xhci_plat_zx279133,
+	},
+#endif
 	{
 		.compatible = "generic-xhci",
 	}, {

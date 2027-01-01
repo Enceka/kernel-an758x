@@ -32,5 +32,6 @@ int xhci_plat_probe(struct platform_device *pdev, struct device *sysdev,
 
 void xhci_plat_remove(struct platform_device *dev);
 extern const struct dev_pm_ops xhci_plat_pm_ops;
+extern const struct xhci_plat_priv xhci_plat_zx279133;
 
 #endif	/* _XHCI_PLAT_H */

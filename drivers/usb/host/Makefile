@@ -22,6 +22,7 @@ endif
 xhci-mtk-hcd-y := xhci-mtk.o xhci-mtk-sch.o
 
 xhci-plat-hcd-y := xhci-plat.o
+xhci-plat-hcd-$(CONFIG_ARCH_ZX279133) += xhci-zx279133.o
 ifneq ($(CONFIG_USB_XHCI_MVEBU), )
 	xhci-plat-hcd-y		+= xhci-mvebu.o
 endif
