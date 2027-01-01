@@ -161,6 +161,12 @@ The ``error_counters`` debugfs file contains the same read-only summary. A
 failed register read increments ``phy_stats_read_errors`` and leaves the last
 valid state and accumulated counters unchanged.
 
+The ``link_snapshots`` debugfs file records the most recent link-loss or
+master/slave ``local_ok`` and ``remote_ok`` transition. Each record combines
+the previous four-pair margin and MSE sample with PCS/PMA status, the Clause
+22 idle-error sample, cumulative PHY error counters, the MD32 log cursor, and
+the boot-time timestamp.
+
 
 MD32 diagnostics
 ----------------

@@ -7,6 +7,15 @@
 #include <linux/phy.h>
 
 struct en8811h_diag;
+struct en8811h_pair_sample;
+
+#ifdef CONFIG_DEBUG_FS
+static int en8811h_diag_refresh_pair(struct phy_device *phydev,
+				     struct en8811h_pair_sample *sample);
+static void en8811h_diag_snapshot(struct en8811h_diag *diag,
+				  struct phy_device *phydev, int an_status,
+				  const char *event);
+#endif
 
 /* EN8811H revision 1, MD32 25062302, BUCKPBUS per-pair MSE registers. */
 #define EN8811H_MSE_REG_A		0x080a58
@@ -144,6 +153,7 @@ static int en8811h_read_mse_raw(struct phy_device *phydev, u16 raw[EN8811H_MSE_R
 #include "air_phy_lib.h"
 
 #define EN8811H_HISTORY_LEN 64
+#define EN8811H_SNAPSHOT_LEN 16
 
 /* Private DM layout of EN8811H revision 1, MD32 25062302. */
 #define EN8811H_DM_FW_VERSION		0x25062302
@@ -221,6 +231,29 @@ struct en8811h_pair_sample {
 	bool valid;
 };
 
+struct en8811h_link_snapshot {
+	s64 ms;
+	const char *event;
+	int an_status;
+	u16 margin[EN8811H_MSE_REG_COUNT];
+	u16 mse[EN8811H_MSE_REG_COUNT];
+	u16 mse_snr_db_x100[EN8811H_MSE_REG_COUNT];
+	u16 pcs_stat1;
+	u16 pcs_stat2;
+	u16 pcs_fault;
+	u16 pma_fault;
+	u16 idle_errors;
+	u32 log_cursor;
+	u64 pcs_errored_blocks;
+	u64 idle_errors_total;
+	u64 pcs_rx_fault_events;
+	u64 pcs_tx_fault_events;
+	u64 pma_rx_fault_events;
+	u64 pma_tx_fault_events;
+	u8 errors;
+	bool pair_valid;
+};
+
 struct en8811h_diag {
 	struct phy_device *phydev;
 	struct en8811h_phy_stats *phy_stats;
@@ -232,8 +265,11 @@ struct en8811h_diag {
 	struct en8811h_rx_stats *active;
 	int previous_rx;
 	struct en8811h_pair_sample pair;
+	struct en8811h_pair_sample last_pair;
 	s64 last_ms;
 	struct en8811h_diag_entry history[EN8811H_HISTORY_LEN];
+	u64 snapshot_records;
+	struct en8811h_link_snapshot snapshots[EN8811H_SNAPSHOT_LEN];
 };
 
 static bool en8811h_has_dm(const struct en8811h_diag *diag)
@@ -352,6 +388,8 @@ static void en8811h_diag_sample(struct en8811h_diag *diag, struct phy_device *ph
 	struct en8811h_diag_entry entry;
 	unsigned int idx, i;
 	int ctl, adv, aux;
+	bool link_loss = false;
+	s64 now_ms;
 
 	if (!diag)
 		return;
@@ -369,6 +407,7 @@ static void en8811h_diag_sample(struct en8811h_diag *diag, struct phy_device *ph
 
 	diag->samples++;
 	diag->last_ms = ktime_to_ms(ktime_get_boottime());
+	now_ms = diag->last_ms;
 	entry = (struct en8811h_diag_entry) {
 		.ms = diag->last_ms,
 		.event = event ?: "sample",
@@ -400,8 +439,21 @@ static void en8811h_diag_sample(struct en8811h_diag *diag, struct phy_device *ph
 		prev = &diag->history[(diag->records - 1) % EN8811H_HISTORY_LEN];
 		if (prev->value[0] && !phydev->link)
 			diag->link_drops++;
+		link_loss = (prev->value[0] && !entry.value[0]) ||
+			(prev->value[15] && !entry.value[15]) ||
+			(prev->value[16] && !entry.value[16]);
 		if (!event && !memcmp(prev->value, entry.value, sizeof(entry.value)))
 			return;
+	}
+
+	if (phydev->link && phydev->autoneg_complete && phydev->speed == SPEED_2500 &&
+	    (!diag->last_pair.valid || now_ms - diag->last_pair.ms >= 1000)) {
+		struct en8811h_pair_sample sample = {
+			.role = phydev->master_slave_state,
+		};
+
+		if (!en8811h_diag_refresh_pair(phydev, &sample))
+			diag->last_pair = sample;
 	}
 
 	/* Sample after deduplication so the MD32 loop never triggers a record. */
@@ -428,6 +480,11 @@ static void en8811h_diag_sample(struct en8811h_diag *diag, struct phy_device *ph
 			entry.dm[i] = reg->mask ? field_get(reg->mask, value) : value;
 		}
 	}
+	if (link_loss) {
+		if (diag->phy_stats)
+			(void)en8811h_update_stats(phydev);
+		en8811h_diag_snapshot(diag, phydev, lp, event ?: "link_loss");
+	}
 	diag->history[diag->records++ % EN8811H_HISTORY_LEN] = entry;
 }
 
@@ -436,6 +493,7 @@ enum en8811h_diag_view {
 	EN8811H_SERDES, EN8811H_RX_STATS, EN8811H_LIVE_STATUS,
 	EN8811H_PAIR_QUALITY,
 	EN8811H_DM_STATE, EN8811H_AN_SNAPSHOT, EN8811H_MD32_LOG,
+	EN8811H_LINK_SNAPSHOTS,
 };
 
 static void en8811h_show_rx_stats(struct seq_file *s, const char *role,
@@ -758,6 +816,91 @@ out:
 	return phy_restore_page(phydev, page, ret);
 }
 
+static int en8811h_diag_refresh_pair(struct phy_device *phydev,
+				     struct en8811h_pair_sample *sample)
+{
+	int ret;
+
+	if (!phydev->link || phydev->state != PHY_RUNNING ||
+	    !phydev->autoneg_complete || phydev->speed != SPEED_2500)
+		return -ENOLINK;
+
+	ret = en8811h_read_margins(phydev, sample);
+	if (ret)
+		return ret;
+	ret = en8811h_read_mse_raw(phydev, sample->mse);
+	if (ret)
+		return ret;
+	for (unsigned int i = 0; i < EN8811H_MSE_REG_COUNT; i++)
+		sample->mse_snr_db_x100[i] = en8811h_mse_snr_db_x100(sample->mse[i]);
+	sample->ms = ktime_to_ms(ktime_get_boottime());
+	sample->valid = true;
+	return 0;
+}
+
+static void en8811h_diag_snapshot(struct en8811h_diag *diag,
+				  struct phy_device *phydev, int an_status,
+				  const char *event)
+{
+	struct en8811h_link_snapshot *snapshot;
+	int ret;
+
+	snapshot = &diag->snapshots[diag->snapshot_records++ % EN8811H_SNAPSHOT_LEN];
+	memset(snapshot, 0, sizeof(*snapshot));
+	snapshot->ms = ktime_to_ms(ktime_get_boottime());
+	snapshot->event = event;
+	snapshot->an_status = an_status;
+	if (diag->last_pair.valid) {
+		memcpy(snapshot->margin, diag->last_pair.margin,
+		       sizeof(snapshot->margin));
+		memcpy(snapshot->mse, diag->last_pair.mse, sizeof(snapshot->mse));
+		memcpy(snapshot->mse_snr_db_x100, diag->last_pair.mse_snr_db_x100,
+		       sizeof(snapshot->mse_snr_db_x100));
+		snapshot->pair_valid = true;
+	}
+
+	ret = __phy_read_mmd(phydev, MDIO_MMD_PCS, MDIO_PCS_10GBRT_STAT1);
+	if (ret < 0 || ret == U16_MAX)
+		snapshot->errors |= BIT(0);
+	else
+		snapshot->pcs_stat1 = ret;
+	ret = __phy_read_mmd(phydev, MDIO_MMD_PCS, MDIO_PCS_10GBRT_STAT2);
+	if (ret < 0 || ret == U16_MAX)
+		snapshot->errors |= BIT(1);
+	else
+		snapshot->pcs_stat2 = ret;
+	ret = __phy_read_mmd(phydev, MDIO_MMD_PCS, MDIO_STAT2);
+	if (ret < 0 || ret == U16_MAX)
+		snapshot->pcs_fault = U16_MAX;
+	else
+		snapshot->pcs_fault = ret;
+	ret = __phy_read_mmd(phydev, MDIO_MMD_PMAPMD, MDIO_STAT2);
+	if (ret < 0 || ret == U16_MAX)
+		snapshot->pma_fault = U16_MAX;
+	else
+		snapshot->pma_fault = ret;
+	ret = __phy_read(phydev, MII_STAT1000);
+	if (ret < 0 || ret == U16_MAX)
+		snapshot->errors |= BIT(2);
+	else
+		snapshot->idle_errors = FIELD_GET(EN8811H_IDLE_ERROR_MASK, ret);
+
+	if (en8811h_has_dm(diag)) {
+		ret = air_phy_buckpbus_reg_read(phydev, EN8811H_DM_LOG_CURSOR,
+						&snapshot->log_cursor);
+		if (ret < 0 || !en8811h_log_cursor_valid(snapshot->log_cursor))
+			snapshot->errors |= BIT(3);
+	}
+	if (diag->phy_stats) {
+		snapshot->pcs_errored_blocks = diag->phy_stats->pcs_errored_blocks;
+		snapshot->idle_errors_total = diag->phy_stats->idle_errors;
+		snapshot->pcs_rx_fault_events = diag->phy_stats->pcs_rx_fault_events;
+		snapshot->pcs_tx_fault_events = diag->phy_stats->pcs_tx_fault_events;
+		snapshot->pma_rx_fault_events = diag->phy_stats->pma_rx_fault_events;
+		snapshot->pma_tx_fault_events = diag->phy_stats->pma_tx_fault_events;
+	}
+}
+
 static int en8811h_pair_quality_show(struct seq_file *s, struct en8811h_diag *diag)
 {
 	struct phy_device *phydev = diag->phydev;
@@ -777,7 +920,7 @@ static int en8811h_pair_quality_show(struct seq_file *s, struct en8811h_diag *di
 	if (!diag->active || diag->previous_rx < 0 || en8811h_pair_training(diag->previous_rx))
 		return -EAGAIN;
 
-	ret = en8811h_read_margins(phydev, &sample);
+	ret = en8811h_diag_refresh_pair(phydev, &sample);
 	if (ret) {
 		if (ret == -ENOLINK)
 			prev->valid = false;
@@ -785,7 +928,6 @@ static int en8811h_pair_quality_show(struct seq_file *s, struct en8811h_diag *di
 			diag->read_errors++;
 		return ret;
 	}
-	sample.ms = ktime_to_ms(ktime_get_boottime());
 	seq_printf(s, "boot_ms %lld\nrx_poll_ms %lld\n", sample.ms, diag->last_ms);
 	seq_printf(s, "local_ok %u\nremote_ok %u\n",
 		   !!(diag->previous_rx & MDIO_AN_10GBT_STAT_LOCOK),
@@ -797,16 +939,6 @@ static int en8811h_pair_quality_show(struct seq_file *s, struct en8811h_diag *di
 			   prev->ms, sample.ms - prev->ms);
 	else
 		seq_puts(s, "previous_ms NA\nelapsed_ms NA\n");
-	ret = en8811h_read_mse_raw(phydev, sample.mse);
-	if (ret) {
-		if (ret == -ENOLINK)
-			prev->valid = false;
-		else
-			diag->read_errors++;
-		return ret;
-	}
-	for (unsigned int i = 0; i < EN8811H_MSE_REG_COUNT; i++)
-		sample.mse_snr_db_x100[i] = en8811h_mse_snr_db_x100(sample.mse[i]);
 	seq_puts(s, "channel snr_margin_raw mse_raw mse_snr_db delta_raw\n");
 	for (unsigned int i = 0; i < ARRAY_SIZE(sample.margin); i++) {
 		seq_printf(s, "%c 0x%04x 0x%04x %u.%02u ", 'A' + i,
@@ -871,6 +1003,40 @@ static int en8811h_diag_show(struct seq_file *s, void *unused)
 		en8811h_show_rx_stats(s, "master", &diag->master);
 		en8811h_show_rx_stats(s, "slave", &diag->slave);
 		en8811h_show_rx_stats(s, "unknown", &diag->unknown);
+		return 0;
+	}
+	if (view == EN8811H_LINK_SNAPSHOTS) {
+		seq_puts(s, "boot_ms event an_status pcs_stat1 pcs_stat2 pcs_fault pma_fault ");
+		seq_puts(s, "idle_raw cursor_3de0 pair_valid ");
+		seq_puts(s, "A_margin A_mse A_snr B_margin B_mse B_snr ");
+		seq_puts(s, "C_margin C_mse C_snr D_margin D_mse D_snr ");
+		seq_puts(s, "pcs_errored_blocks idle_errors pcs_rx_fault_events ");
+		seq_puts(s, "pcs_tx_fault_events pma_rx_fault_events pma_tx_fault_events errors\n");
+		count = min_t(u64, diag->snapshot_records, EN8811H_SNAPSHOT_LEN);
+		for (n = diag->snapshot_records - count; n < diag->snapshot_records; n++) {
+			const struct en8811h_link_snapshot *snapshot =
+				&diag->snapshots[n % EN8811H_SNAPSHOT_LEN];
+
+			seq_printf(s, "%lld %s %d 0x%04x 0x%04x 0x%04x 0x%04x %u 0x%04x %u",
+				   snapshot->ms, snapshot->event ?: "snapshot",
+				   snapshot->an_status, snapshot->pcs_stat1,
+				   snapshot->pcs_stat2, snapshot->pcs_fault,
+				   snapshot->pma_fault, snapshot->idle_errors,
+				   snapshot->log_cursor, snapshot->pair_valid);
+			for (i = 0; i < EN8811H_MSE_REG_COUNT; i++)
+				seq_printf(s, " 0x%04x 0x%04x %u.%02u",
+					   snapshot->margin[i], snapshot->mse[i],
+					   snapshot->mse_snr_db_x100[i] / 100,
+					   snapshot->mse_snr_db_x100[i] % 100);
+			seq_printf(s, " %llu %llu %llu %llu %llu %llu 0x%02x\n",
+				   snapshot->pcs_errored_blocks,
+				   snapshot->idle_errors_total,
+				   snapshot->pcs_rx_fault_events,
+				   snapshot->pcs_tx_fault_events,
+				   snapshot->pma_rx_fault_events,
+				   snapshot->pma_tx_fault_events,
+				   snapshot->errors);
+		}
 		return 0;
 	}
 	count = min_t(u64, diag->records, EN8811H_HISTORY_LEN);
@@ -985,6 +1151,7 @@ static struct en8811h_diag *en8811h_diag_init(struct phy_device *phydev, u32 fw_
 		[EN8811H_DM_STATE] = "dm_state",
 		[EN8811H_AN_SNAPSHOT] = "an_snapshot",
 		[EN8811H_MD32_LOG] = "md32_log",
+		[EN8811H_LINK_SNAPSHOTS] = "link_snapshots",
 	};
 	struct en8811h_diag *diag;
 	struct dentry *file;
