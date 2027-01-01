@@ -2195,101 +2195,81 @@ static int en8811h_suspend(struct phy_device *phydev)
 	return genphy_suspend(phydev);
 }
 
-static int en8811h_stats_read_mmd(struct phy_device *phydev, int devad,
-				  u16 regnum)
+static int en8811h_stats_value(struct en8811h_phy_stats *stats, int value)
 {
+	if (value == U16_MAX)
+		value = -EIO;
+	if (value < 0)
+		stats->read_errors++;
+	return value;
+}
+
+static void en8811h_collect_stats(struct phy_device *phydev,
+				  struct en8811h_stat_sample *sample)
+{
+	struct en8811h_priv *priv = phydev->priv;
+	struct en8811h_phy_stats *stats = &priv->phy_stats;
 	int ret;
 
-	ret = __phy_read_mmd(phydev, devad, regnum);
-	if (ret < 0)
-		return ret;
-	if (ret == U16_MAX)
-		return -EIO;
+	lockdep_assert_held(&phydev->lock);
 
-	return ret;
+	phy_lock_mdio_bus(phydev);
+	ret = __phy_read_mmd(phydev, MDIO_MMD_PCS, MDIO_PCS_10GBRT_STAT1);
+	sample->pcs_stat1 = en8811h_stats_value(stats, ret);
+	ret = __phy_read_mmd(phydev, MDIO_MMD_PCS, MDIO_PCS_10GBRT_STAT2);
+	sample->pcs_stat2 = en8811h_stats_value(stats, ret);
+	ret = __phy_read_mmd(phydev, MDIO_MMD_PCS, MDIO_STAT2);
+	sample->pcs_fault = en8811h_stats_value(stats, ret);
+	ret = __phy_read_mmd(phydev, MDIO_MMD_PMAPMD, MDIO_STAT2);
+	sample->pma_fault = en8811h_stats_value(stats, ret);
+	sample->idle = en8811h_stats_value(stats, __phy_read(phydev, MII_STAT1000));
+	phy_unlock_mdio_bus(phydev);
+
+	if (sample->pcs_stat1 >= 0)
+		stats->pcs_stat1 = sample->pcs_stat1;
+	if (sample->pcs_stat2 >= 0) {
+		stats->pcs_errored_blocks += FIELD_GET(MDIO_PCS_10GBRT_STAT2_ERR,
+						       sample->pcs_stat2);
+		stats->pcs_ber = FIELD_GET(MDIO_PCS_10GBRT_STAT2_BER, sample->pcs_stat2);
+		stats->pcs_ber_total += stats->pcs_ber;
+	}
+	if (sample->idle >= 0) {
+		sample->idle = FIELD_GET(EN8811H_IDLE_ERROR_MASK, sample->idle);
+		stats->idle_errors += sample->idle;
+	}
+	if (sample->pcs_fault >= 0) {
+		bool rx = sample->pcs_fault & MDIO_STAT2_RXFAULT;
+		bool tx = sample->pcs_fault & MDIO_STAT2_TXFAULT;
+
+		if (stats->pcs_valid && rx && !stats->pcs_rx_fault)
+			stats->pcs_rx_fault_events++;
+		if (stats->pcs_valid && tx && !stats->pcs_tx_fault)
+			stats->pcs_tx_fault_events++;
+		stats->pcs_rx_fault = rx;
+		stats->pcs_tx_fault = tx;
+		stats->pcs_valid = true;
+	}
+	if (sample->pma_fault >= 0) {
+		bool rx = sample->pma_fault & MDIO_STAT2_RXFAULT;
+		bool tx = sample->pma_fault & MDIO_STAT2_TXFAULT;
+
+		if (stats->pma_valid && rx && !stats->pma_rx_fault)
+			stats->pma_rx_fault_events++;
+		if (stats->pma_valid && tx && !stats->pma_tx_fault)
+			stats->pma_tx_fault_events++;
+		stats->pma_rx_fault = rx;
+		stats->pma_tx_fault = tx;
+		stats->pma_valid = true;
+	}
 }
 
 static int en8811h_update_stats(struct phy_device *phydev)
 {
-	struct en8811h_priv *priv = phydev->priv;
-	struct en8811h_phy_stats *stats = &priv->phy_stats;
-	bool pcs_rx_fault = stats->pcs_rx_fault;
-	bool pcs_tx_fault = stats->pcs_tx_fault;
-	bool pma_rx_fault = stats->pma_rx_fault;
-	bool pma_tx_fault = stats->pma_tx_fault;
-	int ret, first_error = 0;
+	struct en8811h_stat_sample sample;
 
-	lockdep_assert_held(&phydev->lock);
-
-	ret = en8811h_stats_read_mmd(phydev, MDIO_MMD_PCS,
-				     MDIO_PCS_10GBRT_STAT1);
-	if (ret < 0) {
-		stats->read_errors++;
-		first_error = ret;
-	} else {
-		stats->pcs_stat1 = ret;
-	}
-
-	ret = en8811h_stats_read_mmd(phydev, MDIO_MMD_PCS,
-				     MDIO_PCS_10GBRT_STAT2);
-	if (ret < 0) {
-		stats->read_errors++;
-		if (!first_error)
-			first_error = ret;
-	} else {
-		stats->pcs_errored_blocks += FIELD_GET(MDIO_PCS_10GBRT_STAT2_ERR,
-						       ret);
-		stats->pcs_ber = FIELD_GET(MDIO_PCS_10GBRT_STAT2_BER, ret);
-	}
-
-	ret = en8811h_stats_read_mmd(phydev, MDIO_MMD_PCS, MDIO_STAT2);
-	if (ret < 0) {
-		stats->read_errors++;
-		if (!first_error)
-			first_error = ret;
-	} else {
-		pcs_rx_fault = ret & MDIO_STAT2_RXFAULT;
-		pcs_tx_fault = ret & MDIO_STAT2_TXFAULT;
-	}
-
-	ret = en8811h_stats_read_mmd(phydev, MDIO_MMD_PMAPMD, MDIO_STAT2);
-	if (ret < 0) {
-		stats->read_errors++;
-		if (!first_error)
-			first_error = ret;
-	} else {
-		pma_rx_fault = ret & MDIO_STAT2_RXFAULT;
-		pma_tx_fault = ret & MDIO_STAT2_TXFAULT;
-	}
-
-	if (stats->fault_valid) {
-		if (pcs_rx_fault && !stats->pcs_rx_fault)
-			stats->pcs_rx_fault_events++;
-		if (pcs_tx_fault && !stats->pcs_tx_fault)
-			stats->pcs_tx_fault_events++;
-		if (pma_rx_fault && !stats->pma_rx_fault)
-			stats->pma_rx_fault_events++;
-		if (pma_tx_fault && !stats->pma_tx_fault)
-			stats->pma_tx_fault_events++;
-	}
-	if (!first_error || stats->fault_valid) {
-		stats->pcs_rx_fault = pcs_rx_fault;
-		stats->pcs_tx_fault = pcs_tx_fault;
-		stats->pma_rx_fault = pma_rx_fault;
-		stats->pma_tx_fault = pma_tx_fault;
-		stats->fault_valid = true;
-	}
-
-	ret = __phy_read(phydev, MII_STAT1000);
-	if (ret < 0 || ret == U16_MAX) {
-		stats->read_errors++;
-		if (!first_error)
-			first_error = ret < 0 ? ret : -EIO;
-	} else {
-		stats->idle_errors += FIELD_GET(EN8811H_IDLE_ERROR_MASK, ret);
-	}
-
-	return first_error;
+	/* Optional counters must not drive the PHY state machine into PHY_ERROR. */
+	en8811h_collect_stats(phydev, &sample);
+	return 0;
 }
 
 static void en8811h_get_phy_stats(struct phy_device *phydev,
@@ -2316,6 +2296,7 @@ static const char * const en8811h_stat_names[EN8811H_STAT_COUNT] = {
 	[EN8811H_STAT_PCS_HIGH_BER] = "pcs_high_ber",
 	[EN8811H_STAT_PCS_ERRORED_BLOCKS] = "pcs_errored_blocks",
 	[EN8811H_STAT_PCS_BER] = "pcs_ber",
+	[EN8811H_STAT_PCS_BER_TOTAL] = "pcs_ber_total",
 	[EN8811H_STAT_PCS_RX_FAULT_EVENTS] = "pcs_rx_fault_events",
 	[EN8811H_STAT_PCS_TX_FAULT_EVENTS] = "pcs_tx_fault_events",
 	[EN8811H_STAT_PMA_RX_FAULT_EVENTS] = "pma_rx_fault_events",
@@ -2359,6 +2340,7 @@ static void en8811h_get_stats(struct phy_device *phydev,
 		!!(phy_stats->pcs_stat1 & EN8811H_PCS_STAT1_HI_BER);
 	data[EN8811H_STAT_PCS_ERRORED_BLOCKS] = phy_stats->pcs_errored_blocks;
 	data[EN8811H_STAT_PCS_BER] = phy_stats->pcs_ber;
+	data[EN8811H_STAT_PCS_BER_TOTAL] = phy_stats->pcs_ber_total;
 	data[EN8811H_STAT_PCS_RX_FAULT_EVENTS] = phy_stats->pcs_rx_fault_events;
 	data[EN8811H_STAT_PCS_TX_FAULT_EVENTS] = phy_stats->pcs_tx_fault_events;
 	data[EN8811H_STAT_PMA_RX_FAULT_EVENTS] = phy_stats->pma_rx_fault_events;

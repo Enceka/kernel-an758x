@@ -48,11 +48,24 @@ enum en8811h_phy_stat_index {
 	EN8811H_STAT_FALSE_2P5G,
 	EN8811H_STAT_DOWNSHIFT_100M,
 	EN8811H_STAT_DOWNSHIFT_1G,
+	EN8811H_STAT_PCS_BER_TOTAL,
 	EN8811H_STAT_COUNT,
 };
 
+struct en8811h_stat_sample {
+	int pcs_stat1;
+	int pcs_stat2;
+	int pcs_fault;
+	int pma_fault;
+	int idle;
+};
+
+static void en8811h_collect_stats(struct phy_device *phydev,
+				  struct en8811h_stat_sample *sample);
+
 struct en8811h_phy_stats {
 	u64 pcs_errored_blocks;
+	u64 pcs_ber_total;
 	u64 idle_errors;
 	u64 pcs_rx_fault_events;
 	u64 pcs_tx_fault_events;
@@ -71,7 +84,8 @@ struct en8811h_phy_stats {
 	bool pcs_tx_fault;
 	bool pma_rx_fault;
 	bool pma_tx_fault;
-	bool fault_valid;
+	bool pcs_valid;
+	bool pma_valid;
 };
 
 static const u32 en8811h_mse_regs[EN8811H_MSE_REG_COUNT] = {
@@ -92,7 +106,7 @@ static int en8811h_mse_check_link(struct phy_device *phydev)
 	if (phydev->speed != SPEED_2500)
 		return -EOPNOTSUPP;
 
-	val = __phy_read(phydev, MII_BMCR);
+	val = phy_read(phydev, MII_BMCR);
 	if (val < 0)
 		return val;
 	if (val == U16_MAX)
@@ -100,7 +114,7 @@ static int en8811h_mse_check_link(struct phy_device *phydev)
 	if (val & (BMCR_RESET | BMCR_ANRESTART | BMCR_PDOWN | BMCR_ISOLATE))
 		return -EAGAIN;
 
-	val = __phy_read(phydev, AIR_AUX_CTRL_STATUS);
+	val = phy_read(phydev, AIR_AUX_CTRL_STATUS);
 	if (val < 0)
 		return val;
 	if (val == U16_MAX)
@@ -504,11 +518,8 @@ static void en8811h_diag_sample(struct en8811h_diag *diag, struct phy_device *ph
 			entry.dm[i] = reg->mask ? field_get(reg->mask, value) : value;
 		}
 	}
-	if (link_loss) {
-		if (diag->phy_stats)
-			(void)en8811h_update_stats(phydev);
+	if (link_loss)
 		en8811h_diag_snapshot(diag, phydev, lp, event ?: "link_loss");
-	}
 	diag->history[diag->records++ % EN8811H_HISTORY_LEN] = entry;
 }
 
@@ -889,6 +900,7 @@ static void en8811h_diag_snapshot(struct en8811h_diag *diag,
 				  const char *event)
 {
 	struct en8811h_link_snapshot *snapshot;
+	struct en8811h_stat_sample raw;
 	int ret;
 
 	snapshot = &diag->snapshots[diag->snapshot_records++ % EN8811H_SNAPSHOT_LEN];
@@ -905,31 +917,22 @@ static void en8811h_diag_snapshot(struct en8811h_diag *diag,
 		snapshot->pair_valid = true;
 	}
 
-	ret = __phy_read_mmd(phydev, MDIO_MMD_PCS, MDIO_PCS_10GBRT_STAT1);
-	if (ret < 0 || ret == U16_MAX)
+	/* Snapshot and accumulate the same clear-on-read register values. */
+	en8811h_collect_stats(phydev, &raw);
+	if (raw.pcs_stat1 < 0)
 		snapshot->errors |= BIT(0);
 	else
-		snapshot->pcs_stat1 = ret;
-	ret = __phy_read_mmd(phydev, MDIO_MMD_PCS, MDIO_PCS_10GBRT_STAT2);
-	if (ret < 0 || ret == U16_MAX)
+		snapshot->pcs_stat1 = raw.pcs_stat1;
+	if (raw.pcs_stat2 < 0)
 		snapshot->errors |= BIT(1);
 	else
-		snapshot->pcs_stat2 = ret;
-	ret = __phy_read_mmd(phydev, MDIO_MMD_PCS, MDIO_STAT2);
-	if (ret < 0 || ret == U16_MAX)
-		snapshot->pcs_fault = U16_MAX;
-	else
-		snapshot->pcs_fault = ret;
-	ret = __phy_read_mmd(phydev, MDIO_MMD_PMAPMD, MDIO_STAT2);
-	if (ret < 0 || ret == U16_MAX)
-		snapshot->pma_fault = U16_MAX;
-	else
-		snapshot->pma_fault = ret;
-	ret = __phy_read(phydev, MII_STAT1000);
-	if (ret < 0 || ret == U16_MAX)
+		snapshot->pcs_stat2 = raw.pcs_stat2;
+	snapshot->pcs_fault = raw.pcs_fault < 0 ? U16_MAX : raw.pcs_fault;
+	snapshot->pma_fault = raw.pma_fault < 0 ? U16_MAX : raw.pma_fault;
+	if (raw.idle < 0)
 		snapshot->errors |= BIT(2);
 	else
-		snapshot->idle_errors = FIELD_GET(EN8811H_IDLE_ERROR_MASK, ret);
+		snapshot->idle_errors = raw.idle;
 
 	if (en8811h_has_dm(diag)) {
 		ret = air_phy_buckpbus_reg_read(phydev, EN8811H_DM_LOG_CURSOR,
@@ -1094,7 +1097,7 @@ static int en8811h_diag_show(struct seq_file *s, void *unused)
 			(void)en8811h_update_stats(diag->phydev);
 			seq_printf(s,
 				   "pcs_block_lock %u\npcs_high_ber %u\n"
-				   "pcs_errored_blocks %llu\npcs_ber %u\n"
+				   "pcs_errored_blocks %llu\npcs_ber %u\npcs_ber_total %llu\n"
 				   "pcs_rx_fault %u\npcs_tx_fault %u\n"
 				   "pma_rx_fault %u\npma_tx_fault %u\n"
 				   "pcs_rx_fault_events %llu\n"
@@ -1106,6 +1109,7 @@ static int en8811h_diag_show(struct seq_file *s, void *unused)
 				   !!(diag->phy_stats->pcs_stat1 & EN8811H_PCS_STAT1_HI_BER),
 				   diag->phy_stats->pcs_errored_blocks,
 				   diag->phy_stats->pcs_ber,
+				   diag->phy_stats->pcs_ber_total,
 				   diag->phy_stats->pcs_rx_fault,
 				   diag->phy_stats->pcs_tx_fault,
 				   diag->phy_stats->pma_rx_fault,
