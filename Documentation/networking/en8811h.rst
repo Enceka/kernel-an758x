@@ -180,7 +180,10 @@ the sample on the same clock as ``boot_ms``. A zero value indicates that the
 current link had no valid sample before the event. The final eight fields
 record the raw margin and MSE words at the event, including during retraining.
 Bits 4 and 5 of the error mask invalidate the event margin and MSE groups,
-respectively.
+respectively. During receiver loss on MD32 25062302 all four MSE words can
+read ``0xbeef``. The snapshot retains those values with bit 5 set. Live MSE
+readers return ``-ENODATA`` for this pattern. A single matching word remains
+a valid measurement.
 
 The ``fabric_counters`` debugfs file exposes the five raw BUCKPBUS counters
 polled by the EN8811H MD32 firmware at ``0x0e0098``, ``0x0e009c``,

@@ -129,6 +129,7 @@ static int en8811h_mse_check_link(struct phy_device *phydev)
 
 static int en8811h_read_mse_regs(struct phy_device *phydev, u16 raw[EN8811H_MSE_REG_COUNT])
 {
+	bool all_beef = true;
 	u32 value;
 	int ret;
 
@@ -138,10 +139,15 @@ static int en8811h_read_mse_regs(struct phy_device *phydev, u16 raw[EN8811H_MSE_
 			return ret;
 		if (value == U32_MAX)
 			return -EIO;
-		raw[i] = value;
+		raw[i] = lower_16_bits(value);
+		if (raw[i] != 0xbeef)
+			all_beef = false;
 	}
 
-	return 0;
+	/* All four words read 0xbeef during receiver loss. Preserve the
+	 * raw snapshot but never convert this pattern into four SNRs.
+	 */
+	return all_beef ? -ENODATA : 0;
 }
 
 static int en8811h_read_mse_raw(struct phy_device *phydev, u16 raw[EN8811H_MSE_REG_COUNT])
@@ -152,7 +158,11 @@ static int en8811h_read_mse_raw(struct phy_device *phydev, u16 raw[EN8811H_MSE_R
 	if (ret)
 		return ret;
 
-	return en8811h_read_mse_regs(phydev, raw);
+	ret = en8811h_read_mse_regs(phydev, raw);
+	if (ret)
+		return ret;
+
+	return en8811h_mse_check_link(phydev);
 }
 
 #ifdef CONFIG_DEBUG_FS
