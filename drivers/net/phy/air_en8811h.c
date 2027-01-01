@@ -14,6 +14,7 @@
 
 #include <linux/clk.h>
 #include <linux/clk-provider.h>
+#include <linux/ethtool_netlink.h>
 #include <linux/phy.h>
 #include <linux/phy/phy-common-props.h>
 #include <linux/firmware.h>
@@ -22,6 +23,7 @@
 #include <linux/property.h>
 #include <linux/wordpart.h>
 #include <linux/unaligned.h>
+#include <net/netdev_lock.h>
 
 #include "air_phy_lib.h"
 
@@ -58,10 +60,9 @@
 #define AIR_PHY_MCU_CMD_3_DOCMD			0x1100
 #define AIR_PHY_MCU_CMD_4		0x800f
 #define AIR_PHY_MCU_CMD_4_MODE1			0x0002
-#define AIR_PHY_MCU_CMD_4_CABLE_PAIR_A		0x00d7
-#define AIR_PHY_MCU_CMD_4_CABLE_PAIR_B		0x00d8
-#define AIR_PHY_MCU_CMD_4_CABLE_PAIR_C		0x00d9
-#define AIR_PHY_MCU_CMD_4_CABLE_PAIR_D		0x00da
+#define AIR_PHY_MCU_CMD_4_CABLE_PREPARE		0x00d4
+#define AIR_PHY_MCU_CMD_4_CABLE_MODE		0x00d6
+#define AIR_PHY_MCU_CMD_4_CABLE_MEASURE		0x00fa
 #define AIR_PHY_MCU_CMD_4_INTCLR		0x00e4
 
 /* Registers on MDIO_MMD_VEND2 */
@@ -223,8 +224,30 @@ enum en8811h_retry_stage {
 	EN8811H_RETRY_DONE,
 };
 
+enum en8811h_cable_stage {
+	EN8811H_CABLE_IDLE,
+	EN8811H_CABLE_SELECT,
+	EN8811H_CABLE_MODE,
+	EN8811H_CABLE_POWER_UP,
+	EN8811H_CABLE_RESET,
+	EN8811H_CABLE_PREPARE,
+	EN8811H_CABLE_SETTLE,
+	EN8811H_CABLE_MEASURE,
+};
+
+struct en8811h_cable {
+	enum en8811h_cable_stage stage;
+	unsigned long next, deadline;
+	u32 saved_ec;
+	bool restore_ec;
+	u32 pair[4];
+	u64 boot_ms;
+	int error;
+};
+
 struct en8811h_priv {
 	struct en8811h_diag	*diag;
+	struct en8811h_cable	cable;
 	unsigned long		fast_poll_until;
 	unsigned long		verify_until;
 	unsigned long		ready_at;
@@ -1265,6 +1288,8 @@ err_dev_free:
 	return ret;
 }
 
+#include "air_en8811h_cable.h"
+
 static int en8811h_probe(struct phy_device *phydev)
 {
 	struct en8811h_priv *priv;
@@ -1296,6 +1321,7 @@ static int en8811h_probe(struct phy_device *phydev)
 		return ret;
 
 	priv->diag = en8811h_diag_init(phydev, priv->firmware_version);
+	en8811h_cable_debugfs(priv);
 	return 0;
 }
 
@@ -1448,6 +1474,15 @@ static int en8811h_config_init(struct phy_device *phydev)
 	struct en8811h_priv *priv = phydev->priv;
 	bool first = !priv->mcu_needs_restart;
 	int ret;
+
+	/* phylib aborts a running cable test via phy_init_hw(). */
+	if (priv->cable.stage != EN8811H_CABLE_IDLE || priv->cable.restore_ec) {
+		ret = en8811h_cable_restore(phydev);
+		if (!priv->cable.error)
+			priv->cable.error = ret ?: -ECANCELED;
+		if (ret)
+			return ret;
+	}
 
 	ret = en8811h_mute_tx(phydev);
 	if (ret < 0)
@@ -2135,6 +2170,9 @@ static struct phy_driver en8811h_driver[] = {
 {
 	PHY_ID_MATCH_MODEL(EN8811H_PHY_ID),
 	.name			= "Airoha EN8811H",
+	.flags			= PHY_POLL_CABLE_TEST,
+	.cable_test_start	= en8811h_cable_start,
+	.cable_test_get_status	= en8811h_cable_status,
 	.probe			= en8811h_probe,
 	.remove			= en8811h_remove,
 	.get_next_update_time	= en8811h_get_next_update_time,

@@ -89,6 +89,13 @@ struct en8811h_rx_stats {
 	u64 drops_running, drops_other;
 };
 
+struct en8811h_pair_sample {
+	s64 ms;
+	u16 margin[4];
+	u8 role;
+	bool valid;
+};
+
 struct en8811h_diag {
 	struct phy_device *phydev;
 	struct dentry *dir;
@@ -98,6 +105,7 @@ struct en8811h_diag {
 	struct en8811h_rx_stats master, slave, unknown;
 	struct en8811h_rx_stats *active;
 	int previous_rx;
+	struct en8811h_pair_sample pair;
 	s64 last_ms;
 	struct en8811h_diag_entry history[EN8811H_HISTORY_LEN];
 };
@@ -113,6 +121,12 @@ static bool en8811h_log_cursor_valid(u32 cursor)
 	return cursor < EN8811H_DM_LOG_BYTES;
 }
 
+static bool en8811h_pair_training(int status)
+{
+	return status >= 0 && (status & (MDIO_AN_10GBT_STAT_LPTRR |
+					 MDIO_AN_10GBT_STAT_MS_FAULT));
+}
+
 /* Attribute the entire raw 2.5G interval to its initial resolved role.
  * On link loss the PHY may already report a different role or speed.
  */
@@ -121,6 +135,12 @@ static void en8811h_count_rx(struct en8811h_diag *diag, struct phy_device *phyde
 {
 	struct en8811h_rx_stats *stats = diag->active;
 	int lost;
+
+	/* Invalidate even when no debugfs reader observed the transition. */
+	if (restart || !phydev->link || phydev->state != PHY_RUNNING ||
+	    phydev->speed != SPEED_2500 || !phydev->autoneg_complete ||
+	    phydev->master_slave_state != diag->pair.role || en8811h_pair_training(status))
+		diag->pair.valid = false;
 
 	/* A restart may finish between two polls without a sampled down. */
 	if (restart) {
@@ -288,6 +308,7 @@ static void en8811h_diag_sample(struct en8811h_diag *diag, struct phy_device *ph
 enum en8811h_diag_view {
 	EN8811H_STATUS, EN8811H_HISTORY, EN8811H_DIFF, EN8811H_ERRORS,
 	EN8811H_SERDES, EN8811H_RX_STATS, EN8811H_LIVE_STATUS,
+	EN8811H_PAIR_QUALITY,
 	EN8811H_DM_STATE, EN8811H_AN_SNAPSHOT, EN8811H_MD32_LOG,
 };
 
@@ -535,6 +556,135 @@ static int en8811h_live_status_show(struct seq_file *s, struct en8811h_diag *dia
 	return 0;
 }
 
+/* C22 indirect MMD access. Check the address writes too: mmd_phy_indirect()
+ * discards their errors and a stale data word could look like a valid margin.
+ */
+static int __en8811h_read_margin(struct phy_device *phydev, unsigned int channel)
+{
+	int ret;
+
+	if (phydev->is_c45)
+		return __phy_read_mmd(phydev, MDIO_MMD_PMAPMD,
+				      133 + channel);
+
+	ret = __phy_write(phydev, MII_MMD_CTRL, MDIO_MMD_PMAPMD);
+	if (ret < 0)
+		return ret;
+	ret = __phy_write(phydev, MII_MMD_DATA, 133 + channel);
+	if (ret < 0)
+		return ret;
+	ret = __phy_write(phydev, MII_MMD_CTRL, MDIO_MMD_PMAPMD | MII_MMD_CTRL_NOINCR);
+	if (ret < 0)
+		return ret;
+	return __phy_read(phydev, MII_MMD_DATA);
+}
+
+/* Leave the latched BMSR and master/slave fault bits to the status poll. */
+static int __en8811h_check_pair_link(struct phy_device *phydev)
+{
+	int val;
+
+	val = __phy_read(phydev, MII_BMCR);
+	if (val < 0 || val == U16_MAX)
+		return val < 0 ? val : -EIO;
+	if (val & (BMCR_RESET | BMCR_ANRESTART | BMCR_PDOWN | BMCR_ISOLATE))
+		return -ENOLINK;
+	val = __phy_read(phydev, AIR_AUX_CTRL_STATUS);
+	if (val < 0 || val == U16_MAX)
+		return val < 0 ? val : -EIO;
+	if ((val & AIR_AUX_CTRL_STATUS_SPEED_MASK) != AIR_AUX_CTRL_STATUS_SPEED_2500)
+		return -ENOLINK;
+	return 0;
+}
+
+/* Clause 45 PMA/PMD 1.133..136: SNR operating margin, logical A..D.
+ * Keep the raw codes. The EN8811H SDK does not define per-pair MSE here.
+ */
+static int en8811h_read_margins(struct phy_device *phydev, struct en8811h_pair_sample *sample)
+{
+	int page, ret;
+
+	page = phy_save_page(phydev);
+	if (page == U16_MAX)
+		page = -EIO;
+	if (page < 0)
+		return phy_restore_page(phydev, page, 0);
+	if (page != AIR_PHY_PAGE_STANDARD) {
+		ret = __phy_write(phydev, AIR_EXT_PAGE_ACCESS, AIR_PHY_PAGE_STANDARD);
+		if (ret < 0)
+			goto out;
+	}
+	ret = __en8811h_check_pair_link(phydev);
+	if (ret)
+		goto out;
+	for (unsigned int i = 0; i < ARRAY_SIZE(sample->margin); i++) {
+		ret = __en8811h_read_margin(phydev, i);
+		if (ret < 0)
+			goto out;
+		if (ret == U16_MAX) {
+			ret = -EIO;
+			goto out;
+		}
+		sample->margin[i] = ret;
+	}
+	ret = __en8811h_check_pair_link(phydev);
+out:
+	return phy_restore_page(phydev, page, ret);
+}
+
+static int en8811h_pair_quality_show(struct seq_file *s, struct en8811h_diag *diag)
+{
+	struct phy_device *phydev = diag->phydev;
+	struct en8811h_pair_sample *prev = &diag->pair;
+	struct en8811h_pair_sample sample = { .role = phydev->master_slave_state };
+	int ret;
+
+	lockdep_assert_held(&phydev->lock);
+	if (!phydev->link || phydev->state != PHY_RUNNING || !phydev->autoneg_complete) {
+		prev->valid = false;
+		return -ENOLINK;
+	}
+	if (phydev->speed != SPEED_2500) {
+		prev->valid = false;
+		return -EOPNOTSUPP;
+	}
+	if (!diag->active || diag->previous_rx < 0 || en8811h_pair_training(diag->previous_rx))
+		return -EAGAIN;
+
+	ret = en8811h_read_margins(phydev, &sample);
+	if (ret) {
+		if (ret == -ENOLINK)
+			prev->valid = false;
+		else
+			diag->read_errors++;
+		return ret;
+	}
+	sample.ms = ktime_to_ms(ktime_get_boottime());
+	seq_printf(s, "boot_ms %lld\nrx_poll_ms %lld\n", sample.ms, diag->last_ms);
+	seq_printf(s, "local_ok %u\nremote_ok %u\n",
+		   !!(diag->previous_rx & MDIO_AN_10GBT_STAT_LOCOK),
+		   !!(diag->previous_rx & MDIO_AN_10GBT_STAT_REMOK));
+	seq_printf(s, "role %u\nrole_local_loss %llu\nrole_remote_loss %llu\n", sample.role,
+		   diag->active->local_loss, diag->active->remote_loss);
+	seq_puts(s, "mse_raw unavailable\n");
+	if (prev->valid)
+		seq_printf(s, "previous_ms %lld\nelapsed_ms %lld\n",
+			   prev->ms, sample.ms - prev->ms);
+	else
+		seq_puts(s, "previous_ms NA\nelapsed_ms NA\n");
+	seq_puts(s, "channel snr_margin_raw delta_raw\n");
+	for (unsigned int i = 0; i < ARRAY_SIZE(sample.margin); i++) {
+		seq_printf(s, "%c 0x%04x ", 'A' + i, sample.margin[i]);
+		if (prev->valid)
+			seq_printf(s, "%+d\n", sample.margin[i] - prev->margin[i]);
+		else
+			seq_puts(s, "NA\n");
+	}
+	sample.valid = true;
+	*prev = sample;
+	return 0;
+}
+
 static int en8811h_live_show(struct seq_file *s, unsigned long view)
 {
 	struct en8811h_diag *diag = s->private;
@@ -550,7 +700,7 @@ static int en8811h_live_show(struct seq_file *s, unsigned long view)
 		return ret;
 
 	guard(mutex)(&phydev->lock);
-	if (!phydev->drv || (view != EN8811H_LIVE_STATUS && !en8811h_has_dm(diag)))
+	if (!phydev->drv || (view >= EN8811H_DM_STATE && !en8811h_has_dm(diag)))
 		return -ENODEV;
 	if (phydev->suspended || phydev->suspended_by_mdio_bus ||
 	    (phydev->state != PHY_RUNNING && phydev->state != PHY_NOLINK))
@@ -558,6 +708,8 @@ static int en8811h_live_show(struct seq_file *s, unsigned long view)
 
 	if (view == EN8811H_LIVE_STATUS)
 		return en8811h_live_status_show(s, diag);
+	if (view == EN8811H_PAIR_QUALITY)
+		return en8811h_pair_quality_show(s, diag);
 	if (view == EN8811H_AN_SNAPSHOT)
 		return en8811h_an_snapshot_show(s, phydev);
 	return en8811h_md32_log_show(s, phydev);
@@ -571,8 +723,8 @@ static int en8811h_diag_show(struct seq_file *s, void *unused)
 	u64 count, n;
 	unsigned int i;
 
-	if (view == EN8811H_LIVE_STATUS || view == EN8811H_AN_SNAPSHOT ||
-	    view == EN8811H_MD32_LOG)
+	if (view == EN8811H_LIVE_STATUS || view == EN8811H_PAIR_QUALITY ||
+	    view == EN8811H_AN_SNAPSHOT || view == EN8811H_MD32_LOG)
 		return en8811h_live_show(s, view);
 
 	guard(mutex)(&diag->phydev->lock);
@@ -664,6 +816,7 @@ static struct en8811h_diag *en8811h_diag_init(struct phy_device *phydev, u32 fw_
 		[EN8811H_SERDES] = "serdes",
 		[EN8811H_RX_STATS] = "rx_stats",
 		[EN8811H_LIVE_STATUS] = "live_status",
+		[EN8811H_PAIR_QUALITY] = "pair_quality",
 		[EN8811H_DM_STATE] = "dm_state",
 		[EN8811H_AN_SNAPSHOT] = "an_snapshot",
 		[EN8811H_MD32_LOG] = "md32_log",

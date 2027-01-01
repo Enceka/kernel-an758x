@@ -100,6 +100,33 @@ A change of running triggers a fresh snapshot of the four SerDes
 words even if all other fields match. This captures the system side
 after the callback. Reading rx_stats uses only stored counters.
 
+Cable test and pair quality
+---------------------------
+
+The cable_test debugfs file is available on revision 1 with MD32
+firmware 25062302 when debugfs and ethtool netlink are enabled.
+Write start to begin the vendor cable test. The test is disruptive
+and is accepted only while the copper link is stable at 1000 Mbps. It
+reports four logical pairs, their termination result, and the distance
+reported by the PHY in decimetres. The test uses the SDK command
+sequence 0xd6, 0xd4, and 0xfa. The driver restores the
+echo-canceller training value and restarts autonegotiation on completion
+or abort.
+
+The result is also available through the standard ethtool cable-test
+netlink notifications. Pair A through Pair D correspond to the
+logical pair order after the PHY's master/slave wiring correction.
+Open and short results include a fault distance in centimetres.
+
+pair_quality is a read-only live diagnostic for a running 2.5G
+link. It reports four raw PMA/PMD channel values, their signed change
+since the previous read, local and remote receiver status, the resolved
+role, and role-specific receiver-loss counters. The SDK source reviewed
+for this PHY does not define a reliable EN8811H per-pair MSE register,
+so mse_raw is reported as unavailable. The four pair-specific distance
+and termination values come from the disruptive cable test.
+
+
 MD32 diagnostics
 ----------------
 
