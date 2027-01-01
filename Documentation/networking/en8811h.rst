@@ -172,6 +172,35 @@ polled by the EN8811H MD32 firmware at ``0x0e0098``, ``0x0e009c``,
 ``0x0e00a4``, ``0x131004``, and ``0x132004``. The file keeps these values raw
 until controlled traffic identifies their individual PAUSE and EFIFO fields.
 
+Training failure counters
+~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The private ethtool PHY statistics and ``error_counters`` share six 64-bit
+counters. Status polling updates them from existing samples and recovery
+decisions. Reading either interface leaves these counters intact. They
+reset on PHY rebind. One training attempt can increment several counters.
+
+* ``ms_fault`` counts the first indication of a master/slave conflict
+  from Clause 22 or, during training monitoring, AN 7.33. Both sources
+  describe one event until a clear sample or a new AN configuration.
+  An invalid AN 7.33 sample preserves the previous fault indication.
+* ``rx_qual_timeout`` counts a new 2.5G link that reaches the three-second
+  qualification deadline without completing 400 ms of continuous receiver
+  readiness. This includes links accepted at the deadline.
+* ``adv_withdrawn`` counts the first observation of a missing requested
+  1G advertisement in the forced-master link-down recovery path. The
+  firmware wait and its expiry belong to the same event. Immediate
+  recovery also counts once.
+* ``false_2p5g`` counts the MCU retry decision for the stalled MD32
+  restore described above. Both RX OK bits, partner ability and fault
+  are clear in AN 7.33 while the vendor register reports a 2.5G partner.
+  This also increments ``rx_qual_timeout``.
+* ``downshift_100m`` and ``downshift_1g`` count retry decisions at the
+  respective speeds after observing 2.5G partner ability. At 1G the
+  partner must also have withdrawn 2.5G ability. Both recovery paths
+  count each qualifying fallback, including the final 100M retry after
+  MCU restart. Ordinary lower-speed links are excluded.
+
 
 MD32 diagnostics
 ----------------

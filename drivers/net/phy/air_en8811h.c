@@ -257,6 +257,7 @@ struct en8811h_priv {
 	u32			firmware_version;
 	bool			mcu_needs_restart;
 	bool			lp_2p5g_asserted;
+	bool			ms_fault_active;
 	enum en8811h_retry_stage retry_stage;
 	unsigned long		retry_rearm_at;
 	unsigned long		fw_wait_until;
@@ -1584,6 +1585,7 @@ static int en8811h_config_aneg(struct phy_device *phydev)
 
 	priv->lp_2p5g_expires = 0;
 	priv->lp_2p5g_asserted = false;
+	priv->ms_fault_active = false;
 	priv->retry_stage = EN8811H_RETRY_INITIAL;
 	priv->retry_rearm_at = 0;
 	priv->fw_wait_until = 0;
@@ -1726,6 +1728,8 @@ static int en8811h_retry_downshift(struct phy_device *phydev)
 		return 0;
 
 	if (speed == SPEED_100) {
+		priv->phy_stats.downshift_100m++;
+
 		/* MD32 can force master again on a second 100M fallback.
 		 * Clear the forced role before either retry, preserving preference.
 		 */
@@ -1740,6 +1744,8 @@ static int en8811h_retry_downshift(struct phy_device *phydev)
 		   linkmode_test_bit(ETHTOOL_LINK_MODE_2500baseT_Full_BIT,
 				     phydev->lp_advertising)) {
 		return 0;
+	} else {
+		priv->phy_stats.downshift_1g++;
 	}
 
 	/* Keep the advertisement intact and retain the role at 1G. */
@@ -1751,6 +1757,13 @@ static int en8811h_retry_downshift(struct phy_device *phydev)
 	phydev_info(phydev, "Final autonegotiation restart after 2.5G training fell back to %dM\n",
 		    speed);
 	return 0;
+}
+
+static void en8811h_update_ms_fault(struct en8811h_priv *priv, bool fault)
+{
+	if (fault && !priv->ms_fault_active)
+		priv->phy_stats.ms_fault++;
+	priv->ms_fault_active = fault;
 }
 
 static bool en8811h_rx_ready(int status)
@@ -1770,8 +1783,13 @@ static bool en8811h_rx_pending(struct en8811h_priv *priv, bool ready)
 	if (!priv->verify_until)
 		priv->verify_until = (jiffies + 3 * HZ) ?: 1;
 
-	if (time_after_eq(jiffies, priv->verify_until))
+	if (time_after_eq(jiffies, priv->verify_until)) {
+		/* A late poll can also cover a completed stable interval. */
+		if (!ready || !priv->ready_at ||
+		    time_after(priv->ready_at, priv->verify_until))
+			priv->phy_stats.rx_qual_timeout++;
 		return false;
+	}
 
 	if (!ready) {
 		priv->ready_at = 0;
@@ -1871,11 +1889,15 @@ static int en8811h_monitor_training(struct phy_device *phydev, int status)
 	bool timed_out = priv->fw_wait_until && time_after_eq(jiffies, priv->fw_wait_until);
 	bool valid = status >= 0 && status != 0xffff;
 	bool fault = valid && (status & MDIO_AN_10GBT_STAT_MS_FAULT);
-	bool ready = en8811h_rx_ready(status) &&
-		     phydev->master_slave_state != MASTER_SLAVE_STATE_ERR;
+	bool c22_fault = phydev->master_slave_state == MASTER_SLAVE_STATE_ERR;
+	bool ready = en8811h_rx_ready(status) && !c22_fault;
 	bool seen = priv->lp_2p5g_expires &&
 		    time_before_eq(jiffies, priv->lp_2p5g_expires);
 	int ctl, ret;
+
+	/* A missing AN sample cannot end an observed fault. */
+	if (valid || c22_fault)
+		en8811h_update_ms_fault(priv, fault || c22_fault);
 
 	/* A receiver can lose lock seconds before carrier drops. Require a
 	 * fresh stable interval before granting another set of retries.
@@ -1917,7 +1939,7 @@ static int en8811h_monitor_training(struct phy_device *phydev, int status)
 	if (!phydev->link) {
 		priv->ready_at = 0;
 		priv->verify_until = 0;
-		if (phydev->master_slave_state == MASTER_SLAVE_STATE_ERR)
+		if (c22_fault)
 			fault = true;
 
 		/* A forced role and missing gigabit advertisement can persist
@@ -1935,6 +1957,10 @@ static int en8811h_monitor_training(struct phy_device *phydev, int status)
 			return ctl;
 		if (ctl & ADVERTISE_1000FULL)
 			return 0;
+
+		/* Count the first observation, including immediate recovery. */
+		if (!priv->fw_wait_until && !timed_out)
+			priv->phy_stats.adv_withdrawn++;
 
 		if (!fault && !timed_out && en8811h_fw_modes(phydev, true)) {
 			if (!priv->fw_wait_until)
@@ -1960,17 +1986,24 @@ static int en8811h_monitor_training(struct phy_device *phydev, int status)
 				MDIO_AN_10GBT_STAT_LP2_5G)) &&
 		    linkmode_test_bit(ETHTOOL_LINK_MODE_2500baseT_Full_BIT,
 				      phydev->lp_advertising) &&
-		    en8811h_modes_match(phydev, true))
+		    en8811h_modes_match(phydev, true)) {
+			priv->phy_stats.false_2p5g++;
 			return en8811h_recover_training(phydev, true);
+		}
 	} else if (can_retry && (forced || retrained) && seen &&
 		   (phydev->speed == SPEED_100 ||
 		    (phydev->speed == SPEED_1000 &&
 		     !linkmode_test_bit(ETHTOOL_LINK_MODE_2500baseT_Full_BIT,
 					phydev->lp_advertising)))) {
+		if (phydev->speed == SPEED_100)
+			priv->phy_stats.downshift_100m++;
+		else
+			priv->phy_stats.downshift_1g++;
 		return en8811h_recover_training(phydev, fault || retrained);
 	} else if (priv->retry_stage == EN8811H_RETRY_AFTER_MCU &&
 		   phydev->speed == SPEED_100 && forced && seen && valid && !fault &&
 		   en8811h_modes_match(phydev, false)) {
+		priv->phy_stats.downshift_100m++;
 		ret = phy_clear_bits(phydev, MII_CTRL1000,
 				     CTL1000_ENABLE_MASTER | CTL1000_AS_MASTER);
 		if (ret < 0)
@@ -2037,6 +2070,8 @@ static int en8811h_read_status(struct phy_device *phydev)
 		linkmode_zero(phydev->lp_advertising);
 		goto training;
 	}
+	if (ret == -ENOLINK)
+		en8811h_update_ms_fault(priv, true);
 	if (ret < 0)
 		return ret;
 
@@ -2103,6 +2138,7 @@ training:
 
 	recover = en8811h_can_recover(phydev);
 	if (!monitor || !recover) {
+		en8811h_update_ms_fault(priv, phydev->master_slave_state == MASTER_SLAVE_STATE_ERR);
 		en8811h_trace_event(phydev, NULL);
 		if (recover)
 			return en8811h_retry_downshift(phydev);
@@ -2292,6 +2328,12 @@ static const char * const en8811h_stat_names[EN8811H_STAT_COUNT] = {
 	[EN8811H_STAT_PCS_TX_FAULT] = "pcs_tx_fault",
 	[EN8811H_STAT_PMA_RX_FAULT] = "pma_rx_fault",
 	[EN8811H_STAT_PMA_TX_FAULT] = "pma_tx_fault",
+	[EN8811H_STAT_MS_FAULT] = "ms_fault",
+	[EN8811H_STAT_RX_QUAL_TIMEOUT] = "rx_qual_timeout",
+	[EN8811H_STAT_ADV_WITHDRAWN] = "adv_withdrawn",
+	[EN8811H_STAT_FALSE_2P5G] = "false_2p5g",
+	[EN8811H_STAT_DOWNSHIFT_100M] = "downshift_100m",
+	[EN8811H_STAT_DOWNSHIFT_1G] = "downshift_1g",
 };
 
 static int en8811h_get_sset_count(struct phy_device *phydev)
@@ -2329,6 +2371,12 @@ static void en8811h_get_stats(struct phy_device *phydev,
 	data[EN8811H_STAT_PCS_TX_FAULT] = phy_stats->pcs_tx_fault;
 	data[EN8811H_STAT_PMA_RX_FAULT] = phy_stats->pma_rx_fault;
 	data[EN8811H_STAT_PMA_TX_FAULT] = phy_stats->pma_tx_fault;
+	data[EN8811H_STAT_MS_FAULT] = phy_stats->ms_fault;
+	data[EN8811H_STAT_RX_QUAL_TIMEOUT] = phy_stats->rx_qual_timeout;
+	data[EN8811H_STAT_ADV_WITHDRAWN] = phy_stats->adv_withdrawn;
+	data[EN8811H_STAT_FALSE_2P5G] = phy_stats->false_2p5g;
+	data[EN8811H_STAT_DOWNSHIFT_100M] = phy_stats->downshift_100m;
+	data[EN8811H_STAT_DOWNSHIFT_1G] = phy_stats->downshift_1g;
 }
 
 static int en8811h_get_mse_capability(struct phy_device *phydev,

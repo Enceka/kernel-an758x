@@ -42,6 +42,12 @@ enum en8811h_phy_stat_index {
 	EN8811H_STAT_PCS_TX_FAULT,
 	EN8811H_STAT_PMA_RX_FAULT,
 	EN8811H_STAT_PMA_TX_FAULT,
+	EN8811H_STAT_MS_FAULT,
+	EN8811H_STAT_RX_QUAL_TIMEOUT,
+	EN8811H_STAT_ADV_WITHDRAWN,
+	EN8811H_STAT_FALSE_2P5G,
+	EN8811H_STAT_DOWNSHIFT_100M,
+	EN8811H_STAT_DOWNSHIFT_1G,
 	EN8811H_STAT_COUNT,
 };
 
@@ -53,6 +59,12 @@ struct en8811h_phy_stats {
 	u64 pma_rx_fault_events;
 	u64 pma_tx_fault_events;
 	u64 read_errors;
+	u64 ms_fault;
+	u64 rx_qual_timeout;
+	u64 adv_withdrawn;
+	u64 false_2p5g;
+	u64 downshift_100m;
+	u64 downshift_1g;
 	u16 pcs_stat1;
 	u8 pcs_ber;
 	bool pcs_rx_fault;
@@ -1078,9 +1090,8 @@ static int en8811h_diag_show(struct seq_file *s, void *unused)
 	}
 	count = min_t(u64, diag->records, EN8811H_HISTORY_LEN);
 	if (view == EN8811H_ERRORS) {
-		if (diag->phy_stats)
+		if (diag->phy_stats) {
 			(void)en8811h_update_stats(diag->phydev);
-		if (diag->phy_stats)
 			seq_printf(s,
 				   "pcs_block_lock %u\npcs_high_ber %u\n"
 				   "pcs_errored_blocks %llu\npcs_ber %u\n"
@@ -1105,6 +1116,16 @@ static int en8811h_diag_show(struct seq_file *s, void *unused)
 				   diag->phy_stats->pma_tx_fault_events,
 				   diag->phy_stats->idle_errors,
 				   diag->phy_stats->read_errors);
+			seq_printf(s, "ms_fault %llu\nrx_qual_timeout %llu\n"
+				   "adv_withdrawn %llu\nfalse_2p5g %llu\n"
+				   "downshift_100m %llu\ndownshift_1g %llu\n",
+				   diag->phy_stats->ms_fault,
+				   diag->phy_stats->rx_qual_timeout,
+				   diag->phy_stats->adv_withdrawn,
+				   diag->phy_stats->false_2p5g,
+				   diag->phy_stats->downshift_100m,
+				   diag->phy_stats->downshift_1g);
+		}
 		seq_printf(s, "samples %llu\nread_errors %llu\nlink_drops %llu\noverwritten %llu\n",
 			   diag->samples, diag->read_errors, diag->link_drops,
 			   diag->records - count);
