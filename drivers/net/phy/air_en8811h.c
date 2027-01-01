@@ -1857,10 +1857,11 @@ static bool en8811h_fw_modes(struct phy_device *phydev, bool pending)
 
 /* Both cases require live 2.5G advertising. During a stalled restore
  * 1G is still missing. After fallback to 100M both modes must be back
- * with forced master selected before one last AN.
+ * and the current master/slave setting must match the status poll.
  */
 static bool en8811h_modes_match(struct phy_device *phydev, bool pending)
 {
+	u16 expected = pending ? 0 : ADVERTISE_1000FULL;
 	u16 mask = ADVERTISE_1000FULL;
 	int ctl, adv;
 
@@ -1868,10 +1869,17 @@ static bool en8811h_modes_match(struct phy_device *phydev, bool pending)
 			       phydev->advertising) || !en8811h_fw_modes(phydev, pending))
 		return false;
 
-	if (!pending)
-		mask |= CTL1000_ENABLE_MASTER | CTL1000_AS_MASTER;
+	if (!pending) {
+		mask |= CTL1000_ENABLE_MASTER;
+		if (phydev->master_slave_get == MASTER_SLAVE_CFG_MASTER_FORCE) {
+			mask |= CTL1000_AS_MASTER;
+			expected = mask;
+		} else {
+			mask |= CTL1000_PREFER_MASTER;
+		}
+	}
 	ctl = phy_read(phydev, MII_CTRL1000);
-	if (ctl < 0 || ctl == 0xffff || (ctl & mask) != (pending ? 0 : mask))
+	if (ctl < 0 || ctl == 0xffff || (ctl & mask) != expected)
 		return false;
 
 	adv = phy_read_mmd(phydev, MDIO_MMD_AN, MDIO_AN_10GBT_CTRL);
@@ -1882,9 +1890,11 @@ static int en8811h_monitor_training(struct phy_device *phydev, int status)
 {
 	struct en8811h_priv *priv = phydev->priv;
 	bool forced = phydev->master_slave_get == MASTER_SLAVE_CFG_MASTER_FORCE;
+	bool preferred = phydev->master_slave_get == MASTER_SLAVE_CFG_SLAVE_PREFERRED;
 	bool retrained = priv->retry_stage == EN8811H_RETRY_AN;
 	bool can_retry = priv->retry_stage == EN8811H_RETRY_INITIAL || retrained;
-	bool timed_out = priv->fw_wait_until && time_after_eq(jiffies, priv->fw_wait_until);
+	bool waiting = priv->fw_wait_until;
+	bool timed_out = waiting && time_after_eq(jiffies, priv->fw_wait_until);
 	bool valid = status >= 0 && status != 0xffff;
 	bool fault = valid && (status & MDIO_AN_10GBT_STAT_MS_FAULT);
 	bool c22_fault = phydev->master_slave_state == MASTER_SLAVE_STATE_ERR;
@@ -1929,12 +1939,14 @@ static int en8811h_monitor_training(struct phy_device *phydev, int status)
 	/* Finish an observed withdrawal even if the partner deadline falls
 	 * inside this window. Never refresh the deadline on a repeated poll.
 	 */
-	if (priv->fw_wait_until)
+	if (waiting)
 		seen = true;
 	if (timed_out)
 		priv->fw_wait_until = 0;
 
 	if (!phydev->link) {
+		bool pending;
+
 		priv->ready_at = 0;
 		priv->verify_until = 0;
 		if (c22_fault)
@@ -1944,8 +1956,9 @@ static int en8811h_monitor_training(struct phy_device *phydev, int status)
 		 * across NWAY_RST. If MD32 withdraws the restored mode again
 		 * before link-up, use the remaining MCU retry here.
 		 */
-		if (!forced || !can_retry ||
-		    (!seen && !fault) ||
+		if (!forced && (!preferred || !valid || fault))
+			return 0;
+		if (!can_retry || (!seen && !fault) ||
 		    !linkmode_test_bit(ETHTOOL_LINK_MODE_1000baseT_Full_BIT,
 				       phydev->advertising))
 			return 0;
@@ -1956,12 +1969,16 @@ static int en8811h_monitor_training(struct phy_device *phydev, int status)
 		if (ctl & ADVERTISE_1000FULL)
 			return 0;
 
+		pending = !fault && en8811h_fw_modes(phydev, true);
+		if (!forced && !pending)
+			return 0;
+
 		/* Count the first observation, including immediate recovery. */
-		if (!priv->fw_wait_until && !timed_out)
+		if (!waiting)
 			priv->phy_stats.adv_withdrawn++;
 
-		if (!fault && !timed_out && en8811h_fw_modes(phydev, true)) {
-			if (!priv->fw_wait_until)
+		if (pending && !timed_out) {
+			if (!waiting)
 				priv->fw_wait_until = (jiffies + 5 * HZ) ?: 1;
 			return 0;
 		}
@@ -1988,6 +2005,14 @@ static int en8811h_monitor_training(struct phy_device *phydev, int status)
 			priv->phy_stats.false_2p5g++;
 			return en8811h_recover_training(phydev, true);
 		}
+	} else if (can_retry && preferred && waiting && valid && !fault &&
+		   !c22_fault && phydev->speed == SPEED_100 &&
+		   en8811h_modes_match(phydev, false)) {
+		/* MD32 can release forced master while it restores both modes.
+		 * The 100M result still belongs to the withdrawn advertisement.
+		 */
+		priv->phy_stats.downshift_100m++;
+		return en8811h_recover_training(phydev, retrained);
 	} else if (can_retry && (forced || retrained) && seen &&
 		   (phydev->speed == SPEED_100 ||
 		    (phydev->speed == SPEED_1000 &&

@@ -57,8 +57,12 @@ Collect the interface carrier_changes delta and the time to acquire
 an address separately. A deliberate negotiation restart can add both
 a down and an up transition to carrier_changes.
 
-When MD32 saves both modes and withdraws gigabit advertising in forced
-master mode, the driver allows up to five seconds for firmware recovery.
+When MD32 saves both modes and withdraws gigabit advertising, the driver
+allows up to five seconds for firmware recovery. MD32 can switch from
+forced master to preferred slave as it restores both modes. A 100M result
+in preferred-slave mode can trigger the first retry if the driver saw
+recent 2.5G partner ability and a pending restore, then verified both
+advertisements at link-up.
 A master/slave conflict bypasses the wait. If training still falls back,
 retrain and mcu mark the two recovery attempts. After mcu, a new 100M
 link with forced master and freshly observed 2.5G partner ability can
@@ -206,9 +210,9 @@ reset on PHY rebind. One training attempt can increment several counters.
   qualification deadline without completing 400 ms of continuous receiver
   readiness. This includes links accepted at the deadline.
 * ``adv_withdrawn`` counts the first observation of a missing requested
-  1G advertisement in the forced-master link-down recovery path. The
-  firmware wait and its expiry belong to the same event. Immediate
-  recovery also counts once.
+  1G advertisement during link-down recovery. The firmware wait
+  and its expiry belong to the same event. Immediate recovery also
+  counts once.
 * ``false_2p5g`` counts the MCU retry decision for the stalled MD32
   restore described above. Both RX OK bits, partner ability and fault
   are clear in AN 7.33 while the vendor register reports a 2.5G partner.
