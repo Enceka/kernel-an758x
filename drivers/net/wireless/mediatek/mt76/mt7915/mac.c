@@ -2,6 +2,7 @@
 /* Copyright (C) 2020 MediaTek Inc. */
 
 #include <linux/etherdevice.h>
+#include <linux/if_vlan.h>
 #include <linux/netfilter/x_tables.h>
 #include <linux/timekeeping.h>
 #include "coredump.h"
@@ -357,21 +358,24 @@ mt7915_mac_fill_rx(struct mt7915_dev *dev, struct sk_buff *skb,
 
 	rxd += 6;
 	if (rxd1 & MT_RXD1_NORMAL_GROUP_4) {
-		u32 v0 = le32_to_cpu(rxd[0]);
-		u32 v2 = le32_to_cpu(rxd[2]);
+		u32 v0, v2;
 
+		if ((u8 *)(rxd + 4) - skb->data >= skb_headlen(skb))
+			return -EINVAL;
+		v0 = le32_to_cpu(rxd[0]);
+		v2 = le32_to_cpu(rxd[2]);
 		fc = cpu_to_le16(FIELD_GET(MT_RXD6_FRAME_CONTROL, v0));
 		qos_ctl = FIELD_GET(MT_RXD8_QOS_CTL, v2);
 		seq_ctrl = FIELD_GET(MT_RXD8_SEQ_CTRL, v2);
 
 		rxd += 4;
-		if ((u8 *)rxd - skb->data >= skb->len)
-			return -EINVAL;
 	}
 
 	if (rxd1 & MT_RXD1_NORMAL_GROUP_1) {
 		u8 *data = (u8 *)rxd;
 
+		if ((u8 *)(rxd + 4) - skb->data >= skb_headlen(skb))
+			return -EINVAL;
 		if (status->flag & RX_FLAG_DECRYPTED) {
 			switch (FIELD_GET(MT_RXD1_NORMAL_SEC_MODE, rxd1)) {
 			case MT_CIPHER_AES_CCMP:
@@ -396,11 +400,11 @@ mt7915_mac_fill_rx(struct mt7915_dev *dev, struct sk_buff *skb,
 			}
 		}
 		rxd += 4;
-		if ((u8 *)rxd - skb->data >= skb->len)
-			return -EINVAL;
 	}
 
 	if (rxd1 & MT_RXD1_NORMAL_GROUP_2) {
+		if ((u8 *)(rxd + 2) - skb->data >= skb_headlen(skb))
+			return -EINVAL;
 		status->timestamp = le32_to_cpu(rxd[0]);
 		status->flag |= RX_FLAG_MACTIME_START;
 
@@ -418,8 +422,6 @@ mt7915_mac_fill_rx(struct mt7915_dev *dev, struct sk_buff *skb,
 		}
 
 		rxd += 2;
-		if ((u8 *)rxd - skb->data >= skb->len)
-			return -EINVAL;
 	}
 
 	/* RXD Group 3 - P-RXV */
@@ -429,7 +431,7 @@ mt7915_mac_fill_rx(struct mt7915_dev *dev, struct sk_buff *skb,
 
 		rxv = rxd;
 		rxd += 2;
-		if ((u8 *)rxd - skb->data >= skb->len)
+		if ((u8 *)rxd - skb->data >= skb_headlen(skb))
 			return -EINVAL;
 
 		v0 = le32_to_cpu(rxv[0]);
@@ -447,7 +449,7 @@ mt7915_mac_fill_rx(struct mt7915_dev *dev, struct sk_buff *skb,
 		/* RXD Group 5 - C-RXV */
 		if (rxd1 & MT_RXD1_NORMAL_GROUP_5) {
 			rxd += 18;
-			if ((u8 *)rxd - skb->data >= skb->len)
+			if ((u8 *)rxd - skb->data >= skb_headlen(skb))
 				return -EINVAL;
 		}
 
@@ -467,6 +469,9 @@ mt7915_mac_fill_rx(struct mt7915_dev *dev, struct sk_buff *skb,
 	}
 
 	hdr_gap = (u8 *)rxd - skb->data + 2 * remove_pad;
+	if (skb_headlen(skb) < hdr_gap + (hdr_trans ? ETH_HLEN : sizeof(fc)))
+		return -EINVAL;
+
 	if (hdr_trans && ieee80211_has_morefrags(fc)) {
 		struct ieee80211_vif *vif;
 		int err;
@@ -496,44 +501,61 @@ mt7915_mac_fill_rx(struct mt7915_dev *dev, struct sk_buff *skb,
 			 * pattern did not match, or if a VLAN header was
 			 * detected.
 			 */
-			pad_start = 12;
-			if (get_unaligned_be16(skb->data + pad_start) == ETH_P_8021Q)
-				pad_start += 4;
-			else
-				pad_start = 0;
+			const struct ethhdr *eth = (void *)skb->data;
+
+			if (eth_type_vlan(eth->h_proto)) {
+				if (skb_headlen(skb) < VLAN_ETH_HLEN + 2)
+					return -EINVAL;
+				pad_start = offsetof(struct vlan_ethhdr, h_vlan_encapsulated_proto);
+			}
 		}
 
 		if (pad_start) {
+			if (skb_headlen(skb) < pad_start + 2)
+				return -EINVAL;
 			memmove(skb->data + 2, skb->data, pad_start);
 			skb_pull(skb, 2);
 		}
 	}
 
 	if (!hdr_trans) {
-		struct ieee80211_hdr *hdr;
+		struct ieee80211_hdr *hdr = mt76_skb_get_hdr(skb);
+
+		fc = hdr->frame_control;
+		if (skb_headlen(skb) < ieee80211_hdrlen(fc))
+			return -EINVAL;
 
 		if (insert_ccmp_hdr) {
 			u8 key_id = FIELD_GET(MT_RXD1_NORMAL_KEY_ID, rxd1);
 
 			mt76_insert_ccmp_hdr(skb, key_id);
+			hdr = mt76_skb_get_hdr(skb);
 		}
 
-		hdr = mt76_skb_get_hdr(skb);
-		fc = hdr->frame_control;
 		if (ieee80211_is_data_qos(fc)) {
 			seq_ctrl = le16_to_cpu(hdr->seq_ctrl);
 			qos_ctl = *ieee80211_get_qos_ctl(hdr);
-		} else if (ieee80211_is_back_req(fc) && dev->npu &&
-			   status->wcid &&
-			   skb->len >= sizeof(struct ieee80211_bar)) {
-			struct ieee80211_bar *bar = (struct ieee80211_bar *)hdr;
-			u16 ctrl = le16_to_cpu(bar->control);
-			u16 ssn = IEEE80211_SEQ_TO_SN(le16_to_cpu(bar->start_seq_num));
-			u8 tid = (ctrl & IEEE80211_BAR_CTRL_TID_INFO_MASK) >>
-				 IEEE80211_BAR_CTRL_TID_INFO_SHIFT;
+		} else if (ieee80211_is_back_req(fc)) {
+			struct ieee80211_bar *bar = (void *)hdr;
+			u16 ctrl, ssn;
+			u8 tid;
 
-			mt7915_npu_bar(dev, phy->mt76->band_idx,
-				       status->wcid->idx, tid, ssn);
+			if (skb_headlen(skb) < sizeof(*bar))
+				return -EINVAL;
+			ctrl = le16_to_cpu(bar->control);
+			if (ctrl & IEEE80211_BAR_CTRL_MULTI_TID)
+				return -EINVAL;
+
+			/* BARs from ordinary RX queues belong to the software reorder path. */
+			tid = FIELD_GET(IEEE80211_BAR_CTRL_TID_INFO_MASK, ctrl);
+			ssn = IEEE80211_SEQ_TO_SN(le16_to_cpu(bar->start_seq_num));
+			if ((q == MT_RXQ_NPU0 || q == MT_RXQ_NPU1) && msta &&
+			    msta->wcid.sta && READ_ONCE(msta->npu_authorized) &&
+			    rcu_access_pointer(msta->wcid.aggr[tid]) &&
+			    !(status->flag & (RX_FLAG_ONLY_MONITOR | RX_FLAG_FAILED_FCS_CRC |
+					      RX_FLAG_MMIC_ERROR)))
+				mt7915_npu_bar(dev, phy->mt76->band_idx,
+					       msta->wcid.idx, tid, ssn);
 		}
 	} else {
 		status->flag |= RX_FLAG_8023;
