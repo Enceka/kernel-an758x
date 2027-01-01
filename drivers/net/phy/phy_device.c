@@ -749,10 +749,39 @@ struct phy_device *phy_device_create(struct mii_bus *bus, int addr, u32 phy_id,
 }
 EXPORT_SYMBOL(phy_device_create);
 
+/* On RTL8221B a read outside the SerDes window in vendor MMD 30 can
+ * wedge MDIO after link-up. Resolve the PMA ID only if the package scan
+ * actually reaches that MMD and has not already found it.
+ */
+static bool phy_c45_skip_vend1(struct mii_bus *bus, int addr,
+			       struct phy_c45_device_ids *ids)
+{
+	u32 id = ids->device_ids[MDIO_MMD_PMAPMD];
+
+	if (id == U32_MAX) {
+		int hi, lo;
+
+		hi = mdiobus_c45_read(bus, addr, MDIO_MMD_PMAPMD, MII_PHYSID1);
+		if (hi != 0x001c)
+			return false;
+		lo = mdiobus_c45_read(bus, addr, MDIO_MMD_PMAPMD, MII_PHYSID2);
+		if (lo < 0)
+			return false;
+		id = (hi << 16) | lo;
+	}
+
+	if (id != 0x001cc848 && id != 0x001cc849 && id != 0x001cc84a)
+		return false;
+
+	ids->device_ids[MDIO_MMD_PMAPMD] = id;
+	return true;
+}
+
 /* phy_c45_probe_present - checks to see if a MMD is present in the package
  * @bus: the target MII bus
  * @prtad: PHY package address on the MII bus
  * @devad: PHY device (MMD) address
+ * @ids: IDs discovered during the package scan
  *
  * Read the MDIO_STAT2 register, and check whether a device is responding
  * at this address.
@@ -760,9 +789,13 @@ EXPORT_SYMBOL(phy_device_create);
  * Returns: negative error number on bus access error, zero if no device
  * is responding, or positive if a device is present.
  */
-static int phy_c45_probe_present(struct mii_bus *bus, int prtad, int devad)
+static int phy_c45_probe_present(struct mii_bus *bus, int prtad, int devad,
+				 struct phy_c45_device_ids *ids)
 {
 	int stat2;
+
+	if (devad == MDIO_MMD_VEND1 && phy_c45_skip_vend1(bus, prtad, ids))
+		return 0;
 
 	stat2 = mdiobus_c45_read(bus, prtad, devad, MDIO_STAT2);
 	if (stat2 < 0)
@@ -832,7 +865,7 @@ static int get_phy_c45_ids(struct mii_bus *bus, int addr,
 			 * Some PHYs (88x3310) vendor space is not IEEE802.3
 			 * compliant.
 			 */
-			ret = phy_c45_probe_present(bus, addr, i);
+			ret = phy_c45_probe_present(bus, addr, i, c45_ids);
 			if (ret < 0)
 				/* returning -ENODEV doesn't stop bus
 				 * scanning
@@ -872,7 +905,7 @@ static int get_phy_c45_ids(struct mii_bus *bus, int addr,
 			 * to ignore these if they do not contain IEEE 802.3
 			 * registers.
 			 */
-			ret = phy_c45_probe_present(bus, addr, i);
+			ret = phy_c45_probe_present(bus, addr, i, c45_ids);
 			if (ret < 0)
 				return ret;
 
