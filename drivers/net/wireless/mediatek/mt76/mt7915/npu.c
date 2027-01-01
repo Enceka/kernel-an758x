@@ -179,7 +179,7 @@ MODULE_PARM_DESC(npu_enable,
 
 static bool mt7915_npu_is_eapol(const struct sk_buff *skb)
 {
-	__be16 proto;
+	u16 proto;
 	unsigned int offset = offsetof(struct ethhdr, h_proto);
 	int i;
 
@@ -188,10 +188,9 @@ static bool mt7915_npu_is_eapol(const struct sk_buff *skb)
 
 	proto = get_unaligned_be16(skb->data + offset);
 	for (i = 0; i < 2; i++) {
-		if (proto == htons(ETH_P_PAE))
+		if (proto == ETH_P_PAE)
 			return true;
-		if (proto != htons(ETH_P_8021Q) &&
-		    proto != htons(ETH_P_8021AD))
+		if (proto != ETH_P_8021Q && proto != ETH_P_8021AD)
 			return false;
 		offset += VLAN_HLEN;
 		if (skb->len < offset + sizeof(proto))
