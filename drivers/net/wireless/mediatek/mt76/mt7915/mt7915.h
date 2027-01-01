@@ -469,7 +469,8 @@ int mt7915_npu_ba(struct mt7915_dev *dev, unsigned int band, u16 wcid,
 int mt7915_npu_bar(struct mt7915_dev *dev, unsigned int band, u16 wcid,
 		   u8 tid, u16 ssn);
 int mt7915_npu_sta_clear(struct mt7915_dev *dev, unsigned int band, u16 wcid);
-void mt7915_npu_rx_status(struct mt7915_dev *dev, struct sk_buff *skb, u32 info);
+int mt7915_npu_rx_status(struct mt7915_dev *dev, struct sk_buff *skb, u32 info,
+			 u16 hdr_gap);
 void mt7915_npu_debugfs(struct mt7915_dev *dev, struct dentry *dir);
 void mt7915_npu_restore_rings(struct mt7915_dev *dev);
 #else
@@ -525,8 +526,10 @@ static inline int mt7915_npu_sta_clear(struct mt7915_dev *dev, unsigned int band
 	return 0;
 }
 
-static inline void mt7915_npu_rx_status(struct mt7915_dev *dev, struct sk_buff *skb, u32 info)
+static inline int mt7915_npu_rx_status(struct mt7915_dev *dev, struct sk_buff *skb,
+				       u32 info, u16 hdr_gap)
 {
+	return 0;
 }
 
 static inline void mt7915_npu_debugfs(struct mt7915_dev *dev, struct dentry *dir)

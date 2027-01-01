@@ -756,17 +756,53 @@ int mt7915_npu_sta_clear(struct mt7915_dev *dev, unsigned int band, u16 wcid)
 			      wcid, GFP_KERNEL);
 }
 
+/* The 802.3 fast path requires an authorized STA and skips the 802.11
+ * duplicate and monitor filters. Restore the RXD group 4 header so even
+ * translated EAPOL reaches the control port through the normal RX path.
+ */
+static int mt7915_npu_restore_eapol(struct mt7915_sta *msta, struct sk_buff *skb,
+				    u16 hdr_gap)
+{
+	struct mt76_rx_status *status = (void *)skb->cb;
+	struct ieee80211_vif *vif;
+	struct ieee80211_hdr *hdr;
+	int err;
 
-void mt7915_npu_rx_status(struct mt7915_dev *dev, struct sk_buff *skb, u32 info)
+	if (!msta->vif)
+		return -EINVAL;
+
+	vif = container_of((void *)msta->vif, struct ieee80211_vif, drv_priv);
+	skb_push(skb, hdr_gap);
+	err = mt76_connac2_reverse_frag0_hdr_trans(vif, skb, hdr_gap);
+	if (err)
+		return err;
+
+	hdr = (void *)skb->data;
+	if (!ieee80211_is_data_present(hdr->frame_control))
+		return -EINVAL;
+	status->flag &= ~RX_FLAG_8023;
+	if (status->amsdu) {
+		if (!ieee80211_is_data_qos(hdr->frame_control))
+			return -EINVAL;
+		/* A split subframe already has its own LLC/SNAP header. */
+		*ieee80211_get_qos_ctl(hdr) &= ~IEEE80211_QOS_CTL_A_MSDU_PRESENT;
+	}
+	return 0;
+}
+
+int mt7915_npu_rx_status(struct mt7915_dev *dev, struct sk_buff *skb, u32 info,
+			 u16 hdr_gap)
 {
 	struct mt76_rx_status *status = (void *)skb->cb;
 	struct mt7915_npu *priv = dev->npu;
+	struct mt76_wcid *wcid = status->wcid;
 	struct mt7915_sta *msta;
 	u16 hash = FIELD_GET(NPU_RX_DMA_FOE_ID_MASK, info);
 	u8 reason = FIELD_GET(NPU_RX_DMA_CRSN_MASK, info);
 
-	if (!(status->flag & RX_FLAG_8023))
-		return;
+	if (status->flag & (RX_FLAG_ONLY_MONITOR | RX_FLAG_FAILED_FCS_CRC |
+			    RX_FLAG_MMIC_ERROR))
+		return -EINVAL;
 
 	/* 98K delivers reordered 802.3 frames, including split A-MSDUs. */
 	status->aggr = false;
@@ -774,30 +810,28 @@ void mt7915_npu_rx_status(struct mt7915_dev *dev, struct sk_buff *skb, u32 info)
 	atomic64_inc(&priv->ppe_reason[reason]);
 	if (hash == READ_ONCE(priv->ppe_watch_hash))
 		atomic64_inc(&priv->ppe_watch_reason[reason]);
-	if (!status->wcid ||
-	    !status->wcid->sta || !status->wcid->idx ||
-	    status->wcid->idx > MT7915_NPU_STA_MAX ||
-	    rcu_dereference(dev->mt76.wcid[status->wcid->idx]) != status->wcid)
-		return;
+	if (!wcid || !wcid->sta || !wcid->idx || mt76_wcid_ptr(dev, wcid->idx) != wcid)
+		return -EINVAL;
 
-	msta = container_of(status->wcid, struct mt7915_sta, wcid);
-	if (READ_ONCE(dev->mt76.mmio.wed.quiescing) ||
+	msta = container_of(wcid, struct mt7915_sta, wcid);
+	if (unlikely(mt7915_npu_is_eapol(skb)))
+		return mt7915_npu_restore_eapol(msta, skb, hdr_gap);
+
+	if (wcid->idx > MT7915_NPU_STA_MAX ||
+	    READ_ONCE(dev->mt76.mmio.wed.quiescing) ||
 	    !READ_ONCE(msta->npu_authorized))
-		return;
-	/* The NPU has already reordered ordinary authorized data frames. Keep
-	 * mac80211's duplicate and PN checks in the SAE/EAPOL path, where a
-	 * repeated frame can otherwise disturb the RSN state machine.
-	 */
-	if (!mt7915_npu_is_eapol(skb))
-		status->flag |= RX_FLAG_DUP_VALIDATED | RX_FLAG_PN_VALIDATED;
+		return 0;
+
+	status->flag |= RX_FLAG_DUP_VALIDATED;
+	if (status->flag & RX_FLAG_DECRYPTED)
+		status->flag |= RX_FLAG_PN_VALIDATED;
 	if (reason == PPE_CPU_REASON_HIT_UNBIND ||
 	    reason == PPE_CPU_REASON_HIT_UNBIND_RATE_REACHED) {
 		atomic64_inc(&priv->ppe_learn);
-		if (skb_headlen(skb) < ETH_HLEN)
-			return;
 		skb_set_mac_header(skb, 0);
 		airoha_ppe_dev_check_skb(priv->ppe, skb, hash, true, reason);
 	}
+	return 0;
 }
 
 static int mt7915_npu_status_show(struct seq_file *s, void *data)

@@ -1088,6 +1088,7 @@ void mt7915_npu_receive(struct mt7915_dev *dev, enum mt76_rxq_id q,
 			struct sk_buff *skb, u32 info)
 {
 	struct mt76_rx_status *status = (void *)skb->cb;
+	const u8 *rxd = skb->data;
 
 	if (le32_get_bits(*(__le32 *)skb->data, MT_RXD0_PKT_TYPE) != PKT_TYPE_NORMAL) {
 		mt7915_queue_rx_skb(&dev->mt76, q, skb, &info);
@@ -1095,14 +1096,22 @@ void mt7915_npu_receive(struct mt7915_dev *dev, enum mt76_rxq_id q,
 	}
 	if (mt7915_mac_fill_rx(dev, skb, q, &info))
 		goto drop;
-	if ((status->flag & RX_FLAG_8023) && status->amsdu) {
-		if (skb->len < ETH_HLEN || ether_addr_equal(skb->data, rfc1042_header))
+	if (status->flag & RX_FLAG_8023) {
+		if (status->amsdu) {
+			if (ether_addr_equal(skb->data, rfc1042_header))
+				goto drop;
+			if (!status->last_amsdu)
+				status->flag |= RX_FLAG_AMSDU_MORE;
+			if (!status->first_amsdu)
+				status->flag |= RX_FLAG_ALLOW_SAME_PN;
+		}
+		if (mt7915_npu_rx_status(dev, skb, info, skb->data - rxd))
 			goto drop;
+		/* 98K delivers each translated MSDU separately. */
 		status->amsdu = false;
 		status->first_amsdu = false;
 		status->last_amsdu = false;
 	}
-	mt7915_npu_rx_status(dev, skb, info);
 	mt76_rx(&dev->mt76, q, skb);
 	return;
 drop:
