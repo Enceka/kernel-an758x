@@ -86,6 +86,16 @@ u8 br_port_get_stp_state(const struct net_device *dev)
 }
 EXPORT_SYMBOL_GPL(br_port_get_stp_state);
 
+#if IS_ENABLED(CONFIG_ZTE_ZX279133_ETH)
+u8 br_port_get_stp_state_rcu(const struct net_device *dev)
+{
+	const struct net_bridge_port *port = br_port_get_rcu(dev);
+
+	return port ? READ_ONCE(port->state) : BR_STATE_DISABLED;
+}
+EXPORT_SYMBOL_GPL(br_port_get_stp_state_rcu);
+#endif
+
 /* called under bridge lock */
 struct net_bridge_port *br_get_port(struct net_bridge *br, u16 port_no)
 {

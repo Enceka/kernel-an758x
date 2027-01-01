@@ -211,6 +211,13 @@ static inline void ros_wifi_peer_learn(struct net_device *dev, struct sk_buff *s
 #endif
 
 #if IS_ENABLED(CONFIG_BRIDGE)
+#if IS_ENABLED(CONFIG_ZTE_ZX279133_ETH)
+struct notifier_block;
+int br_fdb_replay(const struct net_device *br_dev, struct notifier_block *nb);
+u8 br_port_get_stp_state_rcu(const struct net_device *dev);
+bool br_fdb_refresh_offload_rcu(const struct net_device *br_dev,
+				const unsigned char *addr, u16 vid);
+#endif
 struct net_device *br_fdb_find_port(const struct net_device *br_dev,
 				    const unsigned char *addr,
 				    __u16 vid);

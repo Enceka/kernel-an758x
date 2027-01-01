@@ -295,6 +295,30 @@ void br_fdb_refresh_rcu(const struct net_device *dev, int br_ifindex, const u8 *
 }
 EXPORT_SYMBOL_GPL(br_fdb_refresh_rcu);
 
+#if IS_ENABLED(CONFIG_ZTE_ZX279133_ETH)
+/* Refresh an active NPPT entry in its bridge VLAN without relearning it. */
+bool br_fdb_refresh_offload_rcu(const struct net_device *br_dev,
+				const unsigned char *addr, u16 vid)
+{
+	const struct net_bridge_port *dst;
+	struct net_bridge_fdb_entry *f;
+
+	if (!br_dev || !netif_is_bridge_master(br_dev))
+		return false;
+	f = br_fdb_find_rcu(netdev_priv(br_dev), addr, br_vlan_enabled(br_dev) ? vid : 0);
+	if (!f || !test_bit(BR_FDB_DYNAMIC_LEARNED, &f->flags) ||
+	    test_bit(BR_FDB_LOCAL, &f->flags) || test_bit(BR_FDB_STATIC, &f->flags) ||
+	    test_bit(BR_FDB_LOCKED, &f->flags) || test_bit(BR_FDB_ADDED_BY_EXT_LEARN, &f->flags))
+		return false;
+	dst = br_fdb_dst_port(f);
+	if (!dst || READ_ONCE(dst->state) != BR_STATE_FORWARDING)
+		return false;
+	WRITE_ONCE(f->updated, jiffies);
+	return true;
+}
+EXPORT_SYMBOL_GPL(br_fdb_refresh_offload_rcu);
+#endif
+
 struct net_bridge_fdb_entry *br_fdb_find_rcu(struct net_bridge *br,
 					     const unsigned char *addr,
 					     __u16 vid)

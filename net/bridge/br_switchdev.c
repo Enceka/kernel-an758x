@@ -362,6 +362,15 @@ br_switchdev_fdb_replay(const struct net_device *br_dev, const void *ctx,
 	return err;
 }
 
+#if IS_ENABLED(CONFIG_ZTE_ZX279133_ETH)
+int br_fdb_replay(const struct net_device *br_dev, struct notifier_block *nb)
+{
+	ASSERT_RTNL();
+	return br_switchdev_fdb_replay(br_dev, nb, true, nb);
+}
+EXPORT_SYMBOL_GPL(br_fdb_replay);
+#endif
+
 static int br_switchdev_vlan_attr_replay(struct net_device *br_dev,
 					 const void *ctx,
 					 struct notifier_block *nb,
