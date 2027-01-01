@@ -971,9 +971,6 @@ int sta_info_destroy_addr(struct ieee80211_sub_if_data *sdata,
 			  const u8 *addr);
 int sta_info_destroy_addr_bss(struct ieee80211_sub_if_data *sdata,
 			      const u8 *addr);
-#ifdef CONFIG_ROUTEROS_COMPAT
-void sta_info_auth_activity(struct sta_info *sta);
-#endif
 
 void sta_info_recalc_tim(struct sta_info *sta);
 

@@ -1044,16 +1044,6 @@ static void sta_info_update_auth_timeout(struct sta_info *sta)
 	else
 		wiphy_delayed_work_cancel(wiphy, &sta->auth_timeout);
 }
-
-void sta_info_auth_activity(struct sta_info *sta)
-{
-	if (sta->removed || !test_sta_flag(sta, WLAN_STA_INSERTED) ||
-	    !sta_info_pending_auth(sta))
-		return;
-
-	wiphy_delayed_work_queue(sta->local->hw.wiphy, &sta->auth_timeout,
-				 30 * HZ);
-}
 #endif
 
 static int sta_info_insert_finish(struct sta_info *sta) __acquires(RCU)

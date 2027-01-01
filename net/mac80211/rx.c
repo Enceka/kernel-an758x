@@ -4008,6 +4008,8 @@ static void ieee80211_rx_sae_retry(struct ieee80211_rx_data *rx)
 	    rx->sdata->vif.type != NL80211_IFTYPE_AP || rx->sdata->vif.valid_links ||
 	    sta->sta.mlo || !sta->sta.aid ||
 	    !test_sta_flag(sta, WLAN_STA_INSERTED) ||
+	    !test_sta_flag(sta, WLAN_STA_AUTHORIZED) ||
+	    !test_sta_flag(sta, WLAN_STA_MFP) ||
 	    rx->skb->len < offsetof(struct ieee80211_mgmt, u.auth.variable) + 2 ||
 	    mgmt->u.auth.auth_alg != cpu_to_le16(WLAN_AUTH_SAE) ||
 	    mgmt->u.auth.auth_transaction != cpu_to_le16(1) ||
@@ -4016,11 +4018,6 @@ static void ieee80211_rx_sae_retry(struct ieee80211_rx_data *rx)
 	     mgmt->u.auth.status_code != cpu_to_le16(WLAN_STATUS_SAE_PK)) ||
 	    !ether_addr_equal(mgmt->da, rx->sdata->vif.addr) ||
 	    !ether_addr_equal(mgmt->bssid, rx->sdata->vif.addr))
-		return;
-
-	sta_info_auth_activity(sta);
-	if (!test_sta_flag(sta, WLAN_STA_AUTHORIZED) ||
-	    !test_sta_flag(sta, WLAN_STA_MFP))
 		return;
 
 	key = rcu_dereference(sta->ptk[sta->ptk_idx]);
