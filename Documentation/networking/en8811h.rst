@@ -144,10 +144,12 @@ at another speed, suspended, or when a BUCKPBUS read fails.
 PHY statistics
 --------------
 
-The driver implements the PHY statistics callbacks used by ethtool. The
-standard ``SymbolErrorDuringCarrier`` value includes the accumulated PCS
-errored-block and Clause 22 idle-error counters. ``RxErrors`` additionally
-includes RX fault events, while ``TxErrors`` includes TX fault events.
+The standard ``SymbolErrorDuringCarrier`` statistic reports the accumulated
+Clause 22 idle-error count. PCS errored blocks and PCS/PMA fault transitions
+have separate private counters. The driver leaves the standard RX and TX
+frame-error counters unset because the hardware samples count blocks and
+status changes. The ``pcs_fault_raw`` field in ``error_counters`` reports the
+last valid register 3.8 value for comparison with the loss snapshots.
 
 The status poll reads Clause 22 register 10 once for master/slave resolution,
 partner abilities and idle errors. The low eight bits contribute once to

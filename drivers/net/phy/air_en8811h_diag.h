@@ -79,6 +79,7 @@ struct en8811h_phy_stats {
 	u64 downshift_1g;
 	int idle_sample;
 	u16 pcs_stat1;
+	u16 pcs_fault_raw;
 	u8 pcs_ber;
 	bool pcs_rx_fault;
 	bool pcs_tx_fault;
@@ -1151,6 +1152,9 @@ static int en8811h_diag_show(struct seq_file *s, void *unused)
 				   diag->phy_stats->pma_tx_fault_events,
 				   diag->phy_stats->idle_errors,
 				   diag->phy_stats->read_errors);
+			if (diag->phy_stats->pcs_valid)
+				seq_printf(s, "pcs_fault_raw 0x%04x\n",
+					   diag->phy_stats->pcs_fault_raw);
 			seq_printf(s, "ms_fault %llu\nrx_qual_timeout %llu\n"
 				   "adv_withdrawn %llu\nfalse_2p5g %llu\n"
 				   "downshift_100m %llu\ndownshift_1g %llu\n",

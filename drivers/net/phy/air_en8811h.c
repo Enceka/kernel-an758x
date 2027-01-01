@@ -2261,6 +2261,7 @@ static void en8811h_collect_stats(struct phy_device *phydev,
 			stats->pcs_rx_fault_events++;
 		if (stats->pcs_valid && tx && !stats->pcs_tx_fault)
 			stats->pcs_tx_fault_events++;
+		stats->pcs_fault_raw = sample->pcs_fault;
 		stats->pcs_rx_fault = rx;
 		stats->pcs_tx_fault = tx;
 		stats->pcs_valid = true;
@@ -2294,17 +2295,11 @@ static void en8811h_get_phy_stats(struct phy_device *phydev,
 {
 	struct en8811h_phy_stats *phy_stats =
 		&((struct en8811h_priv *)phydev->priv)->phy_stats;
-	u64 rx_errors, tx_errors;
 
 	(void)en8811h_update_stats(phydev);
 
-	rx_errors = phy_stats->pcs_errored_blocks + phy_stats->idle_errors +
-		    phy_stats->pcs_rx_fault_events + phy_stats->pma_rx_fault_events;
-	tx_errors = phy_stats->pcs_tx_fault_events + phy_stats->pma_tx_fault_events;
-	eth_stats->SymbolErrorDuringCarrier =
-		phy_stats->pcs_errored_blocks + phy_stats->idle_errors;
-	stats->rx_errors = rx_errors;
-	stats->tx_errors = tx_errors;
+	/* PCS blocks and fault transitions have no one-to-one frame mapping. */
+	eth_stats->SymbolErrorDuringCarrier = phy_stats->idle_errors;
 }
 
 static const char * const en8811h_stat_names[EN8811H_STAT_COUNT] = {
