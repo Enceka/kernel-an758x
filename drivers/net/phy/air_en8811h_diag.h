@@ -15,6 +15,44 @@ struct en8811h_diag;
 #define EN8811H_MSE_REG_D		0x080a64
 #define EN8811H_MSE_REG_COUNT		4
 
+#define EN8811H_PCS_STAT1_HI_BER	BIT(1)
+#define EN8811H_IDLE_ERROR_MASK		GENMASK(7, 0)
+
+enum en8811h_phy_stat_index {
+	EN8811H_STAT_PCS_BLOCK_LOCK,
+	EN8811H_STAT_PCS_HIGH_BER,
+	EN8811H_STAT_PCS_ERRORED_BLOCKS,
+	EN8811H_STAT_PCS_BER,
+	EN8811H_STAT_PCS_RX_FAULT_EVENTS,
+	EN8811H_STAT_PCS_TX_FAULT_EVENTS,
+	EN8811H_STAT_PMA_RX_FAULT_EVENTS,
+	EN8811H_STAT_PMA_TX_FAULT_EVENTS,
+	EN8811H_STAT_IDLE_ERRORS,
+	EN8811H_STAT_READ_ERRORS,
+	EN8811H_STAT_PCS_RX_FAULT,
+	EN8811H_STAT_PCS_TX_FAULT,
+	EN8811H_STAT_PMA_RX_FAULT,
+	EN8811H_STAT_PMA_TX_FAULT,
+	EN8811H_STAT_COUNT,
+};
+
+struct en8811h_phy_stats {
+	u64 pcs_errored_blocks;
+	u64 idle_errors;
+	u64 pcs_rx_fault_events;
+	u64 pcs_tx_fault_events;
+	u64 pma_rx_fault_events;
+	u64 pma_tx_fault_events;
+	u64 read_errors;
+	u16 pcs_stat1;
+	u8 pcs_ber;
+	bool pcs_rx_fault;
+	bool pcs_tx_fault;
+	bool pma_rx_fault;
+	bool pma_tx_fault;
+	bool fault_valid;
+};
+
 static const u32 en8811h_mse_regs[EN8811H_MSE_REG_COUNT] = {
 	EN8811H_MSE_REG_A, EN8811H_MSE_REG_B,
 	EN8811H_MSE_REG_C, EN8811H_MSE_REG_D,
@@ -185,6 +223,7 @@ struct en8811h_pair_sample {
 
 struct en8811h_diag {
 	struct phy_device *phydev;
+	struct en8811h_phy_stats *phy_stats;
 	struct dentry *dir;
 	int id;
 	u32 fw_version;
@@ -836,6 +875,33 @@ static int en8811h_diag_show(struct seq_file *s, void *unused)
 	}
 	count = min_t(u64, diag->records, EN8811H_HISTORY_LEN);
 	if (view == EN8811H_ERRORS) {
+		if (diag->phy_stats)
+			(void)en8811h_update_stats(diag->phydev);
+		if (diag->phy_stats)
+			seq_printf(s,
+				   "pcs_block_lock %u\npcs_high_ber %u\n"
+				   "pcs_errored_blocks %llu\npcs_ber %u\n"
+				   "pcs_rx_fault %u\npcs_tx_fault %u\n"
+				   "pma_rx_fault %u\npma_tx_fault %u\n"
+				   "pcs_rx_fault_events %llu\n"
+				   "pcs_tx_fault_events %llu\n"
+				   "pma_rx_fault_events %llu\n"
+				   "pma_tx_fault_events %llu\n"
+				   "idle_errors %llu\nphy_stats_read_errors %llu\n",
+				   !!(diag->phy_stats->pcs_stat1 & MDIO_PCS_10GBRT_STAT1_BLKLK),
+				   !!(diag->phy_stats->pcs_stat1 & EN8811H_PCS_STAT1_HI_BER),
+				   diag->phy_stats->pcs_errored_blocks,
+				   diag->phy_stats->pcs_ber,
+				   diag->phy_stats->pcs_rx_fault,
+				   diag->phy_stats->pcs_tx_fault,
+				   diag->phy_stats->pma_rx_fault,
+				   diag->phy_stats->pma_tx_fault,
+				   diag->phy_stats->pcs_rx_fault_events,
+				   diag->phy_stats->pcs_tx_fault_events,
+				   diag->phy_stats->pma_rx_fault_events,
+				   diag->phy_stats->pma_tx_fault_events,
+				   diag->phy_stats->idle_errors,
+				   diag->phy_stats->read_errors);
 		seq_printf(s, "samples %llu\nread_errors %llu\nlink_drops %llu\noverwritten %llu\n",
 			   diag->samples, diag->read_errors, diag->link_drops,
 			   diag->records - count);

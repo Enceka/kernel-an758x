@@ -141,6 +141,27 @@ values. The callback returns a negative errno while the link is unstable,
 at another speed, suspended, or when a BUCKPBUS read fails.
 
 
+PHY statistics
+--------------
+
+The driver implements the PHY statistics callbacks used by ethtool. The
+standard ``SymbolErrorDuringCarrier`` value includes the accumulated PCS
+errored-block and Clause 22 idle-error counters. ``RxErrors`` additionally
+includes RX fault events, while ``TxErrors`` includes TX fault events.
+
+The named PHY statistics include the current PCS block-lock and high-BER
+states, the PCS errored-block accumulator, the current PCS BER field, PCS and
+PMA RX/TX fault event counters, the Clause 22 idle-error accumulator, current
+fault states, and PHY statistics read errors. PCS errored-block and idle-error
+values are accumulated in private 64-bit counters across narrow hardware
+counter reads. The first successful fault sample establishes the state
+baseline without creating a spurious event.
+
+The ``error_counters`` debugfs file contains the same read-only summary. A
+failed register read increments ``phy_stats_read_errors`` and leaves the last
+valid state and accumulated counters unchanged.
+
+
 MD32 diagnostics
 ----------------
 

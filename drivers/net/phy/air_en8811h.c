@@ -27,6 +27,8 @@
 
 #include "air_phy_lib.h"
 
+static int en8811h_update_stats(struct phy_device *phydev);
+
 #define EN8811H_PHY_ID		0x03a2a411
 #define AN8811HB_PHY_ID		0xc0ff04a0
 
@@ -247,6 +249,7 @@ struct en8811h_cable {
 
 struct en8811h_priv {
 	struct en8811h_diag	*diag;
+	struct en8811h_phy_stats phy_stats;
 	struct en8811h_cable	cable;
 	unsigned long		fast_poll_until;
 	unsigned long		verify_until;
@@ -1321,6 +1324,8 @@ static int en8811h_probe(struct phy_device *phydev)
 		return ret;
 
 	priv->diag = en8811h_diag_init(phydev, priv->firmware_version);
+	if (priv->diag)
+		priv->diag->phy_stats = &priv->phy_stats;
 	en8811h_cable_debugfs(priv);
 	return 0;
 }
@@ -2156,6 +2161,176 @@ static int en8811h_suspend(struct phy_device *phydev)
 	return genphy_suspend(phydev);
 }
 
+static int en8811h_stats_read_mmd(struct phy_device *phydev, int devad,
+				  u16 regnum)
+{
+	int ret;
+
+	ret = __phy_read_mmd(phydev, devad, regnum);
+	if (ret < 0)
+		return ret;
+	if (ret == U16_MAX)
+		return -EIO;
+
+	return ret;
+}
+
+static int en8811h_update_stats(struct phy_device *phydev)
+{
+	struct en8811h_priv *priv = phydev->priv;
+	struct en8811h_phy_stats *stats = &priv->phy_stats;
+	bool pcs_rx_fault = stats->pcs_rx_fault;
+	bool pcs_tx_fault = stats->pcs_tx_fault;
+	bool pma_rx_fault = stats->pma_rx_fault;
+	bool pma_tx_fault = stats->pma_tx_fault;
+	int ret, first_error = 0;
+
+	lockdep_assert_held(&phydev->lock);
+
+	ret = en8811h_stats_read_mmd(phydev, MDIO_MMD_PCS,
+				     MDIO_PCS_10GBRT_STAT1);
+	if (ret < 0) {
+		stats->read_errors++;
+		first_error = ret;
+	} else {
+		stats->pcs_stat1 = ret;
+	}
+
+	ret = en8811h_stats_read_mmd(phydev, MDIO_MMD_PCS,
+				     MDIO_PCS_10GBRT_STAT2);
+	if (ret < 0) {
+		stats->read_errors++;
+		if (!first_error)
+			first_error = ret;
+	} else {
+		stats->pcs_errored_blocks += FIELD_GET(MDIO_PCS_10GBRT_STAT2_ERR,
+						       ret);
+		stats->pcs_ber = FIELD_GET(MDIO_PCS_10GBRT_STAT2_BER, ret);
+	}
+
+	ret = en8811h_stats_read_mmd(phydev, MDIO_MMD_PCS, MDIO_STAT2);
+	if (ret < 0) {
+		stats->read_errors++;
+		if (!first_error)
+			first_error = ret;
+	} else {
+		pcs_rx_fault = ret & MDIO_STAT2_RXFAULT;
+		pcs_tx_fault = ret & MDIO_STAT2_TXFAULT;
+	}
+
+	ret = en8811h_stats_read_mmd(phydev, MDIO_MMD_PMAPMD, MDIO_STAT2);
+	if (ret < 0) {
+		stats->read_errors++;
+		if (!first_error)
+			first_error = ret;
+	} else {
+		pma_rx_fault = ret & MDIO_STAT2_RXFAULT;
+		pma_tx_fault = ret & MDIO_STAT2_TXFAULT;
+	}
+
+	if (stats->fault_valid) {
+		if (pcs_rx_fault && !stats->pcs_rx_fault)
+			stats->pcs_rx_fault_events++;
+		if (pcs_tx_fault && !stats->pcs_tx_fault)
+			stats->pcs_tx_fault_events++;
+		if (pma_rx_fault && !stats->pma_rx_fault)
+			stats->pma_rx_fault_events++;
+		if (pma_tx_fault && !stats->pma_tx_fault)
+			stats->pma_tx_fault_events++;
+	}
+	if (!first_error || stats->fault_valid) {
+		stats->pcs_rx_fault = pcs_rx_fault;
+		stats->pcs_tx_fault = pcs_tx_fault;
+		stats->pma_rx_fault = pma_rx_fault;
+		stats->pma_tx_fault = pma_tx_fault;
+		stats->fault_valid = true;
+	}
+
+	ret = __phy_read(phydev, MII_STAT1000);
+	if (ret < 0 || ret == U16_MAX) {
+		stats->read_errors++;
+		if (!first_error)
+			first_error = ret < 0 ? ret : -EIO;
+	} else {
+		stats->idle_errors += FIELD_GET(EN8811H_IDLE_ERROR_MASK, ret);
+	}
+
+	return first_error;
+}
+
+static void en8811h_get_phy_stats(struct phy_device *phydev,
+				  struct ethtool_eth_phy_stats *eth_stats,
+				  struct ethtool_phy_stats *stats)
+{
+	struct en8811h_phy_stats *phy_stats =
+		&((struct en8811h_priv *)phydev->priv)->phy_stats;
+	u64 rx_errors, tx_errors;
+
+	(void)en8811h_update_stats(phydev);
+
+	rx_errors = phy_stats->pcs_errored_blocks + phy_stats->idle_errors +
+		    phy_stats->pcs_rx_fault_events + phy_stats->pma_rx_fault_events;
+	tx_errors = phy_stats->pcs_tx_fault_events + phy_stats->pma_tx_fault_events;
+	eth_stats->SymbolErrorDuringCarrier =
+		phy_stats->pcs_errored_blocks + phy_stats->idle_errors;
+	stats->rx_errors = rx_errors;
+	stats->tx_errors = tx_errors;
+}
+
+static const char * const en8811h_stat_names[EN8811H_STAT_COUNT] = {
+	[EN8811H_STAT_PCS_BLOCK_LOCK] = "pcs_block_lock",
+	[EN8811H_STAT_PCS_HIGH_BER] = "pcs_high_ber",
+	[EN8811H_STAT_PCS_ERRORED_BLOCKS] = "pcs_errored_blocks",
+	[EN8811H_STAT_PCS_BER] = "pcs_ber",
+	[EN8811H_STAT_PCS_RX_FAULT_EVENTS] = "pcs_rx_fault_events",
+	[EN8811H_STAT_PCS_TX_FAULT_EVENTS] = "pcs_tx_fault_events",
+	[EN8811H_STAT_PMA_RX_FAULT_EVENTS] = "pma_rx_fault_events",
+	[EN8811H_STAT_PMA_TX_FAULT_EVENTS] = "pma_tx_fault_events",
+	[EN8811H_STAT_IDLE_ERRORS] = "idle_errors",
+	[EN8811H_STAT_READ_ERRORS] = "phy_stats_read_errors",
+	[EN8811H_STAT_PCS_RX_FAULT] = "pcs_rx_fault",
+	[EN8811H_STAT_PCS_TX_FAULT] = "pcs_tx_fault",
+	[EN8811H_STAT_PMA_RX_FAULT] = "pma_rx_fault",
+	[EN8811H_STAT_PMA_TX_FAULT] = "pma_tx_fault",
+};
+
+static int en8811h_get_sset_count(struct phy_device *phydev)
+{
+	return ARRAY_SIZE(en8811h_stat_names);
+}
+
+static void en8811h_get_strings(struct phy_device *phydev, u8 *data)
+{
+	for (unsigned int i = 0; i < ARRAY_SIZE(en8811h_stat_names); i++)
+		strscpy(data + i * ETH_GSTRING_LEN, en8811h_stat_names[i],
+			ETH_GSTRING_LEN);
+}
+
+static void en8811h_get_stats(struct phy_device *phydev,
+			      struct ethtool_stats *stats, u64 *data)
+{
+	struct en8811h_phy_stats *phy_stats =
+		&((struct en8811h_priv *)phydev->priv)->phy_stats;
+
+	(void)en8811h_update_stats(phydev);
+	data[EN8811H_STAT_PCS_BLOCK_LOCK] =
+		!!(phy_stats->pcs_stat1 & MDIO_PCS_10GBRT_STAT1_BLKLK);
+	data[EN8811H_STAT_PCS_HIGH_BER] =
+		!!(phy_stats->pcs_stat1 & EN8811H_PCS_STAT1_HI_BER);
+	data[EN8811H_STAT_PCS_ERRORED_BLOCKS] = phy_stats->pcs_errored_blocks;
+	data[EN8811H_STAT_PCS_BER] = phy_stats->pcs_ber;
+	data[EN8811H_STAT_PCS_RX_FAULT_EVENTS] = phy_stats->pcs_rx_fault_events;
+	data[EN8811H_STAT_PCS_TX_FAULT_EVENTS] = phy_stats->pcs_tx_fault_events;
+	data[EN8811H_STAT_PMA_RX_FAULT_EVENTS] = phy_stats->pma_rx_fault_events;
+	data[EN8811H_STAT_PMA_TX_FAULT_EVENTS] = phy_stats->pma_tx_fault_events;
+	data[EN8811H_STAT_IDLE_ERRORS] = phy_stats->idle_errors;
+	data[EN8811H_STAT_READ_ERRORS] = phy_stats->read_errors;
+	data[EN8811H_STAT_PCS_RX_FAULT] = phy_stats->pcs_rx_fault;
+	data[EN8811H_STAT_PCS_TX_FAULT] = phy_stats->pcs_tx_fault;
+	data[EN8811H_STAT_PMA_RX_FAULT] = phy_stats->pma_rx_fault;
+	data[EN8811H_STAT_PMA_TX_FAULT] = phy_stats->pma_tx_fault;
+}
+
 static int en8811h_get_mse_capability(struct phy_device *phydev,
 				      struct phy_mse_capability *cap)
 {
@@ -2237,6 +2412,11 @@ static struct phy_driver en8811h_driver[] = {
 	.get_rate_matching	= en8811h_get_rate_matching,
 	.config_aneg		= en8811h_config_aneg,
 	.read_status		= en8811h_read_status,
+	.update_stats		= en8811h_update_stats,
+	.get_phy_stats		= en8811h_get_phy_stats,
+	.get_sset_count		= en8811h_get_sset_count,
+	.get_strings		= en8811h_get_strings,
+	.get_stats		= en8811h_get_stats,
 	.get_mse_capability	= en8811h_get_mse_capability,
 	.get_mse_snapshot	= en8811h_get_mse_snapshot,
 	.resume			= en8811h_resume,
