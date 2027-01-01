@@ -12,6 +12,16 @@ maintainers:
 allOf:
   - $ref: nand-chip.yaml#
   - $ref: /schemas/spi/spi-peripheral-props.yaml#
+  - if:
+      required: [partitions-only]
+    then:
+      required: [partitions]
+      properties:
+        partitions:
+          properties:
+            compatible:
+              contains:
+                const: fixed-partitions
 
 properties:
   compatible:
@@ -20,6 +30,10 @@ properties:
   reg:
     description: Encode the chip-select line on the SPI bus
     maxItems: 1
+
+  partitions-only:
+    type: boolean
+    description: Expose only the fixed partition map, including its write protections.
 
 required:
   - compatible

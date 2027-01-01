@@ -1113,8 +1113,8 @@ err:
  *   is used, see 'parse_mtd_partitions()' for more information). If none are
  *   found this functions tries to fallback to information specified in
  *   @parts/@nr_parts.
- * * If no partitions were found this function just registers the MTD device
- *   @mtd and exits.
+ * * If no partitions were found, register @mtd itself unless firmware
+ *   requires fixed partitions with the partitions-only property.
  *
  * Returns zero in case of success and a negative error code in case of failure.
  */
@@ -1123,7 +1123,22 @@ int mtd_device_parse_register(struct mtd_info *mtd, const char * const *types,
 			      const struct mtd_partition *parts,
 			      int nr_parts)
 {
+	struct device_node *np = mtd_get_of_node(mtd);
+	bool partitions_only = of_property_read_bool(np, "partitions-only");
 	int ret, err;
+
+	/* A writable master would bypass the factory partition protections. */
+	if (partitions_only) {
+		static const char * const ofpart[] = { "ofpart", NULL };
+		struct device_node *map __free(device_node) =
+			of_get_child_by_name(np, "partitions");
+
+		if (IS_ENABLED(CONFIG_MTD_PARTITIONED_MASTER))
+			return -EOPNOTSUPP;
+		if (!of_device_is_compatible(map, "fixed-partitions"))
+			return -EINVAL;
+		types = ofpart;
+	}
 
 	mtd_set_dev_defaults(mtd);
 
@@ -1145,6 +1160,10 @@ int mtd_device_parse_register(struct mtd_info *mtd, const char * const *types,
 
 	/* Prefer parsed partitions over driver-provided fallback */
 	ret = parse_mtd_partitions(mtd, types, parser_data);
+	if (partitions_only && ret <= 0) {
+		ret = ret ?: -ENODATA;
+		goto out;
+	}
 	if (ret == -EPROBE_DEFER)
 		goto out;
 
