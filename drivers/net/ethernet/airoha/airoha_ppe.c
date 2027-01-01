@@ -1520,9 +1520,15 @@ static int airoha_bridge_slot(struct airoha_ppe *ppe)
 		if (time_after_eq(jiffies, e->bridge_expires) &&
 		    airoha_bridge_reap(ppe, i, false))
 			return i;
-		if (e->hash == 0xffff &&
-		    (oldest < 0 || time_before(e->bridge_expires,
-					      ppe->bridge[oldest]->bridge_expires)))
+		/* Replacing a hot waiter loses its full-table retry marker.
+		 * Keep it until a meter is released, and let reserved flows
+		 * finish relearning their wired hash before considering eviction.
+		 */
+		if (e->hash != 0xffff || e->ifc_attempted ||
+		    e->ifc_full_seq == ppe->ifc_release_seq)
+			continue;
+		if (oldest < 0 ||
+		    time_before(e->bridge_expires, ppe->bridge[oldest]->bridge_expires))
 			oldest = i;
 	}
 	if (oldest >= 0)
