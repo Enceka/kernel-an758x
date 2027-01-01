@@ -997,7 +997,9 @@ static void airoha_ifc_disable(struct airoha_ppe *ppe, int i)
 	airoha_ifc_poll(ppe, i);
 	ppe->ifc[i].active = false;
 	ppe->ifc[i].owner = err ? ERR_PTR(err) : NULL;
-	if (err) {
+	if (!err) {
+		ppe->ifc_release_seq++;
+	} else {
 		ppe->errors.ifc_release_errors++;
 		if (!timer_pending(&ppe->bridge_gc))
 			mod_timer(&ppe->bridge_gc, jiffies + HZ);
@@ -1011,7 +1013,7 @@ static void airoha_ifc_release(struct airoha_ppe *ppe,
 
 	lockdep_assert_held(&ppe_lock);
 	e->ifc_attempted = false;
-	e->ifc_retry_at = 0;
+	e->ifc_full_seq = 0;
 	if (!ppe->ifc_enabled)
 		return;
 
@@ -1054,8 +1056,11 @@ static int airoha_ifc_bind(struct airoha_ppe *ppe,
 		return 0;
 	if (e->ifc_attempted)
 		return 0;
-	if (time_before(jiffies, e->ifc_retry_at))
-		return -EAGAIN;
+	/* Only a successful disable can make a full table available again.
+	 * Leave the other UNBIND probe budget intact while waiting.
+	 */
+	if (e->ifc_full_seq == ppe->ifc_release_seq)
+		return -EBUSY;
 	e->ifc_attempted = true;
 	if (!ppe->ifc_enabled)
 		return -EOPNOTSUPP;
@@ -1065,7 +1070,7 @@ static int airoha_ifc_bind(struct airoha_ppe *ppe,
 			break;
 	if (group == ARRAY_SIZE(ppe->ifc)) {
 		e->ifc_attempted = false;
-		e->ifc_retry_at = jiffies + HZ;
+		e->ifc_full_seq = ppe->ifc_release_seq;
 		return -ENOSPC;
 	}
 
@@ -1355,6 +1360,8 @@ static void airoha_ppe_foe_insert_entry(struct airoha_ppe *ppe,
 		if (e->hash == 0xffff) {
 			int err = airoha_ifc_reserve(ppe, e, rx_wlan);
 
+			if (err == -ENOSPC || err == -EBUSY)
+				return;
 			if (err == -EAGAIN) {
 				/* Drain in-flight hits for the old hash across
 				 * both ordinary and rate-reached callbacks.
@@ -3010,6 +3017,8 @@ int airoha_ppe_init(struct airoha_eth *eth)
 	if (err)
 		goto error_flow_table_destroy;
 
+	/* Zero identifies a flow that has never seen a full IFC table. */
+	ppe->ifc_release_seq = 1;
 	timer_setup(&ppe->bridge_gc, airoha_bridge_gc, 0);
 	err = airoha_ppe_debugfs_init(ppe);
 	if (err)

@@ -548,7 +548,7 @@ struct airoha_flow_table_entry {
 	bool rx_wlan;
 	bool wifi_peer;
 	bool ifc_attempted;
-	unsigned long ifc_retry_at;
+	u64 ifc_full_seq;
 	u32 bind_id;
 	int ingress_ifindex;
 	int egress_ifindex;
@@ -792,6 +792,7 @@ struct airoha_ppe {
 		unsigned long relearn_until;
 		bool active;
 	} ifc[32];
+	u64 ifc_release_seq;
 	u64 hw_bytes;
 	u64 hw_packets;
 	/* Bridge leases can outlive their IFC assignment. */
