@@ -198,7 +198,7 @@ static bool mt7915_npu_is_eapol(const struct sk_buff *skb)
 		proto = get_unaligned_be16(skb->data + offset);
 	}
 
-	return proto == htons(ETH_P_PAE);
+	return proto == ETH_P_PAE;
 }
 
 static bool npu_fast_flag = true;
