@@ -364,7 +364,7 @@ static int en8811h_cable_open(struct inode *inode, struct file *file)
 	return single_open(file, en8811h_cable_show, inode->i_private);
 }
 
-/* PonROS images without ethtool use the same phylib test and lifecycle.
+/* ONUTik images without ethtool use the same phylib test and lifecycle.
  * Unbind can hold RTNL or the device lock while draining debugfs users.
  */
 static ssize_t en8811h_cable_write(struct file *file, const char __user *buf,
