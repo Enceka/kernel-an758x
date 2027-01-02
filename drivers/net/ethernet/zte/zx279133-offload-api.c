@@ -682,7 +682,7 @@ zx279133_flow_dev_vlan_port(struct zx279133_eth *eth, struct net_device *dev,
 	wan_vports = READ_ONCE(eth->lan_wan_vports);
 	if (eth->multi_port_mode) {
 		struct net_device *base_dev = NULL;
-		unsigned long wan_mask = READ_ONCE(eth->multi_wan_ports);
+		unsigned long wan_mask = zx279133_multi_wan_mask(eth);
 		u8 pon_port = zx279133_pon_hw_port(eth);
 		u8 active_wan = READ_ONCE(eth->hardware_prepared) ?
 				READ_ONCE(eth->active_global_wan_port) :
@@ -1473,6 +1473,7 @@ static int zx279133_vlan_config_apply(struct zte_nppt *np,
 	} *changes;
 	DECLARE_BITMAP(changed, VLAN_N_VID);
 	struct zx279133_eth *eth = np->eth;
+	struct zte_nppt_vlan_row board;
 	unsigned int count, n = 0, attempted = 0;
 	unsigned long vid;
 	int ret = 0;
@@ -2663,7 +2664,7 @@ static void zx279133_l2br_discover_slots(
 	if (!eth || !eth->multi_port_mode || !READ_ONCE(eth->vid_key_active))
 		return;
 
-	wan_mask = READ_ONCE(eth->multi_wan_ports);
+	wan_mask = zx279133_multi_wan_mask(eth);
 	pon_ndev = eth->has_pon_port ? READ_ONCE(eth->pon_ndev) : NULL;
 	info_hook = eth->has_pon_port ? READ_ONCE(zx279133_pon_l2br_info_hook) :
 					NULL;
@@ -3388,10 +3389,6 @@ static struct zte_nppt_vlan *zte_nppt_vlan_find(struct zte_nppt *np, u16 vid)
 
 struct zte_nppt_vlan *zte_nppt_vlan_get(struct zte_nppt *np, u16 vid)
 {
-	/* Board VID0 words observed and packet-tested in R12/R16. */
-	static const struct zte_nppt_vlan_row board = {
-		.words = { 4290772992U, 65535, 4294967295U, 16383 },
-	};
 	struct zte_nppt_vlan_row base, check;
 	struct zte_nppt_vlan *v;
 	int ret = zte_nppt_native_ready(np);
@@ -3643,7 +3640,7 @@ static void zx279133_collect_active_wan_ports(struct zx279133_eth *eth,
 	req->has_pon_port = eth->has_pon_port ? 1U : 0U;
 
 	if (eth->multi_port_mode) {
-		unsigned long wan_mask = READ_ONCE(eth->multi_wan_ports);
+		unsigned long wan_mask = zx279133_multi_wan_mask(eth);
 		u8 active_wan = zx279133_multi_active_wan_port(eth);
 		struct net_device *pon = READ_ONCE(eth->pon_ndev);
 		bool pon_online = pon && netif_running(pon) &&
@@ -4087,7 +4084,7 @@ static ssize_t wan_ports_show(struct device *dev,
 	if (!eth)
 		return -ENODEV;
 	if (eth->multi_port_mode) {
-		unsigned long wan_mask = READ_ONCE(eth->multi_wan_ports);
+		unsigned long wan_mask = zx279133_multi_wan_mask(eth);
 		struct net_device *pon = READ_ONCE(eth->pon_ndev);
 		unsigned int i;
 

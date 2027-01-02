@@ -1087,7 +1087,7 @@ void zx279133_program_spa_uc_macs(struct zx279133_eth *eth)
 
 	if (eth->multi_port_mode) {
 		struct net_device *pon = READ_ONCE(eth->pon_ndev);
-		unsigned long wan_mask = READ_ONCE(eth->multi_wan_ports);
+		unsigned long wan_mask = zx279133_multi_wan_mask(eth);
 
 		/* UNI57 carries the routed address, including any RouterOS override. */
 		ndev = zx279133_wan_dev(eth);
@@ -2641,7 +2641,7 @@ static bool zx279133_multi_eth_port_link_up(const struct zx279133_eth *eth,
 		guard(rcu)();
 		port = rcu_dereference(eth->companion_lan_ndev);
 		if (port)
-			return netif_carrier_ok(port) && !netif_is_bridge_port(port);
+			return netif_carrier_ok(port);
 		return READ_ONCE(eth->primary_link_up) ||
 		       (eth->ndev && netif_carrier_ok(eth->ndev));
 	}
@@ -2660,11 +2660,13 @@ static bool zx279133_multi_eth_port_bridged(const struct zx279133_eth *eth,
 	int p;
 
 	if (hw_port == eth->primary_hw_port) {
-		struct net_device *port;
+		struct net_device *port, *master;
 
 		guard(rcu)();
 		port = rcu_dereference(eth->companion_lan_ndev) ?: eth->ndev;
-		return port && netif_is_bridge_port(port);
+		/* CHANGEUPPER runs before the bridge clears IFF_BRIDGE_PORT. */
+		master = port ? netdev_master_upper_dev_get_rcu(port) : NULL;
+		return master && netif_is_bridge_master(master);
 	}
 
 	for (p = 0; p < ARRAY_SIZE(eth->phys_ports); p++) {
@@ -2674,6 +2676,17 @@ static bool zx279133_multi_eth_port_bridged(const struct zx279133_eth *eth,
 			return netif_is_bridge_port(ndev);
 	}
 	return false;
+}
+
+unsigned long zx279133_multi_wan_mask(const struct zx279133_eth *eth)
+{
+	unsigned long mask = READ_ONCE(eth->configured_wan_ports);
+
+	/* Preserve the configured Ethernet WAN role across bridge membership. */
+	if (eth->zx201_tagging && (mask & BIT(eth->primary_hw_port)) &&
+	    zx279133_multi_eth_port_bridged(eth, eth->primary_hw_port))
+		mask &= ~BIT(eth->primary_hw_port);
+	return mask;
 }
 
 static bool zx279133_multi_pon_port_link_up(const struct zx279133_eth *eth)
@@ -2699,7 +2712,7 @@ u8 zx279133_multi_active_wan_port(const struct zx279133_eth *eth)
 	unsigned long wan_mask;
 	unsigned int i;
 
-	wan_mask = READ_ONCE(eth->multi_wan_ports);
+	wan_mask = zx279133_multi_wan_mask(eth);
 	if (eth->has_pon_port) {
 		/*
 		 * Keep PON as the primary USCH/UOPC WAN port when any pure-L2
@@ -3084,7 +3097,7 @@ int zx279133_multi_sync_port_modes(struct zx279133_eth *eth, u8 active_wan)
 		 * coexisting with a zfp-l2b optical L2 bridge (where USCH/UOPC
 		 * stays on PON) or a secondary Ethernet WAN in Dual-WAN.
 		 */
-		want_wan = test_bit(p, &eth->multi_wan_ports) &&
+		want_wan = test_bit(p, &eth->configured_wan_ports) &&
 			   !zx279133_multi_eth_port_bridged(eth, p);
 		cur_wan = !!(eth->programmed_port_wan_mask & BIT(p));
 
@@ -3103,7 +3116,7 @@ EXPORT_SYMBOL_GPL(zx279133_multi_sync_port_modes);
 static int zx279133_multi_port_wan_apply_mask_locked(struct zx279133_eth *eth,
 						     unsigned long new_mask)
 {
-	unsigned long old_mask = READ_ONCE(eth->multi_wan_ports);
+	unsigned long old_mask = READ_ONCE(eth->configured_wan_ports);
 	unsigned long changed = old_mask ^ new_mask;
 	int ret = 0;
 
@@ -3135,7 +3148,7 @@ static int zx279133_multi_port_wan_apply_mask_locked(struct zx279133_eth *eth,
 	if (ret)
 		return ret;
 
-	WRITE_ONCE(eth->multi_wan_ports, new_mask);
+	WRITE_ONCE(eth->configured_wan_ports, new_mask);
 	if (eth->hardware_prepared) {
 		u8 target = zx279133_multi_active_wan_port(eth);
 
@@ -3152,7 +3165,7 @@ static int zx279133_multi_port_wan_apply_mask_locked(struct zx279133_eth *eth,
 		if (ret) {
 			u8 rollback_target;
 
-			WRITE_ONCE(eth->multi_wan_ports, old_mask);
+			WRITE_ONCE(eth->configured_wan_ports, old_mask);
 			rollback_target = zx279133_multi_active_wan_port(eth);
 			(void)zx279133_multi_sync_port_modes(eth,
 							     rollback_target);
@@ -3175,7 +3188,7 @@ int zx279133_multi_port_wan_set(struct zx279133_eth *eth, u8 hw_port, bool wan)
 		return -ENODEV;
 
 	mutex_lock(&eth->datapath_lock);
-	new_mask = READ_ONCE(eth->multi_wan_ports);
+	new_mask = READ_ONCE(eth->configured_wan_ports);
 	if (wan)
 		new_mask |= BIT(hw_port);
 	else
@@ -3319,7 +3332,7 @@ int zx279133_direct_port_bringup(struct zx279133_eth *eth, u32 hw_port)
 	bool is_pon = (hw_port == 0) ||
 		      (hw_port == 6 && eth->primary_hw_port != 6);
 	bool wan = is_pon ?
-		   true : (test_bit(hw_port, &eth->multi_wan_ports) &&
+		   true : ((zx279133_multi_wan_mask(eth) & BIT(hw_port)) &&
 			   hw_port == active_wan);
 	u32 reg;
 	int ret;

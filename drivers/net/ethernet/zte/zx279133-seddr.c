@@ -217,6 +217,7 @@ static void zx279133_seddr_telemetry_work(struct work_struct *work)
 	struct zte_seddr_sqm_telemetry snap = {};
 	struct zte_seddr_sqm_telemetry __iomem *out;
 	u64 ul_bytes = 0, dl_bytes = 0, sample_ns;
+	unsigned long wan_mask;
 	bool hw_ready, sample_red, red_aborted = false;
 	bool has_pon, multi_port, usb_ul_active;
 	u8 pon_mode, primary_xmac;
@@ -269,9 +270,9 @@ static void zx279133_seddr_telemetry_work(struct work_struct *work)
 			ul_bytes += zx279133_seddr_dev_tx_bytes(usb_dev);
 		rcu_read_unlock();
 	}
+	wan_mask = zx279133_multi_wan_mask(eth);
 	if (eth->ndev) {
-		if (!eth->multi_port_mode ||
-		    test_bit(eth->primary_hw_port, &eth->multi_wan_ports))
+		if (!eth->multi_port_mode || (wan_mask & BIT(eth->primary_hw_port)))
 			ul_bytes += zx279133_seddr_dev_tx_bytes(eth->ndev);
 		else
 			dl_bytes += zx279133_seddr_dev_tx_bytes(eth->ndev);
@@ -284,7 +285,7 @@ static void zx279133_seddr_telemetry_work(struct work_struct *work)
 
 		if (!ndev)
 			continue;
-		if (test_bit(eth->phys_ports[p].hw_port, &eth->multi_wan_ports))
+		if (wan_mask & BIT(eth->phys_ports[p].hw_port))
 			ul_bytes += zx279133_seddr_dev_tx_bytes(ndev);
 		else
 			dl_bytes += zx279133_seddr_dev_tx_bytes(ndev);

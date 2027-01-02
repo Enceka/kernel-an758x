@@ -1114,10 +1114,10 @@ struct zx279133_eth {
 	 */
 	unsigned long lan_wan_vports;
 	/*
-	 * Direct GE/ONU hardware ports marked WAN via sysfs, indexed by HW port;
+	 * Configured WAN roles before bridge overrides, indexed by HW port;
 	 * written under datapath_lock.
 	 */
-	unsigned long multi_wan_ports;
+	unsigned long configured_wan_ports;
 	u8 active_global_wan_port;
 	u8 programmed_port_wan_mask;
 	u8 brought_up_port_mask;
@@ -1670,6 +1670,7 @@ int zx279133_wan_port_bringup(struct zx279133_eth *eth);
 void zx279133_program_spa_uc_macs(struct zx279133_eth *eth);
 int zx279133_lan_vport_wan_set(struct zx279133_eth *eth, u16 vport, bool wan);
 bool zx279133_multi_hw_port_present(const struct zx279133_eth *eth, u8 hw_port);
+unsigned long zx279133_multi_wan_mask(const struct zx279133_eth *eth);
 u8 zx279133_multi_active_wan_port(const struct zx279133_eth *eth);
 int zx279133_multi_sync_port_modes(struct zx279133_eth *eth, u8 active_wan);
 int zx279133_np_set_global_wan_port(struct zx279133_eth *eth, u8 hw_port);

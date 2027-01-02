@@ -1092,9 +1092,9 @@ static int zx279133_eth_probe(struct platform_device *pdev)
 	ndev->features |= NETIF_F_HW_TC;
 	/* SDT0 admission must exist before the first tagged WAN/LAN packet. */
 	if (eth->multi_port_mode && eth->has_pon_port)
-		set_bit(zx279133_pon_hw_port(eth), &eth->multi_wan_ports);
+		set_bit(zx279133_pon_hw_port(eth), &eth->configured_wan_ports);
 	if (eth->zx201_tagging && IS_ENABLED(CONFIG_ROUTEROS_COMPAT))
-		set_bit(eth->primary_hw_port, &eth->multi_wan_ports);
+		set_bit(eth->primary_hw_port, &eth->configured_wan_ports);
 	ndev->hw_features |= NETIF_F_HW_VLAN_CTAG_FILTER;
 	ndev->features |= NETIF_F_HW_VLAN_CTAG_FILTER;
 	if (!eth->is_zx279132) {
