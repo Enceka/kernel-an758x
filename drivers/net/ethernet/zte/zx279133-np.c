@@ -1080,7 +1080,7 @@ void zx279133_program_spa_uc_macs(struct zx279133_eth *eth)
 		unsigned long wan_mask = READ_ONCE(eth->multi_wan_ports);
 
 		/* UNI57 carries the routed address, including any RouterOS override. */
-		ndev = rcu_access_pointer(eth->companion_lan_ndev) ?: ndev;
+		ndev = zx279133_wan_dev(eth);
 		zx279133_program_spa_cpu_mac(eth, ndev->dev_addr);
 		base_slot = 1;
 		max_slots = ZX279133_SPA_ONU_MAC_SLOTS - base_slot;
@@ -2228,7 +2228,7 @@ static int zx279133_np_ppu_init_tail(struct zx279133_eth *eth)
 		if (ret)
 			return ret;
 	}
-	ret = zx279133_program_wanid_cpu_mac(eth, eth->ndev->dev_addr);
+	ret = zx279133_program_wanid_cpu_mac(eth, zx279133_wan_dev(eth)->dev_addr);
 	if (ret)
 		return ret;
 
@@ -8684,7 +8684,7 @@ static void zx279133_spa_prepare(struct zx279133_eth *eth)
 		       eth->base + ZX279133_SPA_ONU_MAC_LO +
 		       ZX279133_SPA_ONU_STRIDE * i);
 	}
-	zx279133_program_spa_cpu_mac(eth, eth->ndev->dev_addr);
+	zx279133_program_spa_cpu_mac(eth, zx279133_wan_dev(eth)->dev_addr);
 	zx279133_program_spa_uc_macs(eth);
 	for (i = 0; i < ZX279133_SPA_TRAP_DMAC_COUNT; i++) {
 		writel(ZX279133_SPA_MAC_HI_VALUE,

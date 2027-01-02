@@ -1435,6 +1435,13 @@ struct zx279133_eth {
 	int irqs[ZX279133_NUM_IRQS];
 };
 
+/* The fixed-link XMAC is only a conduit when a copper UNI is present. */
+static inline struct net_device *zx279133_wan_dev(struct zx279133_eth *eth)
+{
+	return rcu_dereference_protected(eth->companion_lan_ndev,
+			lockdep_is_held(&eth->datapath_lock)) ?: eth->ndev;
+}
+
 static inline u32 zx279133_idm_rls_mask(const struct zx279133_eth *eth)
 {
 	return eth->is_zx279132 ? ZX279132_IDM_RLS_MASK : ZX279133_IDM_RLS_MASK;

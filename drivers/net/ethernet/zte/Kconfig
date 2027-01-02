@@ -17,4 +17,19 @@ if NET_VENDOR_ZTE
 
 source "drivers/net/ethernet/zte/dinghai/Kconfig"
 
+config ZTE_ZX279133_ETH
+	tristate "ZTE ZX279133 NPPT Ethernet and wireless offload"
+	depends on OF_MDIO && HAS_IOMEM && HAS_DMA && NET_SWITCHDEV && BRIDGE
+	depends on COMMON_CLK_ZX279133 && PHY_ZX279133_PON_SERDES && PCS_XPCS
+	depends on INET && IPV6 && PTP_1588_CLOCK_OPTIONAL && SPI
+	select XXHASH
+	select PAGE_POOL
+	select CRC32
+	select FW_LOADER
+	help
+	  Drive the shared NPPT Ethernet, IDM packet DMA, MAC/PCS, PPU,
+	  ZCAM and SE-DDR tables. Includes the WOE engine and the MediaTek
+	  and QCN9224 wireless datapath interfaces. The packet processor
+	  needs zte/zx279133-npu.bin in /lib/firmware.
+
 endif # NET_VENDOR_ZTE
