@@ -264,6 +264,50 @@ void ros_flow_filter_changed(struct net *net)
 }
 EXPORT_SYMBOL_GPL(ros_flow_filter_changed);
 
+static int ros_control_get(void *data, u64 *value)
+{
+	bool *flag = data;
+
+	*value = READ_ONCE(*flag);
+	return 0;
+}
+
+static int ros_control_set(void *data, u64 value)
+{
+	bool *flag = data;
+
+	if (value > 1 || (!flag && !value))
+		return -EINVAL;
+	guard(mutex)(&ros_filter_lock);
+	if (!ros_filter_gen)
+		return -ENODEV;
+	if (!flag) {
+		ros_invalidate();
+		return 0;
+	}
+	if (value == *flag)
+		return 0;
+#if IS_BUILTIN(CONFIG_NET_AIROHA) && IS_BUILTIN(CONFIG_BRIDGE)
+	if (flag == &ros_ppe_l2 || flag == &ros_wifi_peer) {
+		if (!ros_fdb_registered)
+			return -EOPNOTSUPP;
+		WRITE_ONCE(*flag, value);
+		if (!value) {
+			synchronize_net();
+			ros_bridge_flush(flag == &ros_wifi_peer);
+		}
+		return 0;
+	}
+#endif
+	WRITE_ONCE(*flag, value);
+	/* The routed table holds both directions of a connection. */
+	if (!value)
+		ros_invalidate();
+	return 0;
+}
+DEFINE_DEBUGFS_ATTRIBUTE(ros_control_fops, ros_control_get, ros_control_set, "%llu\n");
+DEFINE_DEBUGFS_ATTRIBUTE(ros_flush_fops, NULL, ros_control_set, "%llu\n");
+
 #if IS_BUILTIN(CONFIG_NET_AIROHA) && IS_BUILTIN(CONFIG_BRIDGE)
 bool ros_ppe_pon_enabled(void)
 {
@@ -289,48 +333,6 @@ bool ros_ppe_wifi_enabled(void)
 {
 	return READ_ONCE(ros_wifi);
 }
-
-static int ros_control_get(void *data, u64 *value)
-{
-	bool *flag = data;
-
-	*value = READ_ONCE(*flag);
-	return 0;
-}
-
-static int ros_control_set(void *data, u64 value)
-{
-	bool *flag = data;
-
-	if (value > 1 || (!flag && !value))
-		return -EINVAL;
-	guard(mutex)(&ros_filter_lock);
-	if (!ros_filter_gen)
-		return -ENODEV;
-	if (!flag) {
-		ros_invalidate();
-		return 0;
-	}
-	if (value == *flag)
-		return 0;
-	if (flag == &ros_ppe_l2 || flag == &ros_wifi_peer) {
-		if (!ros_fdb_registered)
-			return -EOPNOTSUPP;
-		WRITE_ONCE(*flag, value);
-		if (!value) {
-			synchronize_net();
-			ros_bridge_flush(flag == &ros_wifi_peer);
-		}
-	} else {
-		WRITE_ONCE(*flag, value);
-		/* The routed table holds both directions of a connection. */
-		if (!value)
-			ros_invalidate();
-	}
-	return 0;
-}
-DEFINE_DEBUGFS_ATTRIBUTE(ros_control_fops, ros_control_get, ros_control_set, "%llu\n");
-DEFINE_DEBUGFS_ATTRIBUTE(ros_flush_fops, NULL, ros_control_set, "%llu\n");
 
 void ros_ppe_config_show(struct seq_file *m)
 {
@@ -646,6 +648,15 @@ static int __init ros_flow_init(void)
 				    ARRAY_SIZE(ros_forward_hooks));
 	if (!err) {
 		WRITE_ONCE(ros_filter_gen, 1);
+		if (ros_nppt) {
+			struct dentry *dir = debugfs_create_dir("zx279133_ros_offload", NULL);
+
+			if (!IS_ERR_OR_NULL(dir)) {
+				debugfs_create_file("offload_enable", 0600, dir, &ros_enabled,
+						    &ros_control_fops);
+				debugfs_create_file("flush", 0200, dir, NULL, &ros_flush_fops);
+			}
+		}
 		return 0;
 	}
 
