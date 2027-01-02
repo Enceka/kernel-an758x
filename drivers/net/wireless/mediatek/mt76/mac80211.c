@@ -1635,7 +1635,7 @@ void mt76_rx_poll_complete(struct mt76_dev *dev, enum mt76_rxq_id q,
 		if ((mtk_wed_device_active(&dev->mmio.wed) &&
 		     mtk_wed_get_rx_capa(&dev->mmio.wed)) ||
 		    q == MT_RXQ_NPU0 || q == MT_RXQ_NPU1 ||
-		    mt76_npu_device_active(dev))
+		    mt76_npu_device_active(dev) || mt76_zte_woe_active(dev))
 			__skb_queue_tail(&frames, skb);
 		else
 			mt76_rx_aggr_reorder(skb, &frames);

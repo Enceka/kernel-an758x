@@ -103,6 +103,11 @@ static int mt7915_pci_hif2_probe(struct pci_dev *pdev)
 	return 0;
 }
 
+static void mt7915_free_hif2_vectors(void *data)
+{
+	pci_free_irq_vectors(data);
+}
+
 static int mt7915_pci_probe(struct pci_dev *pdev,
 			    const struct pci_device_id *id)
 {
@@ -187,6 +192,19 @@ static int mt7915_pci_probe(struct pci_dev *pdev,
 
 	if (hif2) {
 		dev->hif2 = hif2;
+		if (IS_ENABLED(CONFIG_MT7915_ZTE_WOE) && is_mt7916(mdev) &&
+		    of_machine_is_compatible("zte,zx279133")) {
+			struct pci_dev *second = to_pci_dev(hif2->dev);
+
+			ret = pci_alloc_irq_vectors(second, 1, 1, PCI_IRQ_ALL_TYPES);
+			if (ret < 0)
+				goto free_hif2;
+			ret = devm_add_action_or_reset(mdev->dev, mt7915_free_hif2_vectors,
+						       second);
+			if (ret)
+				goto free_hif2;
+			hif2->irq = pci_irq_vector(second, 0);
+		}
 
 		mt76_wr(dev, MT_INT1_MASK_CSR, 0);
 		/* master switch of PCIe tnterrupt enable */

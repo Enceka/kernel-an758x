@@ -30,7 +30,9 @@ int mt7915_run(struct ieee80211_hw *hw)
 
 	running = mt7915_dev_running(dev);
 
-	if (!running) {
+	if (!running ||
+	    (mt7915_zte_woe_is_active(dev) && phy == &dev->phy &&
+	     !test_bit(MT76_STATE_RUNNING, &dev->mphy.state))) {
 		ret = mt76_connac_mcu_set_pm(&dev->mt76,
 					     dev->phy.mt76->band_idx, 0);
 		if (ret)
@@ -57,6 +59,9 @@ int mt7915_run(struct ieee80211_hw *hw)
 
 		mt7915_mac_enable_nf(dev, phy->mt76->band_idx);
 	}
+
+	if (mt7915_zte_woe_is_active(dev))
+		mt76_set(dev, MT_MDP_DCR0, MT_MDP_DCR0_RX_HDR_TRANS_EN);
 
 	ret = mt7915_mcu_set_thermal_throttling(phy,
 						MT7915_THERMAL_THROTTLE_MAX);
@@ -126,12 +131,13 @@ static void mt7915_stop(struct ieee80211_hw *hw, bool suspend)
 		mt76_connac_mcu_set_pm(&dev->mt76, phy->mt76->band_idx, 1);
 		/* RX header translation is shared by both bands. */
 		mt7915_mcu_set_mac(dev, phy->mt76->band_idx, false,
-				   mt7915_dev_running(dev));
+				   mt7915_dev_running(dev) || mt7915_zte_woe_is_active(dev));
 	}
 
 	if (!mt7915_dev_running(dev)) {
 		mt76_connac_mcu_set_pm(&dev->mt76, dev->phy.mt76->band_idx, 1);
-		mt7915_mcu_set_mac(dev, dev->phy.mt76->band_idx, false, false);
+		mt7915_mcu_set_mac(dev, dev->phy.mt76->band_idx, false,
+				   mt7915_zte_woe_is_active(dev));
 	}
 
 	mutex_unlock(&dev->mt76.mutex);
@@ -279,6 +285,8 @@ static int mt7915_add_interface(struct ieee80211_hw *hw,
 	rcu_assign_pointer(dev->mt76.wcid[idx], &mvif->sta.wcid);
 	mt7915_mcu_add_bss_info(phy, vif, true);
 	mt7915_mcu_add_sta(dev, vif, NULL, CONN_STATE_PORT_SECURE, true);
+	mt7915_zte_woe_vif_update(dev, vif, mvif->mt76.idx, mvif->mt76.band_idx,
+				  vif->addr, true);
 
 	mutex_unlock(&dev->mt76.mutex);
 
@@ -305,6 +313,7 @@ static void mt7915_remove_interface(struct ieee80211_hw *hw,
 	struct mt7915_phy *phy = mt7915_hw_phy(hw);
 	int idx = msta->wcid.idx;
 
+	mt7915_zte_woe_vif_remove(dev, vif, mvif->mt76.band_idx);
 	mt7915_mcu_add_bss_info(phy, vif, false);
 	mt7915_mcu_add_sta(dev, vif, NULL, CONN_STATE_DISCONNECT, false);
 
@@ -511,9 +520,10 @@ static int mt7915_config(struct ieee80211_hw *hw, int radio_idx,
 		}
 
 		mt76_rmw_field(dev, MT_DMA_DCR0(band), MT_DMA_DCR0_RXD_G5_EN,
-			       enabled);
+			       enabled && !mt7915_zte_woe_is_active(dev));
 		mt76_rmw_field(dev, MT_MDP_DCR0, MT_MDP_DCR0_RX_HDR_TRANS_EN,
-			       !dev->monitor_mask);
+			       !dev->monitor_mask ||
+			       mt7915_zte_woe_is_active(dev));
 		mt76_testmode_reset(phy->mt76, true);
 		mt76_wr(dev, MT_WF_RFCR(band), rxfilter);
 	}
@@ -692,6 +702,21 @@ static void mt7915_bss_info_changed(struct ieee80211_hw *hw,
 	if (set_sta == 0)
 		mt7915_mcu_add_sta(dev, vif, NULL, CONN_STATE_DISCONNECT, false);
 
+	if (set_bss_info >= 0) {
+		struct mt7915_vif *mvif = (struct mt7915_vif *)vif->drv_priv;
+
+		mt7915_zte_woe_vif_update(dev, vif, mvif->mt76.idx,
+					  mvif->mt76.band_idx, info->bssid,
+					  set_bss_info == 1);
+	} else if ((changed & BSS_CHANGED_BEACON_ENABLED) &&
+		   vif->type == NL80211_IFTYPE_AP) {
+		struct mt7915_vif *mvif = (struct mt7915_vif *)vif->drv_priv;
+
+		mt7915_zte_woe_vif_update(dev, vif, mvif->mt76.idx,
+					  mvif->mt76.band_idx, vif->addr,
+					  info->enable_beacon);
+	}
+
 	mutex_unlock(&dev->mt76.mutex);
 }
 
@@ -781,6 +806,8 @@ mt7915_sta_state(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 	u16 rx_ba = 0;
 	int ret;
 
+	if (mt7915_zte_woe_is_active(dev) && old_state == IEEE80211_STA_AUTHORIZED)
+		mt7915_zte_woe_sta_update(dev, vif, msta->wcid.idx, sta->addr, false);
 	if (dev->npu && old_state == IEEE80211_STA_AUTHORIZED) {
 		mt7915_npu_sta_auth(dev, msta, false);
 		/* Drain outstanding WDMA redirects before WCID reuse. */
@@ -931,7 +958,13 @@ int mt7915_mac_sta_event(struct mt76_dev *mdev, struct ieee80211_vif *vif,
 
 	case MT76_STA_EVENT_AUTHORIZE:
 		mt7915_drop_other_sta(dev, vif, sta);
-		return mt7915_mcu_add_sta(dev, vif, sta, CONN_STATE_PORT_SECURE, false);
+		if (mt7915_zte_woe_is_active(dev) &&
+		    (vif->type == NL80211_IFTYPE_AP || vif->type == NL80211_IFTYPE_STATION))
+			set_bit(MT_WCID_FLAG_HDR_TRANS, &msta->wcid.flags);
+		ret = mt7915_mcu_add_sta(dev, vif, sta, CONN_STATE_PORT_SECURE, false);
+		if (!ret)
+			mt7915_zte_woe_sta_update(dev, vif, msta->wcid.idx, sta->addr, true);
+		return ret;
 
 	case MT76_STA_EVENT_DISASSOC:
 		mt7915_npu_retry_key(dev, msta, false);
@@ -956,6 +989,7 @@ void mt7915_mac_sta_remove(struct mt76_dev *mdev, struct ieee80211_vif *vif,
 	struct mt7915_dev *dev = container_of(mdev, struct mt7915_dev, mt76);
 	struct mt7915_sta *msta = (struct mt7915_sta *)sta->drv_priv;
 
+	mt7915_zte_woe_sta_update(dev, vif, msta->wcid.idx, sta->addr, false);
 	WRITE_ONCE(msta->npu_authorized, false);
 	mt7915_npu_retry_key(dev, msta, false);
 	if (dev->npu && !msta->npu_cleared)
@@ -1049,8 +1083,12 @@ mt7915_ampdu_action(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 		}
 		if (ret)
 			mt76_rx_aggr_stop(&dev->mt76, &msta->wcid, tid);
+		else
+			mt7915_zte_woe_ba_start(dev, vif, msta->wcid.idx, tid,
+						params->buf_size, ssn);
 		break;
 	case IEEE80211_AMPDU_RX_STOP:
+		mt7915_zte_woe_ba_stop(dev, vif, msta->wcid.idx, tid);
 		mt76_rx_aggr_stop(&dev->mt76, &msta->wcid, tid);
 		ret = mt7915_mcu_add_rx_ba(dev, params, false);
 		mt7915_npu_ba(dev, msta->vif->phy->mt76->band_idx, msta->wcid.idx,
@@ -1263,7 +1301,13 @@ static void mt7915_sta_statistics(struct ieee80211_hw *hw,
 	struct rate_info *txrate = &msta->wcid.rate;
 	struct rate_info rxrate = {};
 
-	if (!mt7915_mcu_get_rx_rate(phy, vif, sta, &rxrate)) {
+	if (mt7915_zte_woe_rx_rate_cached(phy->dev, msta->wcid.idx,
+					  &rxrate, false)) {
+		sinfo->rxrate = rxrate;
+		sinfo->filled |= BIT_ULL(NL80211_STA_INFO_RX_BITRATE);
+	} else if (!mt7915_mcu_get_rx_rate(phy, vif, sta, &rxrate)) {
+		mt7915_zte_woe_rx_rate_cached(phy->dev, msta->wcid.idx,
+					      &rxrate, true);
 		sinfo->rxrate = rxrate;
 		sinfo->filled |= BIT_ULL(NL80211_STA_INFO_RX_BITRATE);
 	}
@@ -1302,6 +1346,14 @@ static void mt7915_sta_statistics(struct ieee80211_hw *hw,
 			sinfo->rx_packets = msta->wcid.stats.rx_packets;
 			sinfo->filled |= BIT_ULL(NL80211_STA_INFO_RX_PACKETS);
 		}
+	} else if (mt7915_zte_woe_is_active(phy->dev)) {
+		mt7915_zte_woe_refresh_sta_active(phy, sta, &msta->wcid);
+
+		sinfo->tx_bytes = msta->wcid.stats.tx_bytes;
+		sinfo->filled |= BIT_ULL(NL80211_STA_INFO_TX_BYTES64);
+
+		sinfo->tx_packets = msta->wcid.stats.tx_packets;
+		sinfo->filled |= BIT_ULL(NL80211_STA_INFO_TX_PACKETS);
 	}
 
 	sinfo->tx_failed = msta->wcid.stats.tx_failed;
@@ -1389,6 +1441,10 @@ static void mt7915_sta_set_4addr(struct ieee80211_hw *hw,
 		return;
 
 	mt76_connac_mcu_wtbl_update_hdr_trans(&dev->mt76, vif, sta);
+	if (mt7915_zte_woe_is_active(dev))
+		mt76_connac_mcu_sta_update_hdr_trans(&dev->mt76, vif,
+						     &msta->wcid,
+						     MCU_EXT_CMD(STA_REC_UPDATE));
 }
 
 static void mt7915_sta_set_decap_offload(struct ieee80211_hw *hw,
@@ -1399,6 +1455,12 @@ static void mt7915_sta_set_decap_offload(struct ieee80211_hw *hw,
 	struct mt7915_dev *dev = mt7915_hw_dev(hw);
 	struct mt7915_sta *msta = (struct mt7915_sta *)sta->drv_priv;
 
+	if (mt7915_zte_woe_is_active(dev) &&
+	    (vif->type == NL80211_IFTYPE_AP ||
+	     vif->type == NL80211_IFTYPE_STATION) &&
+	    msta->wcid.sta && !msta->wcid.sta_disabled)
+		enabled = true;
+
 	if (enabled)
 		set_bit(MT_WCID_FLAG_HDR_TRANS, &msta->wcid.flags);
 	else
@@ -1408,6 +1470,10 @@ static void mt7915_sta_set_decap_offload(struct ieee80211_hw *hw,
 		return;
 
 	mt76_connac_mcu_wtbl_update_hdr_trans(&dev->mt76, vif, sta);
+	if (mt7915_zte_woe_is_active(dev))
+		mt76_connac_mcu_sta_update_hdr_trans(&dev->mt76, vif,
+						     &msta->wcid,
+						     MCU_EXT_CMD(STA_REC_UPDATE));
 }
 
 static int mt7915_sta_set_txpwr(struct ieee80211_hw *hw,
@@ -1817,7 +1883,7 @@ out:
 	return ret;
 }
 
-#ifdef CONFIG_NET_MEDIATEK_WED_COMMON
+#if defined(CONFIG_NET_MEDIATEK_WED_COMMON) || defined(CONFIG_MT7915_ZTE_WOE)
 static int
 mt7915_net_fill_forward_path(struct ieee80211_hw *hw,
 			     struct ieee80211_vif *vif,
@@ -1828,9 +1894,20 @@ mt7915_net_fill_forward_path(struct ieee80211_hw *hw,
 	struct mt7915_vif *mvif = (struct mt7915_vif *)vif->drv_priv;
 	struct mt7915_sta *msta = (struct mt7915_sta *)sta->drv_priv;
 	struct mt7915_dev *dev = mt7915_hw_dev(hw);
+#ifdef CONFIG_NET_MEDIATEK_WED_COMMON
 	struct mt7915_phy *phy = mt7915_hw_phy(hw);
 	struct mtk_wed_device *wed = &dev->mt76.mmio.wed;
+#endif
 
+	if (mt7915_zte_woe_is_active(dev)) {
+		if (!msta->wcid.sta || msta->wcid.sta_disabled || msta->vif != mvif)
+			return -ENODEV;
+		path->type = DEV_PATH_IEEE80211;
+		path->dev = ctx->dev;
+		ctx->dev = NULL;
+		return 0;
+	}
+#ifdef CONFIG_NET_MEDIATEK_WED_COMMON
 	if (!mtk_wed_device_active(wed))
 		return -ENODEV;
 
@@ -1852,6 +1929,9 @@ mt7915_net_fill_forward_path(struct ieee80211_hw *hw,
 	ctx->dev = NULL;
 
 	return 0;
+#else
+	return -ENODEV;
+#endif
 }
 #endif
 
@@ -1920,8 +2000,10 @@ const struct ieee80211_ops mt7915_ops = {
 	.sta_add_debugfs = mt7915_sta_add_debugfs,
 #endif
 	.set_radar_background = mt7915_set_radar_background,
-#ifdef CONFIG_NET_MEDIATEK_WED_COMMON
+#if defined(CONFIG_NET_MEDIATEK_WED_COMMON) || defined(CONFIG_MT7915_ZTE_WOE)
 	.net_fill_forward_path = mt7915_net_fill_forward_path,
+#endif
+#ifdef CONFIG_NET_MEDIATEK_WED_COMMON
 	.net_setup_tc = mt76_wed_net_setup_tc,
 #endif
 	.reconfig_complete = mt7915_reconfig_complete,

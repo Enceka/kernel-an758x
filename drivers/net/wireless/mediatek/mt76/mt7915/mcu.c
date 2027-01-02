@@ -2572,6 +2572,11 @@ int mt7915_mcu_set_mac(struct mt7915_dev *dev, int band,
 	};
 	int ret;
 
+	if (hdr_trans && mt7915_zte_woe_is_active(dev)) {
+		req_trans.remove_vlan = 1;
+		req_trans.tid = 1;
+	}
+
 	ret = mt76_mcu_send_msg(&dev->mt76, MCU_EXT_CMD(RX_HDR_TRANS),
 				&req_trans, sizeof(req_trans), false);
 	if (ret)

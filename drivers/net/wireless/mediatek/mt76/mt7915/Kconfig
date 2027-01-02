@@ -14,6 +14,13 @@ config MT7915E
 
 	  To compile this driver as a module, choose M here.
 
+config MT7915_ZTE_WOE
+	bool "ZTE ZX279133 wireless offload for MT7916"
+	depends on MT7915E && ZTE_ZX279133_ETH=y
+	help
+	  Use the NPPT WOE queues on supported MT7916 PCIe adapters.
+	  The MediaTek and Airoha WED providers take priority when active.
+
 config MT798X_WMAC
 	bool "MT798x (SoC) WMAC support"
 	depends on MT7915E

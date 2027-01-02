@@ -36,6 +36,8 @@
 #define MT_QFLAG_WED_RRO_EN	BIT(7)
 #define MT_QFLAG_EMI_EN		BIT(8)
 #define MT_QFLAG_NPU		BIT(9)
+#define MT_QFLAG_ZTE_WOE_TX	BIT(10)
+#define MT_QFLAG_ZTE_WOE_RX	BIT(11)
 
 #define __MT_WED_Q(_type, _n)	(MT_QFLAG_WED | \
 				 FIELD_PREP(MT_QFLAG_WED_TYPE, _type) | \
@@ -931,6 +933,10 @@ struct mt76_phy {
 	} leds;
 };
 
+#ifdef CONFIG_MT7915_ZTE_WOE
+struct mt76_zte_woe_ops;
+#endif
+
 struct mt76_dev {
 	struct mt76_phy phy; /* must be first */
 	struct mt76_phy *phys[__MT_MAX_BAND];
@@ -972,6 +978,10 @@ struct mt76_dev {
 	struct list_head rxwi_cache;
 	struct mt76_queue *q_mcu[__MT_MCUQ_MAX];
 	struct mt76_queue q_rx[__MT_RXQ_MAX];
+#ifdef CONFIG_MT7915_ZTE_WOE
+	const struct mt76_zte_woe_ops *woe_ops;
+	void *woe;
+#endif
 	const struct mt76_queue_ops *queue_ops;
 	int tx_dma_idx[4];
 	enum mt76_hwrro_mode hwrro_mode;
@@ -2056,6 +2066,45 @@ static inline bool mt76_queue_is_npu_rx(struct mt76_queue *q)
 {
 	return mt76_queue_is_npu(q) &&
 	       FIELD_GET(MT_QFLAG_WED_TYPE, q->flags) == MT76_WED_Q_RX;
+}
+
+#ifdef CONFIG_MT7915_ZTE_WOE
+struct mt76_zte_woe_ops {
+	bool (*tx_sync_idx)(struct mt76_dev *dev, struct mt76_queue *q);
+	bool (*tx_has_space)(struct mt76_dev *dev, struct mt76_queue *q);
+	int (*tx_add_buf)(struct mt76_dev *dev, struct mt76_queue *q,
+			  void *txwi, struct mt76_txwi_cache *t,
+			  struct mt76_tx_info *tx_info);
+	void (*tx_kick)(struct mt76_dev *dev, struct mt76_queue *q);
+	void (*tx_cleanup)(struct mt76_dev *dev, struct mt76_queue *q,
+			   bool flush);
+	int (*rx_fill)(struct mt76_dev *dev, struct mt76_queue *q);
+	int (*rx_process)(struct mt76_dev *dev, struct mt76_queue *q,
+			  int budget);
+	void (*rx_cleanup)(struct mt76_dev *dev, struct mt76_queue *q);
+	void (*rx_poll_complete)(struct mt76_dev *dev, enum mt76_rxq_id qid);
+};
+#endif
+
+static inline bool mt76_zte_woe_active(const struct mt76_dev *dev)
+{
+#ifdef CONFIG_MT7915_ZTE_WOE
+	return READ_ONCE(dev->woe) != NULL;
+#else
+	return false;
+#endif
+}
+
+static inline bool mt76_queue_is_zte_woe_tx(struct mt76_queue *q)
+{
+	return IS_ENABLED(CONFIG_MT7915_ZTE_WOE) &&
+	       (q->flags & MT_QFLAG_ZTE_WOE_TX);
+}
+
+static inline bool mt76_queue_is_zte_woe_rx(struct mt76_queue *q)
+{
+	return IS_ENABLED(CONFIG_MT7915_ZTE_WOE) &&
+	       (q->flags & MT_QFLAG_ZTE_WOE_RX);
 }
 
 static inline bool mt76_queue_is_npu_txfree(struct mt76_queue *q)

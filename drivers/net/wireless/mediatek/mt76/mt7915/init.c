@@ -588,7 +588,8 @@ mt7915_mac_init_band(struct mt7915_dev *dev, u8 band)
 	/* MT_TXD5_TX_STATUS_HOST (MPDU format) has higher priority than
 	 * MT_AGG_ACR_PPDU_TXS2H (PPDU format) even though ACR bit is set.
 	 */
-	if (mtk_wed_device_active(&dev->mt76.mmio.wed))
+	if (mtk_wed_device_active(&dev->mt76.mmio.wed) ||
+	    mt7915_zte_woe_is_active(dev))
 		mt76_set(dev, MT_AGG_ACR4(band), MT_AGG_ACR_PPDU_TXS2H);
 }
 
@@ -675,8 +676,11 @@ void mt7915_mac_init(struct mt7915_dev *dev)
 	else
 		mt76_clear(dev, MT_PLE_HOST_RPT0, MT_PLE_HOST_RPT0_TX_LATENCY);
 
-	/* enable hardware de-agg */
-	mt76_set(dev, MT_MDP_DCR0, MT_MDP_DCR0_DAMSDU_EN);
+	/* enable hardware de-agg (and 802.3 RX header translation under WOE) */
+	mt76_set(dev, MT_MDP_DCR0,
+		 MT_MDP_DCR0_DAMSDU_EN |
+		 (mt7915_zte_woe_is_active(dev) ?
+		  MT_MDP_DCR0_RX_HDR_TRANS_EN : 0));
 
 	for (i = 0; i < mt7915_wtbl_size(dev); i++)
 		mt7915_mac_wtbl_update(dev, i,
@@ -889,9 +893,13 @@ mt7915_init_hardware(struct mt7915_dev *dev, struct mt7915_phy *phy2)
 	if (ret)
 		return ret;
 
+	if (!dev->npu && !mtk_wed_device_active(&dev->mt76.mmio.wed))
+		mt7915_zte_woe_init(dev);
 	ret = mt7915_dma_init(dev, phy2);
-	if (ret)
+	if (ret) {
+		mt7915_zte_woe_exit(dev);
 		return ret;
+	}
 
 	set_bit(MT76_STATE_INITIALIZED, &dev->mphy.state);
 

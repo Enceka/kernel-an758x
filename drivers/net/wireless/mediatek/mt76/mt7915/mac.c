@@ -319,7 +319,8 @@ mt7915_mac_fill_rx(struct mt7915_dev *dev, struct sk_buff *skb,
 
 	if (status->wcid) {
 		msta = container_of(status->wcid, struct mt7915_sta, wcid);
-		mt76_wcid_add_poll(&dev->mt76, &msta->wcid);
+		if (mt7915_zte_woe_should_poll_sta(dev, idx))
+			mt76_wcid_add_poll(&dev->mt76, &msta->wcid);
 	}
 
 	status->freq = mphy->chandef.chan->center_freq;
@@ -549,6 +550,27 @@ mt7915_mac_fill_rx(struct mt7915_dev *dev, struct sk_buff *skb,
 			/* BARs from ordinary RX queues belong to the software reorder path. */
 			tid = FIELD_GET(IEEE80211_BAR_CTRL_TID_INFO_MASK, ctrl);
 			ssn = IEEE80211_SEQ_TO_SN(le16_to_cpu(bar->start_seq_num));
+			if (mt7915_zte_woe_is_active(dev) &&
+			    !(status->flag & (RX_FLAG_ONLY_MONITOR | RX_FLAG_FAILED_FCS_CRC |
+					      RX_FLAG_MMIC_ERROR))) {
+				struct ieee80211_sta *sta;
+
+				guard(rcu)();
+				if (!msta) {
+					sta = ieee80211_find_sta_by_ifaddr(mphy->hw, bar->ta,
+								      bar->ra);
+					if (!sta)
+						sta = ieee80211_find_sta_by_ifaddr(mphy->hw,
+									      bar->ta, NULL);
+					if (sta)
+						msta = (void *)sta->drv_priv;
+				}
+				if (msta && msta->wcid.sta)
+					mt7915_zte_woe_ba_bar(dev, msta, msta->wcid.idx,
+							      tid, ssn);
+				if (!(mphy->hw->conf.flags & IEEE80211_CONF_MONITOR))
+					return -ECANCELED;
+			}
 			if ((q == MT_RXQ_NPU0 || q == MT_RXQ_NPU1) && msta &&
 			    msta->wcid.sta && READ_ONCE(msta->npu_authorized) &&
 			    rcu_access_pointer(msta->wcid.aggr[tid]) &&
@@ -793,6 +815,8 @@ int mt7915_tx_prepare_skb(struct mt76_dev *mdev, void *txwi_ptr,
 			info->flags |= IEEE80211_TX_CTL_REQ_TX_STATUS;
 			msta->jiffies = jiffies;
 		}
+		if (qid < MT_TXQ_PSD && mt7915_zte_woe_is_active(dev))
+			wcid->stats.tx_packets++;
 	}
 
 	t = (struct mt76_txwi_cache *)(txwi + mdev->drv->txwi_size);
@@ -887,12 +911,14 @@ mt7915_mac_tx_free_done(struct mt7915_dev *dev,
 {
 	struct sk_buff *skb, *tmp;
 
-	mt7915_mac_sta_poll(dev);
+	if (!mt7915_zte_woe_is_active(dev) || !list_empty_careful(&dev->mt76.sta_poll_list))
+		mt7915_mac_sta_poll(dev);
 
 	if (wake)
 		mt76_set_tx_blocked(&dev->mt76, false);
 
-	mt76_worker_schedule(&dev->mt76.tx_worker);
+	if (wake || !list_empty(free_list) || !mt7915_zte_woe_is_active(dev))
+		mt76_worker_schedule(&dev->mt76.tx_worker);
 
 	list_for_each_entry_safe(skb, tmp, free_list, list) {
 		skb_list_del_init(skb);
@@ -913,6 +939,7 @@ mt7915_mac_tx_free(struct mt7915_dev *dev, void *data, int len)
 	void *end = data + len;
 	bool v3, wake = false;
 	u16 total, count = 0;
+	u32 woe_pkts = 0;
 	u32 txd = le32_to_cpu(free->txd);
 	__le32 *cur_info;
 
@@ -925,8 +952,12 @@ mt7915_mac_tx_free(struct mt7915_dev *dev, void *data, int len)
 		u32 msdu, info;
 		u8 i;
 
-		if (WARN_ON_ONCE((void *)cur_info >= end))
+		if (WARN_ON_ONCE((void *)cur_info >= end)) {
+			if (woe_pkts && sta && wcid)
+				mt7915_zte_woe_tx_free_sta(dev, sta, wcid,
+							   woe_pkts);
 			return;
+		}
 
 		/*
 		 * 1'b1: new wcid pair.
@@ -937,6 +968,12 @@ mt7915_mac_tx_free(struct mt7915_dev *dev, void *data, int len)
 			struct mt7915_sta *msta;
 			u16 idx;
 
+			if (woe_pkts && sta && wcid) {
+				mt7915_zte_woe_tx_free_sta(dev, sta, wcid,
+							   woe_pkts);
+				woe_pkts = 0;
+			}
+
 			idx = FIELD_GET(MT_TX_FREE_WLAN_ID, info);
 			wcid = mt76_wcid_ptr(dev, idx);
 			sta = wcid_to_sta(wcid);
@@ -944,11 +981,13 @@ mt7915_mac_tx_free(struct mt7915_dev *dev, void *data, int len)
 				continue;
 
 			msta = container_of(wcid, struct mt7915_sta, wcid);
-			mt76_wcid_add_poll(&dev->mt76, &msta->wcid);
+			if (mt7915_zte_woe_should_poll_sta(dev, idx))
+				mt76_wcid_add_poll(&dev->mt76, &msta->wcid);
 			continue;
 		}
 
-		if (!mtk_wed_device_active(&mdev->mmio.wed) && wcid) {
+		if (!mtk_wed_device_active(&mdev->mmio.wed) &&
+		    !mt7915_zte_woe_is_active(dev) && wcid) {
 			u32 tx_retries = 0, tx_failed = 0, count;
 
 			if (v3 && (info & MT_TX_FREE_MPDU_HEADER_V3)) {
@@ -978,13 +1017,22 @@ mt7915_mac_tx_free(struct mt7915_dev *dev, void *data, int len)
 				msdu = FIELD_GET(MT_TX_FREE_MSDU_ID, info);
 			}
 			count++;
+			if (mt7915_zte_woe_tx_free_collect(dev, msdu)) {
+				woe_pkts++;
+				continue;
+			}
 			txwi = mt76_token_release(mdev, msdu, &wake);
 			if (!txwi)
 				continue;
 
+			if (mt7915_zte_woe_is_active(dev) && sta && wcid)
+				mt76_wcid_add_poll(&dev->mt76, wcid);
 			mt76_connac2_txwi_free(mdev, txwi, sta, &free_list);
 		}
 	}
+
+	if (woe_pkts && sta && wcid)
+		mt7915_zte_woe_tx_free_sta(dev, sta, wcid, woe_pkts);
 
 	mt7915_mac_tx_free_done(dev, &free_list, wake);
 }
@@ -1025,13 +1073,16 @@ static void mt7915_mac_add_txs(struct mt7915_dev *dev, void *data)
 	struct mt7915_sta *msta = NULL;
 	struct mt76_wcid *wcid;
 	__le32 *txs_data = data;
+	bool woe_ppdu_txs;
 	u16 wcidx;
 	u8 pid;
 
 	wcidx = le32_get_bits(txs_data[2], MT_TXS2_WCID);
 	pid = le32_get_bits(txs_data[3], MT_TXS3_PID);
+	woe_ppdu_txs = mt7915_zte_woe_is_active(dev) &&
+		       le32_get_bits(txs_data[0], MT_TXS0_TXS_FORMAT) > 1;
 
-	if (pid < MT_PACKET_ID_WED)
+	if (pid < MT_PACKET_ID_WED && !woe_ppdu_txs)
 		return;
 
 	rcu_read_lock();
@@ -1042,7 +1093,7 @@ static void mt7915_mac_add_txs(struct mt7915_dev *dev, void *data)
 
 	msta = container_of(wcid, struct mt7915_sta, wcid);
 
-	if (pid == MT_PACKET_ID_WED)
+	if (pid == MT_PACKET_ID_WED || woe_ppdu_txs)
 		mt76_connac2_mac_fill_txs(&dev->mt76, wcid, txs_data);
 	else
 		mt76_connac2_mac_add_txs_skb(&dev->mt76, wcid, pid, txs_data);
@@ -1050,7 +1101,13 @@ static void mt7915_mac_add_txs(struct mt7915_dev *dev, void *data)
 	if (!wcid->sta)
 		goto out;
 
-	mt76_wcid_add_poll(&dev->mt76, &msta->wcid);
+	if (woe_ppdu_txs)
+		mt7915_zte_woe_check_tx_ba(
+			dev, wcid,
+			le32_get_bits(txs_data[0], MT_TXS0_TID));
+
+	if (mt7915_zte_woe_should_poll_sta(dev, wcidx))
+		mt76_wcid_add_poll(&dev->mt76, &msta->wcid);
 
 out:
 	rcu_read_unlock();
@@ -2150,6 +2207,7 @@ void mt7915_mac_work(struct work_struct *work)
 	mutex_unlock(&mphy->dev->mutex);
 
 	mt76_tx_status_check(mphy->dev, false);
+	mt7915_zte_woe_watchdog(phy);
 
 	ieee80211_queue_delayed_work(mphy->hw, &mphy->mac_work,
 				     MT7915_WATCHDOG_TIME);

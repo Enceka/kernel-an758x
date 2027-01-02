@@ -311,6 +311,11 @@ int mt7915_dma_start(struct mt7915_dev *dev, bool reset, bool wed_reset)
 
 			mt76_set(dev, MT_WFDMA_HOST_CONFIG,
 				MT_WFDMA_HOST_CONFIG_PDMA_BAND);
+
+			if (is_mt7916(mdev) && mt7915_zte_woe_is_active(dev) &&
+			    !mtk_wed_device_active(&mdev->mmio.wed))
+				mt76_rmw(dev, MT_WFDMA_EXT_CSR_PHYS(0x2c),
+					 GENMASK(24, 17), BIT(25) | BIT(23));
 		}
 	}
 
@@ -378,25 +383,29 @@ static int mt7915_dma_enable(struct mt7915_dev *dev, bool reset)
 			mt76_wr(dev, MT_WFDMA1_RST_DTX_PTR + hif1_ofs, ~0);
 	}
 
-	/* configure delay interrupt off */
-	mt76_wr(dev, MT_WFDMA0_PRI_DLY_INT_CFG0, 0);
-	if (is_mt7915(mdev)) {
-		mt76_wr(dev, MT_WFDMA1_PRI_DLY_INT_CFG0, 0);
+	/* configure delay interrupt (WOE batches RX and TX_FREE) */
+	if (mt7915_zte_woe_is_active(dev) && !is_mt7915(mdev)) {
+		mt7915_zte_woe_cfg_delay_int(dev, hif1_ofs);
 	} else {
-		mt76_wr(dev, MT_WFDMA0_PRI_DLY_INT_CFG1, 0);
-		mt76_wr(dev, MT_WFDMA0_PRI_DLY_INT_CFG2, 0);
-	}
-
-	if (dev->hif2) {
-		mt76_wr(dev, MT_WFDMA0_PRI_DLY_INT_CFG0 + hif1_ofs, 0);
+		mt76_wr(dev, MT_WFDMA0_PRI_DLY_INT_CFG0, 0);
 		if (is_mt7915(mdev)) {
-			mt76_wr(dev, MT_WFDMA1_PRI_DLY_INT_CFG0 +
-				hif1_ofs, 0);
+			mt76_wr(dev, MT_WFDMA1_PRI_DLY_INT_CFG0, 0);
 		} else {
-			mt76_wr(dev, MT_WFDMA0_PRI_DLY_INT_CFG1 +
-				hif1_ofs, 0);
-			mt76_wr(dev, MT_WFDMA0_PRI_DLY_INT_CFG2 +
-				hif1_ofs, 0);
+			mt76_wr(dev, MT_WFDMA0_PRI_DLY_INT_CFG1, 0);
+			mt76_wr(dev, MT_WFDMA0_PRI_DLY_INT_CFG2, 0);
+		}
+
+		if (dev->hif2) {
+			mt76_wr(dev, MT_WFDMA0_PRI_DLY_INT_CFG0 + hif1_ofs, 0);
+			if (is_mt7915(mdev)) {
+				mt76_wr(dev, MT_WFDMA1_PRI_DLY_INT_CFG0 +
+					hif1_ofs, 0);
+			} else {
+				mt76_wr(dev, MT_WFDMA0_PRI_DLY_INT_CFG1 +
+					hif1_ofs, 0);
+				mt76_wr(dev, MT_WFDMA0_PRI_DLY_INT_CFG2 +
+					hif1_ofs, 0);
+			}
 		}
 	}
 
@@ -478,10 +487,21 @@ int mt7915_dma_init(struct mt7915_dev *dev, struct mt7915_phy *phy2)
 		return ret;
 
 	if (phy2) {
+		u32 tx1_base = MT_TXQ_RING_BASE(1);
+
+		/*
+		 * 2-HIF MT7916 (e.g. G7615): route Band 1 5G TX to dedicated
+		 * PCIe1 WFDMA0 TX19 (0xd8430) when WOE offload is active.
+		 */
+		if (dev->hif2 && is_mt7916(mdev) &&
+		    mt7915_zte_woe_is_active(dev) &&
+		    !mtk_wed_device_active(&mdev->mmio.wed))
+			tx1_base += hif1_ofs;
+
 		ret = mt7915_init_tx_queues(phy2,
 					    MT_TXQ_ID(phy2->mt76->band_idx),
 					    MT7915_TX_RING_SIZE,
-					    MT_TXQ_RING_BASE(1));
+					    tx1_base);
 		if (ret)
 			return ret;
 	}
@@ -553,7 +573,8 @@ int mt7915_dma_init(struct mt7915_dev *dev, struct mt7915_phy *phy2)
 		else
 			ret = mt76_queue_alloc(dev, &dev->mt76.q_rx[MT_RXQ_MAIN],
 					       MT_RXQ_ID(MT_RXQ_MAIN),
-					       MT7915_RX_RING_SIZE,
+					       mt7915_zte_woe_is_active(dev) ?
+					       2048 : MT7915_RX_RING_SIZE,
 					       MT_RX_BUF_SIZE,
 					       MT_RXQ_RING_BASE(MT_RXQ_MAIN));
 		if (ret)
@@ -599,7 +620,8 @@ int mt7915_dma_init(struct mt7915_dev *dev, struct mt7915_phy *phy2)
 		else
 			ret = mt76_queue_alloc(dev, &dev->mt76.q_rx[MT_RXQ_BAND1],
 					       MT_RXQ_ID(MT_RXQ_BAND1),
-					       MT7915_RX_RING_SIZE,
+					       mt7915_zte_woe_is_active(dev) ?
+					       2048 : MT7915_RX_RING_SIZE,
 					       MT_RX_BUF_SIZE,
 					       MT_RXQ_RING_BASE(MT_RXQ_BAND1) + hif1_ofs);
 		if (ret)
@@ -615,6 +637,8 @@ int mt7915_dma_init(struct mt7915_dev *dev, struct mt7915_phy *phy2)
 			return ret;
 	}
 
+	mt7915_zte_woe_attach_queues(dev, phy2);
+
 	ret = mt76_init_queues(dev, mt76_dma_rx_poll);
 	if (ret < 0)
 		return ret;
@@ -623,7 +647,10 @@ int mt7915_dma_init(struct mt7915_dev *dev, struct mt7915_phy *phy2)
 			  mt7915_poll_tx);
 	napi_enable(&dev->mt76.tx_napi);
 
-	return mt7915_dma_enable(dev, false);
+	ret = mt7915_dma_enable(dev, false);
+	if (!ret)
+		mt7915_zte_woe_enable(dev);
+	return ret;
 }
 
 int mt7915_dma_reset(struct mt7915_dev *dev, bool force)
@@ -631,6 +658,8 @@ int mt7915_dma_reset(struct mt7915_dev *dev, bool force)
 	struct mt76_phy *mphy_ext = dev->mt76.phys[MT_BAND1];
 	struct mtk_wed_device *wed = &dev->mt76.mmio.wed;
 	int i;
+
+	mt7915_zte_woe_ser_enter(dev);
 
 	/* clean up hw queues */
 	for (i = 0; i < ARRAY_SIZE(dev->mt76.phy.q_tx); i++) {
@@ -654,6 +683,7 @@ int mt7915_dma_reset(struct mt7915_dev *dev, bool force)
 
 	mt7915_dma_disable(dev, force);
 	mt76_wed_dma_reset(&dev->mt76);
+	mt7915_zte_woe_ser_reset(dev);
 
 	/* reset hw queues */
 	for (i = 0; i < __MT_TXQ_MAX; i++) {
@@ -682,12 +712,14 @@ int mt7915_dma_reset(struct mt7915_dev *dev, bool force)
 			 MT_WFDMA0_EXT0_RXWB_KEEP);
 
 	mt7915_npu_restore_rings(dev);
+	mt7915_zte_woe_ser_exit(dev);
 	return mt7915_dma_enable(dev, !force);
 }
 
 void mt7915_dma_cleanup(struct mt7915_dev *dev)
 {
 	mt7915_dma_disable(dev, true);
+	mt7915_zte_woe_exit(dev);
 
 	mt76_dma_cleanup(&dev->mt76);
 }

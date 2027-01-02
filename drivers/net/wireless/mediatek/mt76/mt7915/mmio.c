@@ -904,13 +904,19 @@ irqreturn_t mt7915_irq_handler(int irq, void *dev_instance)
 	struct mt7915_dev *dev = dev_instance;
 	struct mtk_wed_device *wed = &dev->mt76.mmio.wed;
 
-	if (mtk_wed_device_active(wed))
+	if (mtk_wed_device_active(wed)) {
 		mtk_wed_device_irq_set_mask(wed, 0);
-	else
+	} else {
 		mt76_wr(dev, MT_INT_MASK_CSR, 0);
+		if (!dev->hif2 && mt7915_zte_woe_is_active(dev))
+			mt76_rr(dev, MT_INT_MASK_CSR);
+	}
 
-	if (dev->hif2)
+	if (dev->hif2) {
 		mt76_wr(dev, MT_INT1_MASK_CSR, 0);
+		if (mt7915_zte_woe_is_active(dev))
+			mt76_rr(dev, MT_INT1_MASK_CSR);
+	}
 
 	if (!test_bit(MT76_STATE_INITIALIZED, &dev->mphy.state))
 		return IRQ_NONE;
