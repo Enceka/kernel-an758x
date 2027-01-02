@@ -1011,9 +1011,21 @@ static void get_counters(const struct ebt_counter *oldcounters,
 	}
 }
 
+#if IS_BUILTIN(CONFIG_ZTE_ZX279133_ETH) && IS_BUILTIN(CONFIG_ROS_FLOW_OFFLOAD) && !defined(MODULE)
+static bool forward_filtered;
+
+bool br_nppt_ebt_filtering(void)
+{
+	return READ_ONCE(forward_filtered);
+}
+#endif
+
 static int do_replace_finish(struct net *net, struct ebt_replace *repl,
 			      struct ebt_table_info *newinfo)
 {
+#if IS_BUILTIN(CONFIG_ZTE_ZX279133_ETH) && IS_BUILTIN(CONFIG_ROS_FLOW_OFFLOAD) && !defined(MODULE)
+	bool resync = false;
+#endif
 	int ret;
 	struct ebt_counter *counterstmp = NULL;
 	/* used to be able to unlock earlier */
@@ -1071,8 +1083,21 @@ static int do_replace_finish(struct net *net, struct ebt_replace *repl,
 		   t->private->nentries);
 
 	t->private = newinfo;
+#if IS_BUILTIN(CONFIG_ZTE_ZX279133_ETH) && IS_BUILTIN(CONFIG_ROS_FLOW_OFFLOAD) && !defined(MODULE)
+	if (net_eq(net, &init_net) && !strcmp(t->name, "filter")) {
+		const struct ebt_entries *forward = newinfo->hook_entry[NF_BR_FORWARD];
+		bool filtered = forward && (forward->nentries || forward->policy != EBT_ACCEPT);
+
+		resync = filtered != forward_filtered;
+		WRITE_ONCE(forward_filtered, filtered);
+	}
+#endif
 	write_unlock_bh(&t->lock);
 	mutex_unlock(&ebt_mutex);
+#if IS_BUILTIN(CONFIG_ZTE_ZX279133_ETH) && IS_BUILTIN(CONFIG_ROS_FLOW_OFFLOAD) && !defined(MODULE)
+	if (resync)
+		zte_nppt_bridge_filter_changed();
+#endif
 	ros_flow_filter_changed(net);
 	/* so, a user can change the chains while having messed up her counter
 	 * allocation. Only reason why this is done is because this way the lock

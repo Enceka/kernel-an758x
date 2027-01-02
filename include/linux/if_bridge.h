@@ -211,6 +211,11 @@ static inline void ros_wifi_peer_learn(struct net_device *dev, struct sk_buff *s
 #endif
 
 #if IS_ENABLED(CONFIG_BRIDGE)
+#if IS_BUILTIN(CONFIG_ZTE_ZX279133_ETH) && IS_BUILTIN(CONFIG_ROS_FLOW_OFFLOAD)
+void zte_nppt_bridge_filter_changed(void);
+bool br_nppt_ip_filtering(const struct net_device *br_dev);
+bool br_nppt_ebt_filtering(void);
+#endif
 #if IS_ENABLED(CONFIG_ZTE_ZX279133_ETH)
 struct notifier_block;
 int br_fdb_replay(const struct net_device *br_dev, struct notifier_block *nb);

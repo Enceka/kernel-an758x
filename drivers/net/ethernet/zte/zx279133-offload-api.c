@@ -1794,6 +1794,15 @@ static bool zx279133_l2br_slot_conflicts(
 	return false;
 }
 
+/* Discovery, FDB replay and packet observation must use the same gate.
+ * A port can stay administratively up while RSTP blocks forwarding.
+ */
+static bool zx279133_l2br_forwarding(const struct net_device *dev)
+{
+	return br_port_get_stp_state_rcu(dev) == BR_STATE_FORWARDING &&
+	       !br_port_flag_is_set(dev, BR_ISOLATED | BR_PORT_LOCKED | BR_HAIRPIN_MODE);
+}
+
 static void zx279133_l2br_discover_unfiltered(
 	struct zx279133_eth *eth, struct net_device *br,
 	struct net_device *pon_ndev, unsigned long wan_mask,
@@ -1824,7 +1833,7 @@ static void zx279133_l2br_discover_unfiltered(
 			saw_pon = true;
 			if (!netif_running(sl) ||
 			    !br_port_flag_is_set(sl, BR_LEARNING) ||
-			    br_port_flag_is_set(sl, BR_ISOLATED)) {
+			    !zx279133_l2br_forwarding(sl)) {
 				rej = ZX279133_L2BR_REJ_PON_PORT_INVALID;
 				break;
 			}
@@ -1855,7 +1864,7 @@ static void zx279133_l2br_discover_unfiltered(
 			detail_vid = v;
 			if (vlan_dev_vlan_proto(sl) != htons(ETH_P_8021Q) ||
 			    v < 1 || v >= VLAN_VID_MASK || !netif_running(sl) ||
-			    br_port_flag_is_set(sl, BR_ISOLATED)) {
+			    !zx279133_l2br_forwarding(sl)) {
 				rej = ZX279133_L2BR_REJ_PON_PORT_INVALID;
 				break;
 			}
@@ -1890,10 +1899,7 @@ static void zx279133_l2br_discover_unfiltered(
 			uc_info = pinfo;
 			continue;
 		}
-		if (br_port_flag_is_set(sl, BR_ISOLATED) ||
-		    br_port_get_stp_state_rcu(sl) != BR_STATE_FORWARDING)
-			continue;
-		if (br_port_get_stp_state_rcu(sl) != BR_STATE_FORWARDING)
+		if (!zx279133_l2br_forwarding(sl))
 			continue;
 		if (!is_vlan_dev(sl)) {
 			u8 wifi_vp = 0;
@@ -1915,8 +1921,6 @@ static void zx279133_l2br_discover_unfiltered(
 				cand.lan_port_mask |= BIT(hw_port);
 			} else if (READ_ONCE(eth->wifi_woe_hw_active) &&
 				   netif_running(sl) &&
-				   br_port_get_stp_state_rcu(sl) ==
-					   BR_STATE_FORWARDING &&
 				   !zx279133_wifi_dev_vport(eth, sl, &wifi_vp,
 							    &wifi_wan) &&
 				   !wifi_wan &&
@@ -2090,7 +2094,7 @@ static void zx279133_l2br_discover_vlan_filtered(
 				int hret;
 
 				if (!netif_running(sl) ||
-				    br_port_flag_is_set(sl, BR_ISOLATED)) {
+				    !zx279133_l2br_forwarding(sl)) {
 					rej = ZX279133_L2BR_REJ_PON_PORT_INVALID;
 					break;
 				}
@@ -2161,7 +2165,7 @@ static void zx279133_l2br_discover_vlan_filtered(
 
 				detail_vid = v;
 				if (!netif_running(sl) ||
-				    br_port_flag_is_set(sl, BR_ISOLATED) ||
+				    !zx279133_l2br_forwarding(sl) ||
 				    vlan_dev_vlan_proto(sl) != htons(ETH_P_8021Q) ||
 				    v < 1 || v >= VLAN_VID_MASK ||
 				    flags != (BRIDGE_VLAN_INFO_PVID |
@@ -2201,8 +2205,7 @@ static void zx279133_l2br_discover_vlan_filtered(
 				uc_info = pinfo;
 				continue;
 			}
-			if (br_port_flag_is_set(sl, BR_ISOLATED) ||
-			    br_port_get_stp_state_rcu(sl) != BR_STATE_FORWARDING)
+			if (!zx279133_l2br_forwarding(sl))
 				continue;
 			if (!is_vlan_dev(sl) && netif_running(sl) &&
 			    !zx279133_multi_dev_hw_port(eth, sl, &hw_port,
@@ -2246,9 +2249,7 @@ static void zx279133_l2br_discover_vlan_filtered(
 			    READ_ONCE(eth->wifi_woe_hw_active) &&
 			    netif_running(sl) &&
 			    flags == (BRIDGE_VLAN_INFO_PVID |
-				      BRIDGE_VLAN_INFO_UNTAGGED) &&
-			    br_port_get_stp_state_rcu(sl) ==
-				    BR_STATE_FORWARDING) {
+				      BRIDGE_VLAN_INFO_UNTAGGED)) {
 				u8 wifi_vp = 0;
 				bool wifi_wan = false;
 
@@ -2361,7 +2362,7 @@ static void zx279133_l2br_discover_local_unfiltered(
 		    (sl == pon_ndev ||
 		     (is_vlan_dev(sl) && vlan_dev_real_dev(sl) == pon_ndev)))
 			continue;
-		if (br_port_flag_is_set(sl, BR_ISOLATED))
+		if (!zx279133_l2br_forwarding(sl))
 			continue;
 		if (!is_vlan_dev(sl)) {
 			u8 wifi_vp = 0;
@@ -2380,8 +2381,6 @@ static void zx279133_l2br_discover_local_unfiltered(
 				cand.lan_port_mask |= BIT(hw_port);
 			} else if (READ_ONCE(eth->wifi_woe_hw_active) &&
 				   netif_running(sl) &&
-				   br_port_get_stp_state_rcu(sl) ==
-					   BR_STATE_FORWARDING &&
 				   !zx279133_wifi_dev_vport(eth, sl, &wifi_vp,
 							    &wifi_wan) &&
 				   !wifi_wan &&
@@ -2455,8 +2454,7 @@ static void zx279133_l2br_discover_local_vlan_filtered(
 
 		if (netdev_master_upper_dev_get_rcu(sl) != br ||
 		    !netif_running(sl) ||
-		    br_port_flag_is_set(sl, BR_ISOLATED) ||
-		    br_port_get_stp_state_rcu(sl) != BR_STATE_FORWARDING)
+		    !zx279133_l2br_forwarding(sl))
 			continue;
 		if (pon_ndev &&
 		    (sl == pon_ndev ||
@@ -2473,8 +2471,6 @@ static void zx279133_l2br_discover_local_vlan_filtered(
 			is_lan = true;
 		else if (!is_vlan_dev(sl) &&
 			 READ_ONCE(eth->wifi_woe_hw_active) &&
-			 br_port_get_stp_state_rcu(sl) ==
-				 BR_STATE_FORWARDING &&
 			 !zx279133_wifi_dev_vport(eth, sl, &wifi_vp,
 						  &wifi_wan) &&
 			 !wifi_wan &&
@@ -2523,8 +2519,7 @@ static void zx279133_l2br_discover_local_vlan_filtered(
 			     (is_vlan_dev(sl) &&
 			      vlan_dev_real_dev(sl) == pon_ndev)))
 				continue;
-			if (br_port_flag_is_set(sl, BR_ISOLATED) ||
-			    br_port_get_stp_state_rcu(sl) != BR_STATE_FORWARDING)
+			if (!zx279133_l2br_forwarding(sl))
 				continue;
 
 			flags = vinfo.flags &
@@ -2571,9 +2566,7 @@ static void zx279133_l2br_discover_local_vlan_filtered(
 			    READ_ONCE(eth->wifi_woe_hw_active) &&
 			    netif_running(sl) &&
 			    flags == (BRIDGE_VLAN_INFO_PVID |
-				      BRIDGE_VLAN_INFO_UNTAGGED) &&
-			    br_port_get_stp_state_rcu(sl) ==
-				    BR_STATE_FORWARDING) {
+				      BRIDGE_VLAN_INFO_UNTAGGED)) {
 				u8 wifi_vp = 0;
 				bool wifi_wan = false;
 
@@ -2636,6 +2629,24 @@ static void zx279133_l2br_discover_local_vlan_filtered(
 	}
 }
 
+static bool zx279133_l2br_eligible(const struct net_device *br)
+{
+	if (!netif_is_bridge_master(br) || !netif_running(br))
+		return false;
+#if IS_BUILTIN(CONFIG_ZTE_ZX279133_ETH) && IS_BUILTIN(CONFIG_ROS_FLOW_OFFLOAD)
+	/* FDB forwarding has no per-packet netfilter verdict. Leave filtered
+	 * bridges in software and restore their slots when filtering stops.
+	 */
+	if (IS_MODULE(CONFIG_BRIDGE_NETFILTER) || IS_MODULE(CONFIG_BRIDGE_NF_EBTABLES_LEGACY))
+		return false;
+	if (IS_BUILTIN(CONFIG_BRIDGE_NETFILTER) && br_nppt_ip_filtering(br))
+		return false;
+	if (IS_BUILTIN(CONFIG_BRIDGE_NF_EBTABLES_LEGACY) && br_nppt_ebt_filtering())
+		return false;
+#endif
+	return true;
+}
+
 static void zx279133_l2br_discover_slots(
 	struct zx279133_eth *eth,
 	struct zx279133_l2br_slot slots[ZX279133_MAX_L2_PON_BRIDGES],
@@ -2668,8 +2679,7 @@ static void zx279133_l2br_discover_slots(
 	if (eth->has_pon_port) {
 		if (pon_ndev && netif_running(pon_ndev) && info_hook) {
 			for_each_netdev_rcu(&init_net, br) {
-				if (!netif_is_bridge_master(br) ||
-				    !netif_running(br))
+				if (!zx279133_l2br_eligible(br))
 					continue;
 				if (br_vlan_enabled(br))
 					zx279133_l2br_discover_vlan_filtered(
@@ -2706,7 +2716,7 @@ static void zx279133_l2br_discover_slots(
 	for_each_netdev_rcu(&init_net, br) {
 		if (cnt >= ZX279133_MAX_L2_PON_BRIDGES)
 			break;
-		if (!netif_is_bridge_master(br) || !netif_running(br))
+		if (!zx279133_l2br_eligible(br))
 			continue;
 		if (br_vlan_enabled(br))
 			zx279133_l2br_discover_local_vlan_filtered(
@@ -2844,6 +2854,19 @@ void zx279133_nppt_wan_port_sync(struct zx279133_eth *eth)
 	mutex_unlock(&np->access);
 }
 
+#if IS_BUILTIN(CONFIG_ZTE_ZX279133_ETH) && IS_BUILTIN(CONFIG_ROS_FLOW_OFFLOAD)
+/* The caller has published the new policy and released the table locks. */
+void zte_nppt_bridge_filter_changed(void)
+{
+	struct zte_nppt *np;
+
+	mutex_lock(&zte_nppt_devices_lock);
+	list_for_each_entry(np, &zte_nppt_devices, list)
+		zx279133_nppt_wan_port_sync(np->eth);
+	mutex_unlock(&zte_nppt_devices_lock);
+}
+#endif
+
 void zx279133_nppt_l2br_fdb_sync(struct zte_nppt *np)
 {
 	struct zx279133_eth *eth;
@@ -2956,8 +2979,7 @@ bool zx279133_nppt_l2br_resolve_port(struct zte_nppt *np, int br_ifindex,
 	rcu_read_lock();
 	dev = dev_get_by_index_rcu(&init_net, port_ifindex);
 	if (!dev || !netif_running(dev) || !netif_carrier_ok(dev) ||
-	    br_port_flag_is_set(dev, BR_ISOLATED) ||
-	    br_port_get_stp_state_rcu(dev) != BR_STATE_FORWARDING ||
+	    !zx279133_l2br_forwarding(dev) ||
 	    (!allow_nolearn && !br_port_flag_is_set(dev, BR_LEARNING)))
 		goto out_rcu;
 	master = netdev_master_upper_dev_get_rcu(dev);
@@ -3247,7 +3269,7 @@ void zx279133_nppt_l2br_observe_skb(struct zx279133_eth *eth,
 								 snap.br_vid);
 			if (!port_dev || !netif_running(port_dev) ||
 			    !netif_carrier_ok(port_dev) ||
-			    br_port_flag_is_set(port_dev, BR_ISOLATED) ||
+			    !zx279133_l2br_forwarding(port_dev) ||
 			    !br_port_flag_is_set(port_dev, BR_LEARNING))
 				continue;
 			if (snap.has_pon &&

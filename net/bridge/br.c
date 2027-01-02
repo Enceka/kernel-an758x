@@ -395,6 +395,11 @@ void br_opt_toggle(struct net_bridge *br, enum net_bridge_opts opt, bool on)
 		return;
 
 	assign_bit(opt, &br->options, on);
+#if IS_BUILTIN(CONFIG_ZTE_ZX279133_ETH) && IS_BUILTIN(CONFIG_ROS_FLOW_OFFLOAD)
+	if ((opt == BROPT_NF_CALL_IPTABLES || opt == BROPT_NF_CALL_IP6TABLES) &&
+	    net_eq(dev_net(br->dev), &init_net))
+		zte_nppt_bridge_filter_changed();
+#endif
 }
 
 static void __net_exit br_net_exit_rtnl(struct net *net,

@@ -71,6 +71,21 @@ struct brnf_net {
 	int pass_vlan_indev;
 };
 
+#if IS_BUILTIN(CONFIG_ZTE_ZX279133_ETH) && IS_BUILTIN(CONFIG_ROS_FLOW_OFFLOAD) && !defined(MODULE)
+bool br_nppt_ip_filtering(const struct net_device *br_dev)
+{
+	const struct net_bridge *br = netdev_priv(br_dev);
+	const struct brnf_net *brnet;
+
+	if (!brnf_net_id)
+		return true;
+	brnet = net_generic(dev_net(br_dev), brnf_net_id);
+	return READ_ONCE(brnet->call_iptables) || READ_ONCE(brnet->call_ip6tables) ||
+	       br_opt_get(br, BROPT_NF_CALL_IPTABLES) ||
+	       br_opt_get(br, BROPT_NF_CALL_IP6TABLES);
+}
+#endif
+
 #define IS_IP(skb) \
 	(!skb_vlan_tag_present(skb) && skb->protocol == htons(ETH_P_IP))
 
@@ -1179,6 +1194,14 @@ int brnf_sysctl_call_tables(const struct ctl_table *ctl, int write,
 
 	if (write && *(int *)(ctl->data))
 		*(int *)(ctl->data) = 1;
+#if IS_BUILTIN(CONFIG_ZTE_ZX279133_ETH) && IS_BUILTIN(CONFIG_ROS_FLOW_OFFLOAD) && !defined(MODULE)
+	if (!ret && write) {
+		struct brnf_net *brnet = net_generic(&init_net, brnf_net_id);
+
+		if (ctl->data == &brnet->call_iptables || ctl->data == &brnet->call_ip6tables)
+			zte_nppt_bridge_filter_changed();
+	}
+#endif
 	return ret;
 }
 
