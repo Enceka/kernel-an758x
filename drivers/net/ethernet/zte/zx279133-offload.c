@@ -3195,8 +3195,11 @@ static void zx279133_offload_addr_work(struct work_struct *work)
 	mutex_unlock(&offload->lock);
 	zte_nppt_end(offload->np);
 
+	/* Detach waits for addr_work under the supplier lock. A flowtable
+	 * drain can re-enter the supplier through FLOW_CLS_DESTROY.
+	 */
 	if (retired)
-		ros_flow_filter_changed(&init_net);
+		schedule_work(&zx279133_ft_resync_work);
 }
 
 static int zx279133_offload_inetaddr_event(struct notifier_block *nb,

@@ -88,6 +88,15 @@ struct nf_flowtable {
 	possible_net_t			net;
 };
 
+#if defined(CONFIG_ROS_FLOW_OFFLOAD) && IS_BUILTIN(CONFIG_ZTE_ZX279133_FNOFFLOAD)
+bool ros_nppt_flowtable(const struct nf_flowtable *table);
+#else
+static inline bool ros_nppt_flowtable(const struct nf_flowtable *table)
+{
+	return false;
+}
+#endif
+
 static inline bool nf_flowtable_hw_offload(struct nf_flowtable *flowtable)
 {
 	return flowtable->flags & NF_FLOWTABLE_HW_OFFLOAD;

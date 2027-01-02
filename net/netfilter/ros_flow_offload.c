@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-/* Opt-in RouterOS flow offload for AN7581 Ethernet ports. */
+/* Opt-in RouterOS flow offload for AN7581 PPE and ZX279133 NPPT. */
 #include <linux/debugfs.h>
 #include <linux/etherdevice.h>
 #include <linux/init.h>
@@ -21,6 +21,7 @@
 #include <net/netfilter/nf_tables_ipv6.h>
 
 static bool ros_ppe;
+static bool ros_nppt __ro_after_init;
 static bool ros_pon_blocked;
 static bool ros_enabled = true;
 static DEFINE_MUTEX(ros_filter_lock);
@@ -39,6 +40,13 @@ static struct nft_flowtable ros_ft = {
 		.flags = NF_FLOWTABLE_HW_OFFLOAD | NF_FLOWTABLE_COUNTER,
 	},
 };
+
+#if IS_BUILTIN(CONFIG_ZTE_ZX279133_FNOFFLOAD)
+bool ros_nppt_flowtable(const struct nf_flowtable *table)
+{
+	return ros_nppt && table == &ros_ft.data;
+}
+#endif
 
 /* RouterOS exposes etherN while the Linux netdev can be named ethN. */
 static bool ros_ether_port(const struct device_node *node)
@@ -374,7 +382,7 @@ static int ros_add_port(struct net_device *dev, bool provider)
 	port->ingress.hook = nf_flowtable_inet.hook;
 	port->ingress.priv = &ros_ft.data;
 
-	/* One GDM callback serves both directions, including DSA redirects. */
+	/* A single hardware callback serves every ingress on this table. */
 	if (provider) {
 		err = nf_flow_table_offload_setup(&ros_ft.data, dev, FLOW_BLOCK_BIND);
 		if (err)
@@ -389,7 +397,7 @@ static int ros_add_port(struct net_device *dev, bool provider)
 	}
 
 #if IS_BUILTIN(CONFIG_NET_AIROHA) && IS_BUILTIN(CONFIG_BRIDGE)
-	if (provider && ros_fdb_registered)
+	if (!ros_nppt && provider && ros_fdb_registered)
 		rcu_assign_pointer(ros_bridge_ppe, airoha_ppe_bridge_start(dev));
 #endif
 	list_add(&port->ingress.list, &port->hook.ops_list);
@@ -410,7 +418,7 @@ static void ros_remove_port(struct net_device *dev)
 
 		list_del_rcu(&port->hook.list);
 #if IS_BUILTIN(CONFIG_NET_AIROHA) && IS_BUILTIN(CONFIG_BRIDGE)
-		if (port->provider) {
+		if (port->provider && !ros_nppt) {
 			struct airoha_ppe_dev *ppe;
 
 			ppe = rcu_replace_pointer(ros_bridge_ppe, NULL, lockdep_rtnl_is_held());
@@ -423,7 +431,11 @@ static void ros_remove_port(struct net_device *dev)
 #endif
 		nf_unregister_net_hook(&init_net, &port->ingress);
 		synchronize_net();
-		nf_flow_table_cleanup(dev);
+		/* NPPT is a hidden conduit, so no tuple carries its ifindex. */
+		if (ros_nppt && port->provider)
+			ros_flow_filter_changed(&init_net);
+		else
+			nf_flow_table_cleanup(dev);
 		if (port->provider)
 			nf_flow_table_offload_setup(&ros_ft.data, dev, FLOW_BLOCK_UNBIND);
 		kfree(port);
@@ -455,6 +467,22 @@ static int ros_port_event(struct notifier_block *nb, unsigned long event, void *
 	}
 	if (event != NETDEV_UP)
 		return NOTIFY_DONE;
+
+	if (ros_nppt) {
+		/* FLOW_DISSECTOR_KEY_META supplies the actual ingress, including
+		 * UNI57, the direct SMACs, PON and WOE. Only bind the NPPT block
+		 * once, even when both ends of a flow are bridge members.
+		 */
+		provider = of_device_is_compatible(node, "zte,zx279133-nppt");
+		if (provider || ros_ether_port(node) ||
+		    of_device_is_compatible(node, "zte,zx279133-pon"))
+			goto attach;
+#if IS_ENABLED(CONFIG_CFG80211)
+		if (dev->ieee80211_ptr && dev->type == ARPHRD_ETHER)
+			goto attach;
+#endif
+		return NOTIFY_DONE;
+	}
 
 	/* Share the Ethernet provider for PON and WDMA redirects. */
 	if (of_property_read_bool(node, "airoha,pon-data-path") ||
@@ -519,30 +547,39 @@ static unsigned int ros_forward(void *priv, struct sk_buff *skb,
 	    !test_bit(IPS_ASSURED_BIT, &ct->status))
 		return NF_ACCEPT;
 
-	/* Admit the LAN side of both outbound SNAT and inbound DNAT.
-	 * UDP may become assured only on the reply path.
-	 */
-	if (dir == IP_CT_DIR_REPLY && nf_ct_protonum(ct) != IPPROTO_UDP)
-		return NF_ACCEPT;
-	if (netif_is_bridge_master(state->in) == netif_is_bridge_master(state->out))
-		return NF_ACCEPT;
-	/* With both translations the original direction can start on
-	 * either side. The flow table programs both tuple rewrites.
-	 */
-	if ((ct->status & IPS_NAT_MASK) != IPS_NAT_MASK &&
-	    netif_is_bridge_master(state->out) !=
-	    ((dir == IP_CT_DIR_REPLY) ^ !!(ct->status & IPS_DST_NAT)))
-		return NF_ACCEPT;
+	if (ros_nppt) {
+		/* Leave pure switching to the NPPT FDB/STP path. Both routed
+		 * endpoints must resolve to ports in this table via nft_flow_route.
+		 */
+		if (state->in == state->out || !skb_dst(skb) ||
+		    (skb_dst(skb)->flags & DST_FAKE_RTABLE))
+			return NF_ACCEPT;
+	} else {
+		/* Admit the LAN side of both outbound SNAT and inbound DNAT.
+		 * UDP may become assured only on the reply path.
+		 */
+		if (dir == IP_CT_DIR_REPLY && nf_ct_protonum(ct) != IPPROTO_UDP)
+			return NF_ACCEPT;
+		if (netif_is_bridge_master(state->in) == netif_is_bridge_master(state->out))
+			return NF_ACCEPT;
+		/* With both translations the original direction can start on
+		 * either side. The flow table programs both tuple rewrites.
+		 */
+		if ((ct->status & IPS_NAT_MASK) != IPS_NAT_MASK &&
+		    netif_is_bridge_master(state->out) !=
+		    ((dir == IP_CT_DIR_REPLY) ^ !!(ct->status & IPS_DST_NAT)))
+			return NF_ACCEPT;
+	}
 
 	nft_set_pktinfo(&pkt, skb, state);
 	if (state->pf == NFPROTO_IPV4) {
-		if (!(ct->status & IPS_NAT_MASK) ||
+		if ((!ros_nppt && !(ct->status & IPS_NAT_MASK)) ||
 		    ip_is_fragment(ip_hdr(skb)))
 			return NF_ACCEPT;
 		proto = ip_hdr(skb)->protocol;
 		nft_set_pktinfo_ipv4(&pkt);
 	} else {
-		if (ct->status & IPS_NAT_MASK)
+		if (!ros_nppt && (ct->status & IPS_NAT_MASK))
 			return NF_ACCEPT;
 		/* Leave extension headers and fragments on the slow path. */
 		proto = ipv6_hdr(skb)->nexthdr;
@@ -586,7 +623,9 @@ static int __init ros_flow_init(void)
 {
 	int err;
 
-	if (!ros_ppe || !of_machine_is_compatible("airoha,en7581"))
+	ros_nppt = IS_BUILTIN(CONFIG_ZTE_ZX279133_FNOFFLOAD) &&
+		   of_machine_is_compatible("zte,zx279133");
+	if (!ros_ppe || (!ros_nppt && !of_machine_is_compatible("airoha,en7581")))
 		return 0;
 
 	write_pnet(&ros_ft.data.net, &init_net);
@@ -595,7 +634,7 @@ static int __init ros_flow_init(void)
 		return err;
 
 #if IS_BUILTIN(CONFIG_NET_AIROHA) && IS_BUILTIN(CONFIG_BRIDGE)
-	ros_fdb_registered = !register_switchdev_notifier(&ros_fdb_nb);
+	ros_fdb_registered = !ros_nppt && !register_switchdev_notifier(&ros_fdb_nb);
 	ros_ppe_l2 &= ros_fdb_registered;
 	ros_wifi_peer = ros_ppe_l2;
 #endif

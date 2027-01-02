@@ -928,8 +928,16 @@ static int nf_flow_offload_tuple(struct nf_flowtable *flowtable,
 	}
 	up_read(&flowtable->flow_block_lock);
 
-	if (cmd == FLOW_CLS_STATS)
+	if (cmd == FLOW_CLS_STATS) {
 		memcpy(stats, &cls_flow.stats, sizeof(*stats));
+	} else if (ros_nppt_flowtable(flowtable) &&
+		   (flowtable->flags & NF_FLOWTABLE_COUNTER) &&
+		   (cls_flow.stats.pkts || cls_flow.stats.bytes)) {
+		/* NPPT invalidates a changed/deleted key before sampling its
+		 * final delta. This includes hits after the last STATS request.
+		 */
+		nf_ct_acct_add(flow->ct, dir, cls_flow.stats.pkts, cls_flow.stats.bytes);
+	}
 
 	return i;
 }
@@ -966,7 +974,7 @@ static void flow_offload_tuple_del(struct flow_offload_work *offload,
 	 */
 	if (table->flags & NF_FLOWTABLE_COUNTER) {
 		flow_offload_tuple_stats(offload, dir, &stats);
-		if (stats.pkts)
+		if (stats.pkts || (stats.bytes && ros_nppt_flowtable(table)))
 			nf_ct_acct_add(offload->flow->ct, dir, stats.pkts, stats.bytes);
 	}
 
@@ -979,14 +987,19 @@ static void flow_offload_tuple_del(struct flow_offload_work *offload,
 static int flow_offload_rule_add(struct flow_offload_work *offload,
 				 struct nf_flow_rule *flow_rule[])
 {
-	int ok_count = 0;
+	int original, reply = 0;
 
-	ok_count += flow_offload_tuple_add(offload, flow_rule[0],
-					   FLOW_OFFLOAD_DIR_ORIGINAL);
+	original = flow_offload_tuple_add(offload, flow_rule[0],
+					  FLOW_OFFLOAD_DIR_ORIGINAL);
 	if (test_bit(NF_FLOW_HW_BIDIRECTIONAL, &offload->flow->flags))
-		ok_count += flow_offload_tuple_add(offload, flow_rule[1],
-						   FLOW_OFFLOAD_DIR_REPLY);
-	if (ok_count == 0)
+		reply = flow_offload_tuple_add(offload, flow_rule[1],
+					       FLOW_OFFLOAD_DIR_REPLY);
+	/* For inbound connections NPPT needs the LAN peer's encapsulation
+	 * before installing the downstream tuple. Retry once in that order.
+	 */
+	if (!original && reply && ros_nppt_flowtable(offload->flowtable))
+		flow_offload_tuple_add(offload, flow_rule[0], FLOW_OFFLOAD_DIR_ORIGINAL);
+	if (!original && !reply)
 		return -ENOENT;
 
 	return 0;
@@ -1035,11 +1048,11 @@ static void flow_offload_work_stats(struct flow_offload_work *offload)
 				       lastused + flow_offload_get_timeout(offload->flow));
 
 	if (offload->flowtable->flags & NF_FLOWTABLE_COUNTER) {
-		if (stats[0].pkts)
+		if (stats[0].pkts || (stats[0].bytes && ros_nppt_flowtable(offload->flowtable)))
 			nf_ct_acct_add(offload->flow->ct,
 				       FLOW_OFFLOAD_DIR_ORIGINAL,
 				       stats[0].pkts, stats[0].bytes);
-		if (stats[1].pkts)
+		if (stats[1].pkts || (stats[1].bytes && ros_nppt_flowtable(offload->flowtable)))
 			nf_ct_acct_add(offload->flow->ct,
 				       FLOW_OFFLOAD_DIR_REPLY,
 				       stats[1].pkts, stats[1].bytes);
@@ -1165,7 +1178,9 @@ void nf_flow_offload_stats(struct nf_flowtable *flowtable,
 	__s32 delta;
 
 	delta = nf_flow_timeout_delta(flow->timeout);
-	if ((delta >= (9 * flow_offload_get_timeout(flow)) / 10))
+	/* Sample active NPPT conntracks on every one-second GC tick. */
+	if (!ros_nppt_flowtable(flowtable) &&
+	    delta >= (9 * flow_offload_get_timeout(flow)) / 10)
 		return;
 
 	offload = nf_flow_offload_work_alloc(flowtable, flow, FLOW_CLS_STATS);
