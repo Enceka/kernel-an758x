@@ -11,3 +11,5 @@ zx279133-eth-y := zx279133-main.o zx279133-tm.o zx279133-np.o zx279133-idm.o \
 	zx279133-host.o zx279133-native.o zx279133-meter.o zx279133-qos.o \
 	zx279133-seddr.o zx279133-wifi.o zx279133-woe.o zx279133-qca-woe.o \
 	zx279133-usb.o
+
+obj-$(CONFIG_ZTE_ZX279133_FNOFFLOAD) += zx279133-offload.o

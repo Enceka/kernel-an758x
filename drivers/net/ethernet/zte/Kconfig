@@ -32,4 +32,10 @@ config ZTE_ZX279133_ETH
 	  and QCN9224 wireless datapath interfaces. The packet processor
 	  needs zte/zx279133-npu.bin in /lib/firmware.
 
+config ZTE_ZX279133_FNOFFLOAD
+	tristate "ZTE ZX279133 flowtable hardware offload"
+	depends on ZTE_ZX279133_ETH && NF_FLOW_TABLE
+	help
+	  Translate TC_SETUP_FT IPv4 and IPv6 flow rules to NPPT rules.
+
 endif # NET_VENDOR_ZTE
