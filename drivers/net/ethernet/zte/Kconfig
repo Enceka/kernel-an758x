@@ -45,4 +45,11 @@ config ZTE_ZX279133_DIRECT_GE
 	  Register the internal SMAC ports as independent netdevs sharing
 	  the NPPT Ethernet DMA rings.
 
+config ZTE_ZX279133_PON
+	tristate "ZTE ZX279133 native optical PON interface"
+	depends on ZTE_ZX279133_ETH && GPIOLIB && I2C
+	help
+	  Native optical PON netdev, SerDes, PLOAM/OMCI handling and the
+	  /dev/zte-pon control interface using the shared NPPT datapath.
+
 endif # NET_VENDOR_ZTE

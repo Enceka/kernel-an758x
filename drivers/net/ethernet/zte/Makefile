@@ -15,3 +15,6 @@ zx279133-eth-y := zx279133-main.o zx279133-tm.o zx279133-np.o zx279133-idm.o \
 obj-$(CONFIG_ZTE_ZX279133_FNOFFLOAD) += zx279133-offload.o
 
 obj-$(CONFIG_ZTE_ZX279133_DIRECT_GE) += zx279133-ge.o
+
+obj-$(CONFIG_ZTE_ZX279133_PON) += npu-pon.o
+npu-pon-y := zx279133-pon.o zx279133-pon-serdes.o
