@@ -1142,7 +1142,7 @@ static int zx279133_eth_probe(struct platform_device *pdev)
 			.dev = dev,
 			.napi = &eth->napi,
 			.dma_dir = DMA_BIDIRECTIONAL,
-			.max_len = ZX279133_IDM_RX_FRAME_LIMIT,
+			.max_len = zx279133_idm_rx_max_len(eth),
 			.offset = ZX279133_IDM_RX_PAYLOAD_OFFSET,
 			.netdev = ndev,
 			.queue_idx = 0,

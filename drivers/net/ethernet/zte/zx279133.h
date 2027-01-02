@@ -1442,6 +1442,12 @@ static inline struct net_device *zx279133_wan_dev(struct zx279133_eth *eth)
 			lockdep_is_held(&eth->datapath_lock)) ?: eth->ndev;
 }
 
+static inline unsigned int zx279133_idm_rx_max_len(const struct zx279133_eth *eth)
+{
+	return ZX279133_IDM_RX_FRAME_LIMIT +
+	       (eth->zx201_tagging ? ZX279133_ZX201_TAG_LEN : 0);
+}
+
 static inline u32 zx279133_idm_rls_mask(const struct zx279133_eth *eth)
 {
 	return eth->is_zx279132 ? ZX279132_IDM_RLS_MASK : ZX279133_IDM_RLS_MASK;

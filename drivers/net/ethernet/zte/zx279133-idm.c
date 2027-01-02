@@ -671,8 +671,7 @@ static int zx279133_idm_rx_process_queue(struct zx279133_eth *eth,
 				is_short_wifi_trap = true;
 		}
 		if ((!is_short_wifi_trap && len < ETH_HLEN) ||
-		    len > ZX279133_IDM_RX_FRAME_LIMIT +
-			  (eth->zx201_tagging ? ZX279133_ZX201_TAG_LEN : 0)) {
+		    len > zx279133_idm_rx_max_len(eth)) {
 			zx279133_stats_rx_error(eth, ndev);
 			zx279133_stats_rx_length_error(eth, ndev);
 			goto reuse_buffer;
