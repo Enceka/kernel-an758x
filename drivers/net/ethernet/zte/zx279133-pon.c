@@ -6602,10 +6602,33 @@ static int zx279133_pon_get_link_ksettings(struct net_device *ndev,
 {
 	struct zx279133_pon *pon = *(struct zx279133_pon **)netdev_priv(ndev);
 	u32 speed = SPEED_UNKNOWN;
+	u8 mode = READ_ONCE(pon->pon_mode);
+
+	ethtool_link_ksettings_zero_link_mode(cmd, supported);
+	ethtool_link_ksettings_zero_link_mode(cmd, advertising);
+	ethtool_link_ksettings_add_link_mode(cmd, supported, FIBRE);
+	ethtool_link_ksettings_add_link_mode(cmd, advertising, FIBRE);
+	ethtool_link_ksettings_add_link_mode(cmd, supported, Autoneg);
+	ethtool_link_ksettings_add_link_mode(cmd, advertising, Autoneg);
+	ethtool_link_ksettings_add_link_mode(cmd, supported, 1000baseX_Full);
+	ethtool_link_ksettings_add_link_mode(cmd, supported, 2500baseX_Full);
+	ethtool_link_ksettings_add_link_mode(cmd, supported, 10000baseSR_Full);
+
+	/* Report the selected PON line class even while the carrier is down. */
+	switch (mode) {
+	case ZTE_PON_MODE_GPON:
+		ethtool_link_ksettings_add_link_mode(cmd, advertising, 2500baseX_Full);
+		break;
+	case ZTE_PON_MODE_EPON:
+		ethtool_link_ksettings_add_link_mode(cmd, advertising, 1000baseX_Full);
+		break;
+	default:
+		ethtool_link_ksettings_add_link_mode(cmd, advertising, 10000baseSR_Full);
+		break;
+	}
 
 	if (netif_carrier_ok(ndev)) {
-		/* Report the downstream line class for asymmetric modes. */
-		switch (READ_ONCE(pon->pon_mode)) {
+		switch (mode) {
 		case ZTE_PON_MODE_GPON:
 			speed = SPEED_2500;
 			break;
@@ -6620,8 +6643,7 @@ static int zx279133_pon_get_link_ksettings(struct net_device *ndev,
 	cmd->base.speed = speed;
 	cmd->base.duplex = speed == SPEED_UNKNOWN ? DUPLEX_UNKNOWN : DUPLEX_FULL;
 	cmd->base.port = PORT_FIBRE;
-	cmd->base.autoneg = AUTONEG_DISABLE;
-	ethtool_link_ksettings_add_link_mode(cmd, supported, FIBRE);
+	cmd->base.autoneg = AUTONEG_ENABLE;
 	return 0;
 }
 
