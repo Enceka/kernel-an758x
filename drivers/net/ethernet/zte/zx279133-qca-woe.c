@@ -158,7 +158,6 @@ struct zx279133_woe_sta {
 	bool ap_ready;
 	bool is_wan;
 	bool isolate;
-	bool hairpin_cpu;
 	bool mac_hashed;
 	struct zx279133_woe_ap_row ssid;
 	struct zx279133_woe_ap_row bssid;
@@ -243,7 +242,7 @@ struct zte_nppt_woe {
 	bool tx_enabled;
 	bool tx_started;
 	bool tx_stopping;
-	bool tx_pool_fault;
+	const char *tx_pool_fault;	/* First quarantine reason, NULL while healthy */
 
 	/* Stock Direct RX state */
 	dma_addr_t rx_base_dma;
@@ -758,15 +757,34 @@ unlock:
 	return ret;
 }
 
+static void zx279133_woe_tx_fault_locked(struct zte_nppt_woe *lease,
+					 const char *reason)
+{
+	lockdep_assert_held(&lease->reclaim_lock);
+	if (lease->tx_pool_fault)
+		return;
+
+	WRITE_ONCE(lease->tx_pool_fault, reason);
+	if (READ_ONCE(lease->tx_started))
+		schedule_work(&lease->tx_fault_work);
+}
+
+static void zx279133_woe_tx_fault(struct zte_nppt_woe *lease, const char *reason)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&lease->reclaim_lock, flags);
+	zx279133_woe_tx_fault_locked(lease, reason);
+	spin_unlock_irqrestore(&lease->reclaim_lock, flags);
+}
+
 static void zx279133_woe_tx_reclaim_fault(struct zte_nppt_woe *lease)
 {
 	unsigned long flags;
 
 	spin_lock_irqsave(&lease->reclaim_lock, flags);
 	lease->tx_invalid++;
-	WRITE_ONCE(lease->tx_pool_fault, true);
-	if (READ_ONCE(lease->tx_started))
-		schedule_work(&lease->tx_fault_work);
+	zx279133_woe_tx_fault_locked(lease, "wbm_status");
 	spin_unlock_irqrestore(&lease->reclaim_lock, flags);
 }
 
@@ -786,11 +804,23 @@ static bool zx279133_woe_tx_drained(struct zte_nppt_woe *lease)
 	       head == expected && head == readl(base + WOE_TCL_TAIL);
 }
 
+static int zx279133_woe_tx_wait_drain(struct zte_nppt_woe *lease)
+{
+	bool drained;
+	int ret;
+
+	lockdep_assert_held(&lease->provider->eth->datapath_lock);
+	ret = read_poll_timeout(zx279133_woe_tx_drained, drained,
+				drained || READ_ONCE(lease->tx_pool_fault),
+				1000, 250000, false, lease);
+	return READ_ONCE(lease->tx_pool_fault) ? -EIO : ret;
+}
+
 static int zx279133_woe_tx_stop_locked(struct zte_nppt_woe *lease, bool can_wait)
 {
 	struct zx279133_eth *eth = lease->provider->eth;
+	const char *reason;
 	u32 control;
-	bool drained;
 	int ret;
 
 	lockdep_assert_held(&eth->datapath_lock);
@@ -801,15 +831,13 @@ static int zx279133_woe_tx_stop_locked(struct zte_nppt_woe *lease, bool can_wait
 	WRITE_ONCE(lease->tx_started, false);
 	zx279133_qca_sync_active_locked(lease);
 	ret = zx279133_flow_offload_reset(eth);
+	reason = ret ? "flow_reset" : "drain";
 
 	control = readl(eth->base + WOE_CONTROL);
 	if (control & WOE_ENABLE_TX) {
 		if (!ret && can_wait) {
-			ret = read_poll_timeout(
-				zx279133_woe_tx_drained, drained,
-				drained || READ_ONCE(lease->tx_pool_fault),
-				1000, 250000, false, lease);
-			if (!ret && drained)
+			ret = zx279133_woe_tx_wait_drain(lease);
+			if (!ret)
 				usleep_range(1000, 2000);
 		} else if (!ret) {
 			ret = -EIO;
@@ -826,10 +854,15 @@ static int zx279133_woe_tx_stop_locked(struct zte_nppt_woe *lease, bool can_wait
 	if (!lease->rx_started)
 		(void)zx279133_np_qca_woe_mode_sync_locked(eth, false);
 	if (ret) {
-		zx279133_woe_tx_reclaim_fault(lease);
+		zx279133_woe_tx_fault(lease, reason);
 		dev_err(eth->dev, "QCA WOE TX stop failed: %d\n", ret);
-	} else if (READ_ONCE(lease->tx_pool_fault)) {
-		ret = -EIO;
+	}
+	/* A failed synchronous stop has no fault worker to cancel restart.
+	 * Keep RX admission independent of a quarantined TX pool.
+	 */
+	if (READ_ONCE(lease->tx_pool_fault)) {
+		lease->tx_enabled = false;
+		return ret ?: -EIO;
 	}
 	return ret;
 }
@@ -887,7 +920,7 @@ static int zx279133_woe_tx_start_locked(struct zte_nppt_woe *lease)
 	       eth->base + WOE_CONTROL);
 	if (readl(eth->base + WOE_CONTROL) !=
 	    (control | WOE_ENABLE_TX | WOE_ENABLE_GLOBAL)) {
-		zx279133_woe_tx_reclaim_fault(lease);
+		zx279133_woe_tx_fault(lease, "start");
 		return -EIO;
 	}
 	lease->tx_enabled = true;
@@ -918,13 +951,13 @@ static void zx279133_woe_tx_unprepare(struct zte_nppt_woe *lease)
 	if (!lease->tx_prepared || READ_ONCE(lease->tx_pool_fault))
 		goto unlock;
 	if (readl(eth->base + WOE_CONTROL) & WOE_ENABLE_TX) {
-		zx279133_woe_tx_reclaim_fault(lease);
+		zx279133_woe_tx_fault(lease, "tx_enabled");
 		goto unlock;
 	}
 	free_read = readl(eth->base + WOE_FREE_READ);
 	fifo_count = readl(eth->base + WOE_FREE_FIFO) & WOE_FREE_FIFO_COUNT;
 	if (free_read || fifo_count) {
-		zx279133_woe_tx_reclaim_fault(lease);
+		zx279133_woe_tx_fault(lease, "free_pool");
 		dev_err(eth->dev,
 			"QCA WOE TX free pool still owned: read=%#x fifo=%u\n",
 			free_read, fifo_count);
@@ -976,6 +1009,7 @@ static int zx279133_woe_tx_reclaim_batch(struct zte_nppt_woe *lease,
 	struct zx279133_eth *eth = lease->provider->eth;
 	__be32 *addresses = lease->free.cpu;
 	u16 indices[ZTE_NPPT_WOE_TX_BATCH];
+	const char *reason;
 	unsigned long flags;
 	u32 next, read_index;
 	unsigned int i;
@@ -998,6 +1032,7 @@ static int zx279133_woe_tx_reclaim_batch(struct zte_nppt_woe *lease,
 	read_index = readl(eth->base + WOE_FREE_READ);
 	if (read_index >= ZTE_NPPT_WOE_ENTRIES) {
 		lease->tx_invalid++;
+		reason = "free_read";
 		ret = -EIO;
 		goto fault;
 	}
@@ -1008,17 +1043,20 @@ static int zx279133_woe_tx_reclaim_batch(struct zte_nppt_woe *lease,
 	if (count > (read_index + ZTE_NPPT_WOE_ENTRIES - lease->free_write - 1) %
 		    ZTE_NPPT_WOE_ENTRIES) {
 		lease->tx_full++;
+		reason = "free_full";
 		ret = -ENOSPC;
 		goto fault;
 	}
 	for (i = 0; i < count; i++) {
 		if (indices[i] >= ZTE_NPPT_WOE_ENTRIES) {
 			lease->tx_invalid++;
+			reason = "payload_dma";
 			ret = -EINVAL;
 			goto rollback;
 		}
 		if (lease->payload_in_free[indices[i]]) {
 			lease->tx_duplicate++;
+			reason = "duplicate";
 			ret = -EALREADY;
 			goto rollback;
 		}
@@ -1040,9 +1078,7 @@ rollback:
 	while (i)
 		lease->payload_in_free[indices[--i]] = false;
 fault:
-	WRITE_ONCE(lease->tx_pool_fault, true);
-	if (READ_ONCE(lease->tx_started))
-		schedule_work(&lease->tx_fault_work);
+	zx279133_woe_tx_fault_locked(lease, reason);
 unlock:
 	spin_unlock_irqrestore(&lease->reclaim_lock, flags);
 	return ret;
@@ -1706,14 +1742,16 @@ static int zx279133_woe_row_clear(struct zte_nppt *np,
 }
 
 static u32 zx279133_woe_ap_bssid_r36(const struct zte_nppt_woe_peer *peer,
-				     bool isolate, bool hairpin_cpu)
+				     bool isolate)
 {
-	u32 flags = 0;
+	u32 flags;
 
-	if (isolate)
-		flags |= ZX279133_WIFI_VPORT_F_ISOLATE;
-	if (hairpin_cpu)
-		flags |= ZX279133_WIFI_VPORT_F_HAIRPIN_CPU;
+	/* PC 4756 takes same-VAP unicast before the L2 bridge hook. D17
+	 * must drop isolated traffic or punt it (0x65) to mac80211 for
+	 * intra-BSS forwarding, even while only REO8 is running.
+	 */
+	flags = isolate ? ZX279133_WIFI_VPORT_F_ISOLATE :
+			  ZX279133_WIFI_VPORT_F_HAIRPIN_CPU;
 	return BIT(31) | BIT(27) | BIT(25) | flags |
 	       FIELD_PREP(GENMASK(21, 20), peer->pdev_id) |
 	       FIELD_PREP(GENMASK(19, 18), peer->pmac_id) |
@@ -1738,7 +1776,10 @@ static int zx279133_woe_sta_add(struct zx279133_woe_provider *provider,
 			logical_ssid = owner->logical_ssid;
 			sta->ap_generation = owner->peer.generation;
 		}
-		if (!owner->mac.words && !owner->v2.words)
+		/* A retiring STA still owns its identity until flow reset and
+		 * TID restoration have both completed.
+		 */
+		if (owner->peer.bssid || !owner->logical_ssid)
 			continue;
 		if (ether_addr_equal(owner->peer.mac, peer->mac) ||
 		    (owner->peer.vdev_id == peer->vdev_id &&
@@ -1749,7 +1790,6 @@ static int zx279133_woe_sta_add(struct zx279133_woe_provider *provider,
 		return -EAGAIN;
 
 	sta->group = group;
-	sta->logical_ssid = logical_ssid;
 	sta->peer = *peer;
 
 	/* SDT 0x6b (4-word ZCAM): zfp-woe-qca REO8 -> {group * 8, logical_ssid} */
@@ -1761,6 +1801,9 @@ static int zx279133_woe_sta_add(struct zx279133_woe_provider *provider,
 				   v2_key, sizeof(v2_key),
 				   eth->woe_staid_v2_table_id,
 				   v2_rsp, sizeof(v2_rsp), 4);
+	/* A failed write still owns a row. An allocation retry owns none. */
+	if (sta->v2.words)
+		sta->logical_ssid = logical_ssid;
 	if (ret)
 		return ret;
 
@@ -1790,7 +1833,7 @@ static int zx279133_woe_ap_add(struct zx279133_woe_provider *provider,
 	struct zx279133_woe_sta *sta = &provider->stations[group];
 	u32 *row = sta->bssid.installed;
 	u32 slots;
-	bool isolate = false, hairpin = false, is_wan = false;
+	bool isolate = false, is_wan = false;
 	unsigned int i;
 	int ret;
 
@@ -1813,10 +1856,9 @@ static int zx279133_woe_ap_add(struct zx279133_woe_provider *provider,
 
 	if (ap_dev) {
 		is_wan = zx279133_wifi_compute_is_wan(ap_dev);
-		if (netif_is_bridge_port(ap_dev)) {
-			isolate = br_port_flag_is_set(ap_dev, BR_ISOLATED);
-			hairpin = br_port_flag_is_set(ap_dev, BR_HAIRPIN_MODE);
-		}
+		rcu_read_lock();
+		isolate = br_port_flag_is_set(ap_dev, BR_ISOLATED);
+		rcu_read_unlock();
 	}
 
 	sta->group = group;
@@ -1824,14 +1866,13 @@ static int zx279133_woe_ap_add(struct zx279133_woe_provider *provider,
 	sta->peer = *peer;
 	sta->is_wan = is_wan;
 	sta->isolate = isolate;
-	sta->hairpin_cpu = hairpin;
 
 	row[0] = get_unaligned_be32(peer->mac + 2);
 	row[1] = get_unaligned_be16(peer->mac) | ((u32)(group * 8) << 16);
 	row[2] = FIELD_PREP(GENMASK(20, 15), peer->bank_id) |
 		 FIELD_PREP(GENMASK(11, 6), 49) |
 		 FIELD_PREP(GENMASK(5, 1), ZX279133_WIFI_IDM_PUNT_Q);
-	row[3] = zx279133_woe_ap_bssid_r36(peer, isolate, hairpin);
+	row[3] = zx279133_woe_ap_bssid_r36(peer, isolate);
 
 	sta->ssid.installed[0] = BIT(31) | ((u32)(peer->pmac_id & 1U) << 24) |
 				 sta->logical_ssid;
@@ -1864,7 +1905,8 @@ static void zx279133_woe_ap_revoke(struct zte_nppt_woe *lease, u16 group,
 		ap->generation = generation;
 		RCU_INIT_POINTER(ap->dev, NULL);
 	}
-	if (generation >= ap->tx_generation) {
+	/* A pending install has no published station to unmap yet. */
+	if (ap->tx_generation && generation >= ap->tx_generation) {
 		struct zx279133_woe_sta *sta = &provider->stations[group];
 
 		ap->tx_generation = 0;
@@ -2285,7 +2327,7 @@ fault:
 		lease->ser.failed = lease->ser.stage;
 	lease->ser.stage = WOE_SER_QUARANTINED;
 	lease->rx_stop_fault = true;
-	WRITE_ONCE(lease->tx_pool_fault, true);
+	zx279133_woe_tx_fault(lease, "ser");
 	dev_err(eth->dev,
 		"QCA WOE SER quarantined: stage=%u error=%d reclaimed=%u\n",
 		lease->ser.failed, ret, lease->ser.reclaimed);
@@ -2577,25 +2619,18 @@ static void zx279133_qca_refresh_ap_policy(struct zx279133_eth *eth,
 	}
 	for (i = 0; i < ARRAY_SIZE(lease->aps); i++) {
 		struct zx279133_woe_sta *ap = &provider->stations[i];
-		bool now_wan, now_iso = false, now_hp = false;
-		u32 new_r36;
+		bool now_wan, now_iso;
 
 		if (rcu_access_pointer(lease->aps[i].dev) != dev ||
 		    !ap->ap_ready)
 			continue;
 		now_wan = zx279133_wifi_compute_is_wan(dev);
-		if (netif_is_bridge_port(dev)) {
-			now_iso = br_port_flag_is_set(dev, BR_ISOLATED);
-			now_hp = br_port_flag_is_set(dev, BR_HAIRPIN_MODE);
-		}
-		if (now_wan == ap->is_wan && now_iso == ap->isolate &&
-		    now_hp == ap->hairpin_cpu)
+		now_iso = br_port_flag_is_set(dev, BR_ISOLATED);
+		if (now_wan == ap->is_wan && now_iso == ap->isolate)
 			break;
 		ap->is_wan = now_wan;
 		ap->isolate = now_iso;
-		ap->hairpin_cpu = now_hp;
-		new_r36 = zx279133_woe_ap_bssid_r36(&ap->peer, now_iso, now_hp);
-		ap->bssid.installed[3] = new_r36;
+		ap->bssid.installed[3] = zx279133_woe_ap_bssid_r36(&ap->peer, now_iso);
 		spin_unlock_bh(&provider->ap_lock);
 
 		(void)zx279133_np_wifi_port_setup(eth, ap->logical_ssid,
@@ -2681,12 +2716,13 @@ static void zx279133_qca_backend_debugfs_show(struct seq_file *s,
 		   zx279133_wifi_wmm_qos_enabled() ? 1U : 0U,
 		   aps, stas, READ_ONCE(woe_rx_tp_count));
 	if (lease) {
+		const char *fault = READ_ONCE(lease->tx_pool_fault);
+
 		seq_printf(s,
 			   "  lease=%llu tx_prep=%u tx_on=%u tx_reclaimed=%llu tx_fault=%u rx_prep=%u rx_on=%u rx_hp=%u pub=%llu ret=%llu raw=%llu raw_drop=%llu copy=%lld copy_drop=%lld ser=%u\n",
 			   lease->id, lease->tx_prepared ? 1U : 0U,
 			   READ_ONCE(lease->tx_started) ? 1U : 0U,
-			   lease->tx_reclaimed,
-			   READ_ONCE(lease->tx_pool_fault) ? 1U : 0U,
+			   READ_ONCE(lease->tx_reclaimed), fault ? 1U : 0U,
 			   lease->rx_prepared ? 1U : 0U,
 			   READ_ONCE(lease->rx_started) ? 1U : 0U,
 			   READ_ONCE(lease->rx_stock_hp),
@@ -2697,6 +2733,9 @@ static void zx279133_qca_backend_debugfs_show(struct seq_file *s,
 			   (long long)atomic64_read(&lease->rx_copy_packets),
 			   (long long)atomic64_read(&lease->rx_copy_dropped),
 			   lease->ser.stage);
+		seq_printf(s, "  tx_fault_reason=%s tx_invalid=%llu tx_duplicate=%llu tx_full=%llu\n",
+			   fault ?: "none", READ_ONCE(lease->tx_invalid),
+			   READ_ONCE(lease->tx_duplicate), READ_ONCE(lease->tx_full));
 	}
 	spin_unlock_bh(&provider->ap_lock);
 	rcu_read_unlock();

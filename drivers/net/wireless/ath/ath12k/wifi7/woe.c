@@ -559,7 +559,10 @@ unlock:
 	memset(skb->cb, 0, sizeof(skb->cb));
 	*IEEE80211_SKB_RXCB(skb) = status;
 	skb->ip_summed = CHECKSUM_NONE;
-	ieee80211_rx_napi(ath12k_ar_to_hw(ar), link_sta, skb, napi);
+	/* WOE runs from the IDM poll. Do not feed that poll's GRO list from
+	 * mac80211's synchronous forwarding and local-delivery paths.
+	 */
+	ieee80211_rx_napi(ath12k_ar_to_hw(ar), link_sta, skb, NULL);
 	return true;
 }
 
