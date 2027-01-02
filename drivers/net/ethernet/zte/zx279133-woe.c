@@ -941,7 +941,7 @@ static irqreturn_t zx132_woe_tx_irq(int irq, void *dev_id)
 			p->tx_irq_disabled = true;
 		}
 		atomic64_inc(&p->irq_storm_heals);
-		queue_delayed_work(system_unbound_wq, &p->irq_heal_work,
+		queue_delayed_work(system_dfl_wq, &p->irq_heal_work,
 				   msecs_to_jiffies(ZTE_WOE_IRQ_HEAL_MS));
 	}
 	spin_unlock_irqrestore(&p->tx_lock, flags);
@@ -998,7 +998,7 @@ static irqreturn_t zx132_woe_rx_irq(int irq, void *dev_id)
 			p->rx_irq_disabled = true;
 		}
 		atomic64_inc(&p->irq_storm_heals);
-		queue_delayed_work(system_unbound_wq, &p->irq_heal_work,
+		queue_delayed_work(system_dfl_wq, &p->irq_heal_work,
 				   msecs_to_jiffies(ZTE_WOE_IRQ_HEAL_MS));
 	}
 	spin_unlock_irqrestore(&p->tx_lock, flags);
@@ -1140,7 +1140,7 @@ static irqreturn_t zx133_woe_tx_irq(int irq, void *dev_id)
 				w->tx_133_irq_disabled = true;
 			}
 			atomic64_inc(&w->ports[0].irq_storm_heals);
-			queue_delayed_work(system_unbound_wq,
+			queue_delayed_work(system_dfl_wq,
 					   &w->irq_133_heal_work,
 					   msecs_to_jiffies(ZTE_WOE_IRQ_HEAL_MS));
 		}
@@ -1156,7 +1156,7 @@ static irqreturn_t zx133_woe_tx_irq(int irq, void *dev_id)
  *  - 0x504c only gates new event latches; latched bits in 0x5054 keep driving
  *    level-high SPI 173 until cleared via active-low 0x5050 (0U clears all).
  *  - On storm, mask 0x504c=0, clear 0x5050=0, disable_irq_nosync(irq), and
- *    schedule recovery on system_unbound_wq so the interrupted CPU never
+ *    schedule recovery on system_dfl_wq so the interrupted CPU never
  *    livelocks or starves its own heal worker.
  */
 static irqreturn_t zx133_woe_rx_irq(int irq, void *dev_id)
@@ -1288,7 +1288,7 @@ static irqreturn_t zx133_woe_rx_irq(int irq, void *dev_id)
 				w->rx_133_irq_disabled = true;
 			}
 			atomic64_inc(&w->ports[0].irq_storm_heals);
-			queue_delayed_work(system_unbound_wq,
+			queue_delayed_work(system_dfl_wq,
 					   &w->irq_133_heal_work,
 					   msecs_to_jiffies(ZTE_WOE_IRQ_HEAL_MS));
 		}

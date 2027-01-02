@@ -179,7 +179,7 @@ int ath12k_woe_rx_stock_poll(struct ath12k_base *ab, struct sk_buff_head *msdus,
 	woe->ops->rx_publish(woe->lease, head);
 	spin_lock_bh(&ab->dp->dp_lock);
 	if (woe->tids_enabled)
-		queue_delayed_work(system_unbound_wq, &woe->reap_work, 1);
+		queue_delayed_work(system_dfl_wq, &woe->reap_work, 1);
 	spin_unlock_bh(&ab->dp->dp_lock);
 	return delivered;
 }
@@ -286,7 +286,7 @@ refill:
 		if (native)
 			ab->hif.ops->schedule_rx(&ab->ext_irq_grp[0]);
 		if (!ret && (done->held || done->count == ZTE_NPPT_WOE_RX_BATCH))
-			queue_delayed_work(system_unbound_wq, &woe->reap_work,
+			queue_delayed_work(system_dfl_wq, &woe->reap_work,
 					   done->count == ZTE_NPPT_WOE_RX_BATCH ? 0 : 1);
 	}
 	spin_unlock_bh(&ab->dp->dp_lock);
@@ -398,7 +398,7 @@ static void ath12k_woe_tid_work(struct work_struct *work)
 		}
 	}
 	if (retry && woe->tids_enabled)
-		queue_delayed_work(system_unbound_wq, &woe->tid_work, HZ);
+		queue_delayed_work(system_dfl_wq, &woe->tid_work, HZ);
 	spin_unlock_bh(&ab->dp->dp_lock);
 }
 
@@ -464,7 +464,7 @@ void ath12k_woe_peer_reserve_tids(struct ath12k_link_vif *arvif, const u8 *addr)
 			dev_hold(tid->ap_dev);
 		}
 		tid->error = 0;
-		mod_delayed_work(system_unbound_wq, &woe->tid_work, 0);
+		mod_delayed_work(system_dfl_wq, &woe->tid_work, 0);
 		break;
 	}
 out:
@@ -495,7 +495,7 @@ void ath12k_woe_peer_release_tids(struct ath12k_base *ab, struct ath12k_dp_link_
 		return;
 	ath12k_woe_ap_revoke(woe, id - 1);
 	woe->tids[id - 1].state = ATH12K_WOE_TID_RETIRING;
-	mod_delayed_work(system_unbound_wq, &woe->tid_work, 0);
+	mod_delayed_work(system_dfl_wq, &woe->tid_work, 0);
 }
 
 static bool ath12k_woe_rx_copy(void *private, struct sk_buff *skb,
