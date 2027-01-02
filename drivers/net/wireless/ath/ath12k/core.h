@@ -135,12 +135,17 @@ struct ath12k_skb_cb {
 
 struct ath12k_skb_rxcb {
 	dma_addr_t paddr;
+	struct hal_rx_desc *rx_desc;
+#if IS_ENABLED(CONFIG_ATH12K_ZTE_WOE)
+	void *woe_data;
+	u64 woe_rx_generation;
+#endif
+	bool reinjected;
 	bool is_first_msdu;
 	bool is_last_msdu;
 	bool is_continuation;
 	bool is_mcbc;
 	bool is_eapol;
-	struct hal_rx_desc *rx_desc;
 	u8 err_rel_src;
 	u8 err_code;
 	u8 hw_link_id;
@@ -961,6 +966,8 @@ struct ath12k_base {
 	struct ath12k_htc htc;
 
 	struct ath12k_dp *dp;
+	struct ath12k_woe *woe;
+	bool woe_reo_host;
 
 	void __iomem *mem;
 	unsigned long mem_len;

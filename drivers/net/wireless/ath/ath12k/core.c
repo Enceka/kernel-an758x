@@ -24,6 +24,7 @@
 #include "dp_cmn.h"
 #include "peer.h"
 #include "qmi.h"
+#include "woe.h"
 
 unsigned int ath12k_debug_mask;
 module_param_named(debug_mask, ath12k_debug_mask, uint, 0644);
@@ -204,6 +205,7 @@ int ath12k_core_suspend_late(struct ath12k_base *ab)
 	if (ret <= 0)
 		return ret;
 
+	ath12k_woe_tx_stop(ab, true);
 	ath12k_acpi_stop(ab);
 
 	ath12k_hif_irq_disable(ab);
@@ -719,6 +721,7 @@ static void ath12k_core_stop(struct ath12k_base *ab)
 	ath12k_link_sta_rhash_tbl_destroy(ab);
 
 	ath12k_core_to_group_ref_put(ab);
+	ath12k_woe_tx_stop(ab, !test_bit(ATH12K_FLAG_CRASH_FLUSH, &ab->dev_flags));
 
 	if (!test_bit(ATH12K_FLAG_CRASH_FLUSH, &ab->dev_flags)) {
 		ath12k_dp_reoq_lut_addr_reset(ath12k_ab_to_dp(ab));
@@ -982,6 +985,7 @@ static int ath12k_core_start(struct ath12k_base *ab)
 		goto err_hif_stop;
 	}
 
+	ath12k_woe_rx_prepare(ab);
 	ret = ath12k_wmi_cmd_init(ab);
 	if (ret) {
 		ath12k_err(ab, "failed to send wmi init cmd: %d\n", ret);
@@ -1037,6 +1041,7 @@ static void ath12k_core_device_cleanup(struct ath12k_base *ab)
 {
 	mutex_lock(&ab->core_lock);
 
+	ath12k_woe_tx_stop(ab, !test_bit(ATH12K_FLAG_CRASH_FLUSH, &ab->dev_flags));
 	ath12k_hif_irq_disable(ab);
 	ath12k_core_pdev_destroy(ab);
 
@@ -1767,6 +1772,8 @@ static void ath12k_core_reset(struct work_struct *work)
 
 	ath12k_coredump_collect(ab);
 	ath12k_core_pre_reconfigure_recovery(ab);
+	if (ath12k_woe_ser_prepare(ab))
+		return;
 
 	ath12k_core_post_reconfigure_recovery(ab);
 

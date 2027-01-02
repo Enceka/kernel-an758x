@@ -26,6 +26,11 @@
 #include "../testmode.h"
 #include "hal.h"
 #include "dp_tx.h"
+#include "../woe.h"
+#ifdef CONFIG_ATH12K_ZTE_WOE
+#include <linux/zte_nppt_woe.h>
+#include <net/flow_offload.h>
+#endif
 
 static const guid_t wcn7850_uuid = GUID_INIT(0xf634f534, 0x6147, 0x11ec,
 					     0x90, 0xd6, 0x02, 0x42,
@@ -1174,7 +1179,45 @@ skip_peer_find:
 	}
 }
 
+#ifdef CONFIG_ATH12K_ZTE_WOE
+static int ath12k_wifi7_net_fill_forward_path(struct ieee80211_hw *hw,
+					       struct ieee80211_vif *vif,
+					       struct ieee80211_sta *sta,
+					       struct net_device_path_ctx *ctx,
+					       struct net_device_path *path)
+{
+	struct ath12k *ar = ath12k_ah_to_ar(ath12k_hw_to_ah(hw), 0);
+
+	if (!ar->ab->woe_reo_host || vif->type != NL80211_IFTYPE_AP || !sta ||
+	    READ_ONCE(ath12k_sta_to_ahsta(sta)->state) != IEEE80211_STA_AUTHORIZED)
+		return -ENOENT;
+	path->type = DEV_PATH_IEEE80211;
+	path->dev = ctx->dev;
+	ctx->dev = NULL;
+	return 0;
+}
+
+static int ath12k_wifi7_net_setup_tc(struct ieee80211_hw *hw,
+				     struct ieee80211_vif *vif,
+				     struct net_device *dev,
+				     enum tc_setup_type type, void *type_data)
+{
+	struct flow_block_offload *bo = type_data;
+
+	if (type != TC_SETUP_FT)
+		return -EOPNOTSUPP;
+	if (bo->command == FLOW_BLOCK_BIND &&
+	    (vif->type != NL80211_IFTYPE_AP || ieee80211_vif_to_wdev(vif)->netdev != dev))
+		return -EOPNOTSUPP;
+	return zte_nppt_woe_setup_ft(dev, type_data);
+}
+#endif
+
 static const struct ieee80211_ops ath12k_ops_wifi7 = {
+#ifdef CONFIG_ATH12K_ZTE_WOE
+	.net_setup_tc			= ath12k_wifi7_net_setup_tc,
+	.net_fill_forward_path		= ath12k_wifi7_net_fill_forward_path,
+#endif
 	.tx				= ath12k_wifi7_mac_op_tx,
 	.wake_tx_queue			= ieee80211_handle_wake_tx_queue,
 	.start                          = ath12k_mac_op_start,

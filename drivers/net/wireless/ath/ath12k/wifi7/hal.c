@@ -13,6 +13,7 @@
 #include "hal_qcn9274.h"
 #include "hal_wcn7850.h"
 #include "hal_qcc2072.h"
+#include "../woe.h"
 
 static const struct ath12k_hw_version_map ath12k_wifi7_hw_ver_map[] = {
 	[ATH12K_HW_QCN9274_HW10] = {
@@ -696,6 +697,7 @@ void ath12k_wifi7_hal_cc_config(struct ath12k_base *ab)
 	val = ath12k_hif_read32(ab, wbm_base + HAL_WBM_SW_COOKIE_CONVERT_CFG);
 	val |= u32_encode_bits(1, HAL_WBM_SW_COOKIE_CONV_CFG_GLOBAL_EN) |
 	       hal->hal_params->wbm2sw_cc_enable;
+	val = ath12k_woe_wbm_cc_mask(ab, val);
 
 	ath12k_hif_write32(ab, wbm_base + HAL_WBM_SW_COOKIE_CONVERT_CFG, val);
 }

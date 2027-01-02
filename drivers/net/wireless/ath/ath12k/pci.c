@@ -18,6 +18,9 @@
 #include "debug.h"
 #include "hal.h"
 #include "qmi.h"
+#ifdef CONFIG_ATH12K_ZTE_WOE
+#include "wifi7/hal.h"
+#endif
 
 #define ATH12K_PCI_BAR_NUM		0
 #define ATH12K_PCI_DMA_MASK		36
@@ -162,6 +165,32 @@ static u32 ath12k_pci_get_window_start(struct ath12k_base *ab,
 
 	return window_start;
 }
+
+#ifdef CONFIG_ATH12K_ZTE_WOE
+static int ath12k_pci_doorbell_resource(struct ath12k_base *ab, u32 reg,
+					phys_addr_t *addr)
+{
+	struct pci_dev *pdev = to_pci_dev(ab->dev);
+	u32 offset;
+
+	if (!IS_ALIGNED(reg, sizeof(u32)))
+		return -EINVAL;
+	if (ab->hw_params->supports_shadow_regs) {
+		if (reg < HAL_SHADOW_BASE_ADDR || reg >= HAL_SHADOW_REG(HAL_SHADOW_NUM_REGS))
+			return -ERANGE;
+		offset = reg;
+	} else {
+		if (!ab->static_window_map ||
+		    ath12k_pci_get_window_start(ab, reg) != 3 * WINDOW_START)
+			return -EOPNOTSUPP;
+		offset = 3 * WINDOW_START + (reg & WINDOW_RANGE_MASK);
+	}
+	if (offset + sizeof(u32) > ab->mem_len)
+		return -ERANGE;
+	*addr = pci_resource_start(pdev, ATH12K_PCI_BAR_NUM) + offset;
+	return 0;
+}
+#endif
 
 static inline bool ath12k_pci_is_offset_within_mhi_region(u32 offset)
 {
@@ -508,8 +537,7 @@ static int ath12k_pci_ext_grp_napi_poll(struct napi_struct *napi, int budget)
 	int i;
 
 	work_done = ath12k_dp_service_srng(dp, irq_grp, budget);
-	if (work_done < budget) {
-		napi_complete_done(napi, work_done);
+	if (work_done < budget && napi_complete_done(napi, work_done)) {
 		for (i = 0; i < irq_grp->num_irq; i++)
 			enable_irq(irq_grp->ab->irq_num[irq_grp->irqs[i]]);
 	}
@@ -520,25 +548,26 @@ static int ath12k_pci_ext_grp_napi_poll(struct napi_struct *napi, int budget)
 	return work_done;
 }
 
-static irqreturn_t ath12k_pci_ext_interrupt_handler(int irq, void *arg)
+static void ath12k_pci_schedule_rx(struct ath12k_ext_irq_grp *irq_grp)
 {
-	struct ath12k_ext_irq_grp *irq_grp = arg;
 	struct ath12k_base *ab = irq_grp->ab;
 	int i;
 
-	if (!test_bit(ATH12K_FLAG_EXT_IRQ_ENABLED, &ab->dev_flags))
-		return IRQ_HANDLED;
+	if (!test_bit(ATH12K_FLAG_EXT_IRQ_ENABLED, &ab->dev_flags) ||
+	    !napi_schedule_prep(&irq_grp->napi))
+		return;
+	for (i = 0; i < irq_grp->num_irq; i++)
+		disable_irq_nosync(ab->irq_num[irq_grp->irqs[i]]);
+	__napi_schedule(&irq_grp->napi);
+}
+
+static irqreturn_t ath12k_pci_ext_interrupt_handler(int irq, void *arg)
+{
+	struct ath12k_ext_irq_grp *irq_grp = arg;
 
 	ath12k_dbg(irq_grp->ab, ATH12K_DBG_PCI, "ext irq:%d\n", irq);
-
-	/* last interrupt received for this group */
 	irq_grp->timestamp = jiffies;
-
-	for (i = 0; i < irq_grp->num_irq; i++)
-		disable_irq_nosync(irq_grp->ab->irq_num[irq_grp->irqs[i]]);
-
-	napi_schedule(&irq_grp->napi);
-
+	ath12k_pci_schedule_rx(irq_grp);
 	return IRQ_HANDLED;
 }
 
@@ -1498,6 +1527,10 @@ static const struct ath12k_hif_ops ath12k_pci_hif_ops = {
 	.stop = ath12k_pci_stop,
 	.read32 = ath12k_pci_read32,
 	.write32 = ath12k_pci_write32,
+#ifdef CONFIG_ATH12K_ZTE_WOE
+	.doorbell_resource = ath12k_pci_doorbell_resource,
+	.schedule_rx = ath12k_pci_schedule_rx,
+#endif
 	.power_down = ath12k_pci_power_down,
 	.power_up = ath12k_pci_power_up,
 	.suspend = ath12k_pci_hif_suspend,

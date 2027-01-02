@@ -8,6 +8,7 @@
 #include "dp_peer.h"
 #include "debug.h"
 #include "debugfs.h"
+#include "woe.h"
 
 void ath12k_dp_link_peer_free(struct ath12k_dp_link_peer *peer)
 {
@@ -81,7 +82,7 @@ ath12k_dp_link_peer_find_by_ml_id(struct ath12k_dp *dp, int ml_peer_id)
 	return NULL;
 }
 
-static struct ath12k_dp_link_peer *
+struct ath12k_dp_link_peer *
 ath12k_dp_link_peer_search_by_id(struct ath12k_dp *dp, int peer_id)
 {
 	struct ath12k_dp_link_peer *peer;
@@ -148,6 +149,7 @@ void ath12k_dp_link_peer_unmap_event(struct ath12k_base *ab, u16 peer_id)
 	ath12k_dbg(ab, ATH12K_DBG_DP_HTT, "htt peer unmap vdev %d peer %pM id %d\n",
 		   peer->vdev_id, peer->addr, peer_id);
 
+	ath12k_woe_peer_release_tids(ab, peer);
 	ath12k_dp_link_peer_free(peer);
 	wake_up(&ab->peer_mapping_wq);
 

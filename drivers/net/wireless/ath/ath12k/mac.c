@@ -23,6 +23,7 @@
 #include "debugfs_sta.h"
 #include "dp.h"
 #include "dp_cmn.h"
+#include "woe.h"
 
 #define CHAN2G(_channel, _freq, _flags) { \
 	.band                   = NL80211_BAND_2GHZ, \
@@ -1249,6 +1250,7 @@ void ath12k_mac_peer_cleanup_all(struct ath12k *ar)
 
 		ath12k_dp_link_peer_rhash_delete(dp, peer);
 
+		ath12k_woe_peer_release_tids(ab, peer);
 		list_move(&peer->list, &peers);
 	}
 	spin_unlock_bh(&dp->dp_lock);
@@ -6108,6 +6110,9 @@ static int ath12k_mac_set_key(struct ath12k *ar, enum set_key_cmd cmd,
 
 	key->hw_key_idx = key->keyidx;
 
+	if (IS_ENABLED(CONFIG_ATH12K_ZTE_WOE) && (key->flags & IEEE80211_KEY_FLAG_PAIRWISE))
+		ath12k_woe_peer_route(arvif, peer_addr, false);
+
 	/* the peer should not disappear in mid-way (unless FW goes awry) since
 	 * we already hold wiphy lock. we just make sure its there now.
 	 */
@@ -6129,6 +6134,11 @@ static int ath12k_mac_set_key(struct ath12k *ar, enum set_key_cmd cmd,
 		return 0;
 	}
 
+	if (peer->woe_pairwise_key && (key->flags & IEEE80211_KEY_FLAG_PAIRWISE)) {
+		peer->woe_pairwise_key = false;
+		ath12k_woe_tx_key_revoke(ab, peer);
+		ath12k_woe_peer_release_tids(ab, peer);
+	}
 	spin_unlock_bh(&dp->dp_lock);
 
 	if (key->flags & IEEE80211_KEY_FLAG_PAIRWISE)
@@ -6155,6 +6165,11 @@ static int ath12k_mac_set_key(struct ath12k *ar, enum set_key_cmd cmd,
 		peer->dp_peer->keys[key->keyidx] = key;
 		if (key->flags & IEEE80211_KEY_FLAG_PAIRWISE) {
 			peer->dp_peer->ucast_keyidx = key->keyidx;
+			peer->woe_pairwise_key = ab->woe_reo_host &&
+				(key->cipher == WLAN_CIPHER_SUITE_CCMP ||
+				 key->cipher == WLAN_CIPHER_SUITE_CCMP_256 ||
+				 key->cipher == WLAN_CIPHER_SUITE_GCMP ||
+				 key->cipher == WLAN_CIPHER_SUITE_GCMP_256);
 			peer->dp_peer->sec_type =
 					ath12k_dp_tx_get_encrypt_type(key->cipher);
 		} else {
@@ -6194,6 +6209,12 @@ static int ath12k_mac_set_key(struct ath12k *ar, enum set_key_cmd cmd,
 
 	spin_unlock_bh(&dp->dp_lock);
 
+	/* A pairwise rekey can complete on a station already authorized. */
+	if (ab->woe_reo_host && sta && cmd == SET_KEY &&
+	    (key->flags & IEEE80211_KEY_FLAG_PAIRWISE)) {
+		ath12k_woe_peer_reserve_tids(arvif, peer_addr);
+		ath12k_woe_peer_route(arvif, peer_addr, true);
+	}
 	return 0;
 }
 
@@ -7028,6 +7049,7 @@ static void ath12k_mac_station_post_remove(struct ath12k *ar,
 			    vif->addr, arvif->vdev_id);
 		peer->sta = NULL;
 
+		ath12k_woe_peer_release_tids(ar->ab, peer);
 		ath12k_dp_link_peer_free(peer);
 		ar->num_peers--;
 	}
@@ -7045,12 +7067,15 @@ static int ath12k_mac_station_unauthorize(struct ath12k *ar,
 
 	lockdep_assert_wiphy(ath12k_ar_to_hw(ar)->wiphy);
 
+	ath12k_woe_peer_route(arvif, arsta->addr, false);
 	spin_lock_bh(&dp->dp_lock);
 
 	peer = ath12k_dp_link_peer_find_by_vdev_and_addr(dp, arvif->vdev_id,
 							 arsta->addr);
-	if (peer)
+	if (peer) {
 		peer->is_authorized = false;
+		ath12k_woe_peer_release_tids(ar->ab, peer);
+	}
 
 	spin_unlock_bh(&dp->dp_lock);
 
@@ -7102,6 +7127,8 @@ static int ath12k_mac_station_authorize(struct ath12k *ar,
 		}
 	}
 
+	ath12k_woe_peer_reserve_tids(arvif, arsta->addr);
+	ath12k_woe_peer_route(arvif, arsta->addr, true);
 	return 0;
 }
 
@@ -7964,7 +7991,7 @@ ml_peer_id_clear:
 exit:
 	/* update the state if everything went well */
 	if (!ret)
-		ahsta->state = new_state;
+		WRITE_ONCE(ahsta->state, new_state);
 
 	return ret;
 }
@@ -9795,7 +9822,7 @@ static int ath12k_mac_start(struct ath12k *ar)
 		goto err;
 	}
 
-	ret = ath12k_dp_tx_htt_h2t_ppdu_stats_req(ar,
+	ret = ath12k_dp_tx_htt_h2t_ppdu_stats_req(ar, ath12k_woe_rx_stock(ab) ? 0 :
 						  HTT_PPDU_STATS_TAG_DEFAULT);
 	if (ret) {
 		ath12k_err(ab, "failed to req ppdu stats: %d\n", ret);
@@ -9866,7 +9893,7 @@ static int ath12k_mac_start(struct ath12k *ar)
 	/* Configure monitor status ring with default rx_filter to get rx status
 	 * such as rssi, rx_duration.
 	 */
-	ret = ath12k_mac_config_mon_status_default(ar, true);
+	ret = ath12k_mac_config_mon_status_default(ar, !ath12k_woe_rx_stock(ab));
 	if (ret && (ret != -EOPNOTSUPP)) {
 		ath12k_err(ab, "failed to configure monitor status ring with default rx_filter: (%d)\n",
 			   ret);
@@ -10678,6 +10705,8 @@ int ath12k_mac_vdev_create(struct ath12k *ar, struct ath12k_link_vif *arvif)
 	}
 
 	ath12k_dp_vdev_tx_attach(ar, arvif);
+	if (!ret && ahvif->vdev_type == WMI_VDEV_TYPE_AP)
+		ath12k_woe_peer_reserve_tids(arvif, arvif->bssid);
 
 	return ret;
 

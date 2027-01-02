@@ -12,6 +12,7 @@
 #include "hal_desc.h"
 #include "hal.h"
 #include "hal_tx.h"
+#include "../woe.h"
 
 /*
  * Convert an encrypted EAPOL frame from native-WiFi format to
@@ -159,7 +160,7 @@ int ath12k_wifi7_dp_tx(struct ath12k_pdev_dp *dp_pdev, struct ath12k_link_vif *a
 
 tcl_ring_sel:
 	tcl_ring_retry = false;
-	ti.ring_id = ring_selector % dp->hw_params->max_tx_ring;
+	ti.ring_id = ring_selector % ath12k_woe_host_tx_rings(ab);
 
 	ring_map |= BIT(ti.ring_id);
 	ti.rbm_id = hal->tcl_to_wbm_rbm_map[ti.ring_id].rbm_id;
@@ -420,7 +421,7 @@ skip_htt_meta:
 		 * checking this ring earlier for each pkt tx.
 		 * Restart ring selection if some rings are not checked yet.
 		 */
-		if (ring_map != (BIT(dp->hw_params->max_tx_ring) - 1) &&
+		if (ring_map != (BIT(ath12k_woe_host_tx_rings(ab)) - 1) &&
 		    dp->hw_params->tcl_ring_retry) {
 			tcl_ring_retry = true;
 			ring_selector++;
@@ -919,6 +920,7 @@ ath12k_wifi7_dp_tx_status_parse(struct ath12k_dp *dp,
 
 void ath12k_wifi7_dp_tx_completion_handler(struct ath12k_dp *dp, int ring_id)
 {
+	struct ath12k_woe_tx_batch batch = {};
 	struct ath12k_base *ab = dp->ab;
 	struct ath12k_pdev_dp *dp_pdev;
 	int hal_ring_id = dp->tx_ring[ring_id].tcl_comp_ring.ring_id;
@@ -970,6 +972,8 @@ void ath12k_wifi7_dp_tx_completion_handler(struct ath12k_dp *dp, int ring_id)
 		tx_ring->tx_status_tail =
 			ATH12K_TX_COMPL_NEXT(ring_size, tx_ring->tx_status_tail);
 		tx_status = &tx_ring->tx_status[tx_ring->tx_status_tail];
+		if (ath12k_woe_tx_complete(ab, ring_id, tx_status, &batch))
+			continue;
 		ath12k_wifi7_dp_tx_status_parse(dp, tx_status, &ts);
 
 		if (le32_get_bits(tx_status->info0, HAL_WBM_COMPL_TX_INFO0_CC_DONE)) {
@@ -1035,6 +1039,7 @@ void ath12k_wifi7_dp_tx_completion_handler(struct ath12k_dp *dp, int ring_id)
 						 tx_ring->tcl_data_ring_id);
 		rcu_read_unlock();
 	}
+	ath12k_woe_tx_flush(ab, &batch);
 }
 
 u32 ath12k_wifi7_dp_tx_get_vdev_bank_config(struct ath12k_base *ab,

@@ -15,6 +15,7 @@
 #include "dp.h"
 #include "dp_tx.h"
 #include "hal.h"
+#include "../woe.h"
 
 static int ath12k_wifi7_dp_service_srng(struct ath12k_dp *dp,
 					struct ath12k_ext_irq_grp *irq_grp,
@@ -53,6 +54,15 @@ static int ath12k_wifi7_dp_service_srng(struct ath12k_dp *dp,
 	if (dp->hw_params->ring_mask->rx[grp_id]) {
 		i = fls(dp->hw_params->ring_mask->rx[grp_id]) - 1;
 		work_done = ath12k_wifi7_dp_rx_process(dp, i, napi, budget);
+		budget -= work_done;
+		tot_work_done += work_done;
+		if (budget <= 0)
+			goto done;
+	}
+
+	if (dp->ab->woe_reo_host && !grp_id && budget > 0) {
+		work_done = ath12k_wifi7_dp_rx_process(dp, ATH12K_WOE_REO_RING,
+						       napi, budget);
 		budget -= work_done;
 		tot_work_done += work_done;
 		if (budget <= 0)

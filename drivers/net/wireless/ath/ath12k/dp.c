@@ -11,6 +11,7 @@
 #include "debug.h"
 #include "peer.h"
 #include "dp_cmn.h"
+#include "woe.h"
 
 enum ath12k_dp_desc_type {
 	ATH12K_DP_TX_DESC,
@@ -155,6 +156,8 @@ static int ath12k_dp_srng_calculate_msi_group(struct ath12k_base *ab,
 		grp_mask = &ab->hw_params->ring_mask->rx_err[0];
 		break;
 	case HAL_REO_DST:
+		if (ab->woe_reo_host && ring_num == ATH12K_WOE_REO_RING)
+			return 0;
 		grp_mask = &ab->hw_params->ring_mask->rx[0];
 		break;
 	case HAL_REO_STATUS:
@@ -266,6 +269,10 @@ int ath12k_dp_srng_setup(struct ath12k_base *ab, struct dp_srng *ring,
 		params.intr_batch_cntr_thres_entries =
 					HAL_SRNG_INT_BATCH_THRESHOLD_RX;
 		params.intr_timer_thres_us = HAL_SRNG_INT_TIMER_THRESHOLD_RX;
+		if (ab->woe_reo_host && ring_num == ATH12K_WOE_REO_RING) {
+			params.intr_batch_cntr_thres_entries = 128;
+			params.intr_timer_thres_us = 256;
+		}
 		break;
 	case HAL_RXDMA_BUF:
 	case HAL_RXDMA_MONITOR_BUF:
@@ -292,6 +299,11 @@ int ath12k_dp_srng_setup(struct ath12k_base *ab, struct dp_srng *ring,
 					HAL_SRNG_INT_BATCH_THRESHOLD_TX;
 			params.intr_timer_thres_us =
 					HAL_SRNG_INT_TIMER_THRESHOLD_TX;
+			if (ab->woe_reo_host && ring_num ==
+			    ab->hal.tcl_to_wbm_rbm_map[3].wbm_ring_num) {
+				params.intr_batch_cntr_thres_entries = 256;
+				params.intr_timer_thres_us = 256;
+			}
 			break;
 		}
 		/* follow through when ring_num != HAL_WBM2SW_REL_ERR_RING_NUM */
@@ -993,20 +1005,9 @@ static void ath12k_dp_cc_cleanup(struct ath12k_base *ab)
 			desc_info = dp->rxbaddr[i];
 
 			for (j = 0; j < ATH12K_MAX_SPT_ENTRIES; j++) {
-				if (!desc_info[j].in_use) {
+				if (!desc_info[j].in_use)
 					list_del(&desc_info[j].list);
-					continue;
-				}
-
-				skb = desc_info[j].skb;
-				if (!skb)
-					continue;
-
-				if (!ATH12K_SKB_RXCB(skb)->unmapped)
-					dma_unmap_single(ab->dev,
-							 ATH12K_SKB_RXCB(skb)->paddr,
-							 skb->len + skb_tailroom(skb),
-							 DMA_FROM_DEVICE);
+				skb = ath12k_dp_rx_take_buffer(dp, &desc_info[j], false);
 				dev_kfree_skb_any(skb);
 			}
 
@@ -1127,6 +1128,7 @@ static void ath12k_dp_cleanup(struct ath12k_base *ab)
 	if (!dp->ab)
 		return;
 
+	ath12k_woe_pool_free(ab);
 	ath12k_dp_link_desc_cleanup(ab, dp->link_desc_banks,
 				    HAL_WBM_IDLE_LINK, &dp->wbm_idle_ring);
 
@@ -1492,6 +1494,7 @@ static int ath12k_dp_setup(struct ath12k_base *ab)
 
 	dp = ath12k_ab_to_dp(ab);
 	dp->ab = ab;
+	ab->woe_reo_host = ath12k_woe_reo_host_requested(ab);
 	dp_params = &ab->profile_param->dp_params;
 
 	INIT_LIST_HEAD(&dp->reo_cmd_list);
@@ -1574,6 +1577,7 @@ static int ath12k_dp_setup(struct ath12k_base *ab)
 	for (i = 0; i < HAL_DSCP_TID_MAP_TBL_NUM_ENTRIES_MAX; i++)
 		ath12k_hal_tx_set_dscp_tid_map(ab, i);
 
+	ath12k_woe_pool_init(ab);
 	ret = ath12k_dp_rx_alloc(ab);
 	if (ret)
 		goto fail_dp_rx_free;
@@ -1583,6 +1587,7 @@ static int ath12k_dp_setup(struct ath12k_base *ab)
 	return 0;
 
 fail_dp_rx_free:
+	ath12k_woe_pool_free(ab);
 	ath12k_dp_rx_free(ab);
 
 fail_cmn_reoq_cleanup:

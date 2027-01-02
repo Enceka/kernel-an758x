@@ -11,6 +11,7 @@
 #include "hal_qcn9274.h"
 #include "hal_wcn7850.h"
 #include "hal_qcc2072.h"
+#include "../woe.h"
 
 static void
 ath12k_wifi7_dp_rx_wbm_err_free_skb(struct ath12k_dp *dp,
@@ -689,6 +690,13 @@ int ath12k_wifi7_dp_rx_process(struct ath12k_dp *dp, int ring_id,
 	for (device_id = 0; device_id < ATH12K_MAX_DEVICES; device_id++)
 		INIT_LIST_HEAD(&rx_desc_used_list[device_id]);
 
+	if (ring_id == ATH12K_WOE_REO_RING && ath12k_woe_rx_stock(ab)) {
+		total_msdu_reaped = ath12k_woe_rx_stock_poll(ab, &msdu_list, budget);
+		ath12k_wifi7_dp_rx_process_received_packets(dp, napi, &msdu_list,
+							    ring_id);
+		return total_msdu_reaped;
+	}
+
 	srng = &hal->srng_list[dp->reo_dst_ring[ring_id].ring_id];
 
 	spin_lock_bh(&srng->lock);
@@ -715,7 +723,7 @@ try_again:
 		device_id = hw_links[hw_link_id].device_id;
 		partner_dp = ath12k_dp_hw_grp_to_dp(dp_hw_grp, device_id);
 		if (unlikely(!partner_dp)) {
-			if (desc_info->skb) {
+			if (desc_info && desc_info->skb) {
 				dev_kfree_skb_any(desc_info->skb);
 				desc_info->skb = NULL;
 			}
@@ -733,19 +741,26 @@ try_again:
 			}
 		}
 
-		if (desc_info->magic != ATH12K_DP_RX_DESC_MAGIC)
+#ifdef CONFIG_ATH12K_ZTE_WOE
+		if (ab->woe_reo_host && ring_id == ATH12K_WOE_REO_RING && dp == partner_dp) {
+			u32 dma = le32_to_cpu(desc->buf_addr_info.info0);
+			struct ath12k_rx_desc_info *shared = ath12k_woe_rx_desc(ab, dma);
+
+			if (shared && (shared != desc_info || shared->cookie != cookie)) {
+				dev_warn_ratelimited(ab->dev, "invalid WOE RX cookie\n");
+				continue;
+			}
+		}
+#endif
+		if (desc_info->magic != ATH12K_DP_RX_DESC_MAGIC) {
 			ath12k_warn(ab, "Check HW CC implementation");
-
-		msdu = desc_info->skb;
-		desc_info->skb = NULL;
-
+			continue;
+		}
+		msdu = ath12k_dp_rx_take_buffer(partner_dp, desc_info, true);
+		if (!msdu)
+			continue;
 		list_add_tail(&desc_info->list, &rx_desc_used_list[device_id]);
-
 		rxcb = ATH12K_SKB_RXCB(msdu);
-		dma_unmap_single(partner_dp->dev, rxcb->paddr,
-				 msdu->len + skb_tailroom(msdu),
-				 DMA_FROM_DEVICE);
-
 		num_buffs_reaped[device_id]++;
 		dp->device_stats.reo_rx[ring_id][dp->device_id]++;
 
@@ -801,9 +816,6 @@ try_again:
 
 	spin_unlock_bh(&srng->lock);
 
-	if (!total_msdu_reaped)
-		goto exit;
-
 	for (device_id = 0; device_id < ATH12K_MAX_DEVICES; device_id++) {
 		if (!num_buffs_reaped[device_id])
 			continue;
@@ -819,7 +831,6 @@ try_again:
 	ath12k_wifi7_dp_rx_process_received_packets(dp, napi, &msdu_list,
 						    ring_id);
 
-exit:
 	return total_msdu_reaped;
 }
 
@@ -928,6 +939,12 @@ static int ath12k_wifi7_dp_rx_h_defrag_reo_reinject(struct ath12k_dp *dp,
 	spin_unlock_bh(&dp->rx_desc_lock);
 
 	ATH12K_SKB_RXCB(defrag_skb)->paddr = buf_paddr;
+	ATH12K_SKB_RXCB(defrag_skb)->unmapped = false;
+	ATH12K_SKB_RXCB(defrag_skb)->reinjected = true;
+#ifdef CONFIG_ATH12K_ZTE_WOE
+	ATH12K_SKB_RXCB(defrag_skb)->woe_data = NULL;
+	ATH12K_SKB_RXCB(defrag_skb)->woe_rx_generation = 0;
+#endif
 
 	ath12k_wifi7_hal_rx_buf_addr_info_set(&msdu0->buf_addr_info, buf_paddr,
 					      desc_info->cookie,
@@ -1298,7 +1315,6 @@ ath12k_wifi7_dp_process_rx_err_buf(struct ath12k_pdev_dp *dp_pdev,
 	struct ath12k_dp *dp = dp_pdev->dp;
 	struct ath12k_hal *hal = dp->hal;
 	struct sk_buff *msdu;
-	struct ath12k_skb_rxcb *rxcb;
 	struct hal_rx_desc_data rx_info;
 	struct hal_rx_desc *rx_desc;
 	u16 msdu_len;
@@ -1324,15 +1340,10 @@ ath12k_wifi7_dp_process_rx_err_buf(struct ath12k_pdev_dp *dp_pdev,
 	if (desc_info->magic != ATH12K_DP_RX_DESC_MAGIC)
 		ath12k_warn(dp->ab, "RX Exception, Check HW CC implementation");
 
-	msdu = desc_info->skb;
-	desc_info->skb = NULL;
-
+	msdu = ath12k_dp_rx_take_buffer(dp, desc_info, !drop);
+	if (!msdu)
+		return -EINVAL;
 	list_add_tail(&desc_info->list, used_list);
-
-	rxcb = ATH12K_SKB_RXCB(msdu);
-	dma_unmap_single(dp->dev, rxcb->paddr,
-			 msdu->len + skb_tailroom(msdu),
-			 DMA_FROM_DEVICE);
 
 	if (drop) {
 		dev_kfree_skb_any(msdu);
@@ -1379,7 +1390,6 @@ static int ath12k_dp_h_msdu_buffer_type(struct ath12k_dp *dp,
 					struct hal_reo_dest_ring *desc)
 {
 	struct ath12k_rx_desc_info *desc_info;
-	struct ath12k_skb_rxcb *rxcb;
 	struct sk_buff *msdu;
 	u64 desc_va;
 
@@ -1407,12 +1417,10 @@ static int ath12k_dp_h_msdu_buffer_type(struct ath12k_dp *dp,
 		return -EINVAL;
 	}
 
-	msdu = desc_info->skb;
-	desc_info->skb = NULL;
+	msdu = ath12k_dp_rx_take_buffer(dp, desc_info, false);
+	if (!msdu)
+		return -EINVAL;
 	list_add_tail(&desc_info->list, list);
-	rxcb = ATH12K_SKB_RXCB(msdu);
-	dma_unmap_single(dp->dev, rxcb->paddr, msdu->len + skb_tailroom(msdu),
-			 DMA_FROM_DEVICE);
 	dev_kfree_skb_any(msdu);
 
 	return 0;
@@ -1981,12 +1989,10 @@ int ath12k_wifi7_dp_rx_process_wbm_err(struct ath12k_dp *dp,
 		if (desc_info->magic != ATH12K_DP_RX_DESC_MAGIC)
 			ath12k_warn(ab, "WBM RX err, Check HW CC implementation");
 
-		msdu = desc_info->skb;
-		desc_info->skb = NULL;
-
 		device_id = desc_info->device_id;
 		partner_dp = ath12k_dp_hw_grp_to_dp(dp_hw_grp, device_id);
 		if (unlikely(!partner_dp)) {
+			msdu = xchg(&desc_info->skb, NULL);
 			ath12k_wifi7_dp_rx_wbm_err_free_skb(dp, msdu,
 							    WBM_ERR_DROP_NULL_PRTNR_DP);
 
@@ -1997,12 +2003,11 @@ int ath12k_wifi7_dp_rx_process_wbm_err(struct ath12k_dp *dp,
 			continue;
 		}
 
+		msdu = ath12k_dp_rx_take_buffer(partner_dp, desc_info, true);
+		if (!msdu)
+			continue;
 		list_add_tail(&desc_info->list, &rx_desc_used_list[device_id]);
-
 		rxcb = ATH12K_SKB_RXCB(msdu);
-		dma_unmap_single(partner_dp->dev, rxcb->paddr,
-				 msdu->len + skb_tailroom(msdu),
-				 DMA_FROM_DEVICE);
 
 		num_buffs_reaped[device_id]++;
 		total_num_buffs_reaped++;

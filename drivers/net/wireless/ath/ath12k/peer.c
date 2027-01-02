@@ -8,6 +8,7 @@
 #include "peer.h"
 #include "debug.h"
 #include "debugfs.h"
+#include "woe.h"
 
 static void ath12k_peer_delete_wait_register(struct ath12k *ar,
 					     struct ath12k_peer_delete_wait *wait,
@@ -99,6 +100,7 @@ void ath12k_peer_cleanup(struct ath12k *ar, u32 vdev_id)
 		ath12k_warn(ab, "removing stale peer %pM from vdev_id %d\n",
 			    peer->addr, vdev_id);
 
+		ath12k_woe_peer_release_tids(ab, peer);
 		ath12k_dp_link_peer_free(peer);
 		ar->num_peers--;
 	}

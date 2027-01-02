@@ -16,6 +16,7 @@
 #include "peer.h"
 #include "dp_mon.h"
 #include "debugfs_htt_stats.h"
+#include "woe.h"
 
 #define ATH12K_2GHZ_MIN_CHAN_NUM 1
 #define ATH12K_2GHZ_MAX_CHAN_NUM 14
@@ -68,6 +69,36 @@ static void ath12k_dp_rx_enqueue_free(struct ath12k_dp *dp,
 	spin_unlock_bh(&dp->rx_desc_lock);
 }
 
+/* Shared WOE buffers remain coherent and mapped for their whole lease.
+ * A re-injected fragment, on the other hand, was mapped for TX.
+ */
+struct sk_buff *ath12k_dp_rx_take_buffer(struct ath12k_dp *dp,
+					 struct ath12k_rx_desc_info *desc, bool copy)
+{
+	struct sk_buff *skb = xchg(&desc->skb, NULL);
+	struct ath12k_skb_rxcb *rxcb;
+
+	if (!skb)
+		return NULL;
+	rxcb = ATH12K_SKB_RXCB(skb);
+#ifdef CONFIG_ATH12K_ZTE_WOE
+	if (rxcb->woe_data) {
+		if (copy) {
+			dma_rmb();
+			memcpy(skb->data, rxcb->woe_data, DP_RX_BUFFER_SIZE);
+		}
+		rxcb->woe_data = NULL;
+		return skb;
+	}
+#endif
+	if (!rxcb->unmapped)
+		dma_unmap_single(dp->dev, rxcb->paddr, skb->len + skb_tailroom(skb),
+				 rxcb->reinjected ? DMA_TO_DEVICE : DMA_FROM_DEVICE);
+	rxcb->unmapped = true;
+	return skb;
+}
+EXPORT_SYMBOL(ath12k_dp_rx_take_buffer);
+
 /* Returns number of Rx buffers replenished */
 int ath12k_dp_rx_bufs_replenish(struct ath12k_dp *dp,
 				struct dp_rxdma_ring *rx_ring,
@@ -114,53 +145,56 @@ int ath12k_dp_rx_bufs_replenish(struct ath12k_dp *dp,
 	}
 
 	while (num_remain > 0) {
-		skb = dev_alloc_skb(DP_RX_BUFFER_SIZE +
-				    DP_RX_BUFFER_ALIGN_SIZE);
-		if (!skb)
-			break;
-
-		if (!IS_ALIGNED((unsigned long)skb->data,
-				DP_RX_BUFFER_ALIGN_SIZE)) {
-			skb_pull(skb,
-				 PTR_ALIGN(skb->data, DP_RX_BUFFER_ALIGN_SIZE) -
-				 skb->data);
-		}
-
-		paddr = dma_map_single(dp->dev, skb->data,
-				       skb->len + skb_tailroom(skb),
-				       DMA_FROM_DEVICE);
-		if (dma_mapping_error(dp->dev, paddr))
-			goto fail_free_skb;
+		struct ath12k_skb_rxcb *rxcb;
+		void *shared;
 
 		rx_desc = list_first_entry_or_null(used_list,
-						   struct ath12k_rx_desc_info,
-						   list);
+						   struct ath12k_rx_desc_info, list);
 		if (!rx_desc)
-			goto fail_dma_unmap;
-
-		rx_desc->skb = skb;
+			break;
 		cookie = rx_desc->cookie;
-
+		shared = ath12k_woe_rx_buffer(ab, cookie, &paddr);
+		skb = READ_ONCE(rx_desc->skb);
+		if (skb) {
+			/* A frame consumed by NPPT can reuse its unfilled skb. */
+			if (WARN_ON_ONCE(!shared || skb->len || skb_shared(skb) ||
+					 skb_cloned(skb)))
+				break;
+		} else {
+			skb = dev_alloc_skb(DP_RX_BUFFER_SIZE + DP_RX_BUFFER_ALIGN_SIZE);
+			if (!skb)
+				break;
+			skb_reserve(skb, PTR_ALIGN(skb->data, DP_RX_BUFFER_ALIGN_SIZE) - skb->data);
+		}
+		if (!shared) {
+			paddr = dma_map_single(dp->dev, skb->data, skb_tailroom(skb),
+					       DMA_FROM_DEVICE);
+			if (dma_mapping_error(dp->dev, paddr)) {
+				dev_kfree_skb_any(skb);
+				break;
+			}
+		}
 		desc = ath12k_hal_srng_src_get_next_entry(ab, srng);
-		if (!desc)
-			goto fail_dma_unmap;
-
-		list_del(&rx_desc->list);
-		ATH12K_SKB_RXCB(skb)->paddr = paddr;
-
+		if (!desc) {
+			if (!shared)
+				dma_unmap_single(dp->dev, paddr, skb_tailroom(skb),
+						 DMA_FROM_DEVICE);
+			if (skb != rx_desc->skb)
+				dev_kfree_skb_any(skb);
+			break;
+		}
+		list_del_init(&rx_desc->list);
+		rx_desc->skb = skb;
+		rxcb = ATH12K_SKB_RXCB(skb);
+		memset(rxcb, 0, sizeof(*rxcb));
+		rxcb->paddr = paddr;
+#ifdef CONFIG_ATH12K_ZTE_WOE
+		rxcb->woe_data = shared;
+#endif
 		num_remain--;
-
-		ath12k_hal_rx_buf_addr_info_set(dp->hal, desc, paddr, cookie,
-						mgr);
+		ath12k_hal_rx_buf_addr_info_set(dp->hal, desc, paddr, cookie, mgr);
 	}
 
-	goto out;
-
-fail_dma_unmap:
-	dma_unmap_single(dp->dev, paddr, skb->len + skb_tailroom(skb),
-			 DMA_FROM_DEVICE);
-fail_free_skb:
-	dev_kfree_skb_any(skb);
 out:
 	ath12k_hal_srng_access_end(ab, srng);
 
@@ -298,8 +332,15 @@ void ath12k_dp_rx_pdev_reo_cleanup(struct ath12k_base *ab)
 	struct ath12k_dp *dp = ath12k_ab_to_dp(ab);
 	int i;
 
-	for (i = 0; i < DP_REO_DST_RING_MAX; i++)
+	ath12k_woe_rx_unprepare(ab);
+	for (i = 0; i < DP_REO_DST_RING_MAX; i++) {
+		if (i == ATH12K_WOE_REO_RING && ath12k_woe_rx_ring_owned(ab)) {
+			/* Quarantine a ring whose device could still be writing. */
+			dp->reo_dst_ring[i].vaddr_unaligned = NULL;
+			continue;
+		}
 		ath12k_dp_srng_cleanup(ab, &dp->reo_dst_ring[i]);
+	}
 }
 
 int ath12k_dp_rx_pdev_reo_setup(struct ath12k_base *ab)
@@ -311,7 +352,8 @@ int ath12k_dp_rx_pdev_reo_setup(struct ath12k_base *ab)
 	for (i = 0; i < DP_REO_DST_RING_MAX; i++) {
 		ret = ath12k_dp_srng_setup(ab, &dp->reo_dst_ring[i],
 					   HAL_REO_DST, i, 0,
-					   DP_REO_DST_RING_SIZE);
+					   i == ATH12K_WOE_REO_RING ?
+					   ath12k_woe_reo_entries(ab) : DP_REO_DST_RING_SIZE);
 		if (ret) {
 			ath12k_warn(ab, "failed to setup reo_dst_ring\n");
 			goto err_reo_cleanup;
@@ -1365,7 +1407,20 @@ void ath12k_dp_rx_deliver_msdu(struct ath12k_pdev_dp *dp_pdev, struct napi_struc
 	bool is_mcbc = rxcb->is_mcbc;
 
 	peer = ath12k_dp_peer_find_by_peerid(dp_pdev, rxcb->peer_id);
+#ifdef CONFIG_ATH12K_ZTE_WOE
+	/* A peer ID can be reissued while a deferred REO frame waits for NAPI. */
+	if (rxcb->woe_rx_generation) {
+		struct ath12k_dp_link_peer *link;
 
+		guard(spinlock_bh)(&dp->dp_lock);
+		link = ath12k_dp_link_peer_search_by_id(dp, rxcb->peer_id);
+		if (!link || !peer || peer != link->dp_peer ||
+		    rxcb->woe_rx_generation != ath12k_woe_rx_generation(dp->ab, link)) {
+			dev_kfree_skb_any(msdu);
+			return;
+		}
+	}
+#endif
 	pubsta = peer ? peer->sta : NULL;
 
 	if (pubsta) {
