@@ -114,8 +114,13 @@ static int zx279133_idm_rx_track_page(struct zx279133_eth *eth,
 				eth->rx_page_map_high_water = eth->rx_page_map_count;
 			return 0;
 		}
-		if (WARN_ON(entry->key == key))
+		if (entry->key == key) {
+			if (net_ratelimit())
+				netdev_warn(eth->ndev,
+					    "RX page map duplicate DMA %pad (tracked %u)\n",
+					    &dma, eth->rx_page_map_count);
 			return -EBUSY;
+		}
 		slot = (slot + 1) & (ZX279133_IDM_RX_PAGE_MAP_SIZE - 1);
 	}
 
@@ -813,10 +818,15 @@ xsk_recycle:
 		replacement = page_pool_dev_alloc_pages(pool);
 		if (!replacement) {
 			u64_stats_inc(&stats->rx_page_alloc_failures);
-		} else if (zx279133_idm_rx_post_page(eth, replacement)) {
-			u64_stats_inc(&stats->rx_refill_post_failures);
-			zx279133_rx_recycle_page(replacement);
-			replacement = NULL;
+		} else {
+			int post_ret = zx279133_idm_rx_post_page(eth, replacement);
+
+			if (post_ret) {
+				u64_stats_inc(&stats->rx_refill_post_failures);
+				if (post_ret != -EBUSY)
+					zx279133_rx_recycle_page(replacement);
+				replacement = NULL;
+			}
 		}
 		if (replacement) {
 			refill++;
@@ -915,12 +925,17 @@ xsk_recycle:
 				zx279133_stats_rx_dropped(eth, ndev);
 			}
 			zx279133_idm_rx_sync_for_device(eth, page, len);
-			if (zx279133_idm_rx_post_page(eth, page)) {
-				u64_stats_inc(&stats->rx_refill_post_failures);
-				zx279133_rx_recycle_page(page);
-				zx279133_stats_rx_error(eth, ndev);
-			} else {
-				refill++;
+			{
+				int post_ret = zx279133_idm_rx_post_page(eth, page);
+
+				if (post_ret) {
+					u64_stats_inc(&stats->rx_refill_post_failures);
+					if (post_ret != -EBUSY)
+						zx279133_rx_recycle_page(page);
+					zx279133_stats_rx_error(eth, ndev);
+				} else {
+					refill++;
+				}
 			}
 		}
 
@@ -1274,12 +1289,17 @@ reuse_buffer:
 			goto release_desc;
 		}
 
-		if (zx279133_idm_rx_post_page(eth, page)) {
-			u64_stats_inc(&stats->rx_refill_post_failures);
-			zx279133_rx_recycle_page(page);
-			zx279133_stats_rx_error(eth, ndev);
-		} else {
-			refill++;
+		{
+			int post_ret = zx279133_idm_rx_post_page(eth, page);
+
+			if (post_ret) {
+				u64_stats_inc(&stats->rx_refill_post_failures);
+				if (post_ret != -EBUSY)
+					zx279133_rx_recycle_page(page);
+				zx279133_stats_rx_error(eth, ndev);
+			} else {
+				refill++;
+			}
 		}
 
 release_desc:
@@ -1335,7 +1355,7 @@ static int zx279133_idm_rx_alloc_post(struct zx279133_eth *eth)
 	if (!page)
 		return -ENOMEM;
 	ret = zx279133_idm_rx_post_page(eth, page);
-	if (ret)
+	if (ret && ret != -EBUSY)
 		zx279133_rx_recycle_page(page);
 	return ret;
 }
