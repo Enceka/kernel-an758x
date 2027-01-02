@@ -38,4 +38,11 @@ config ZTE_ZX279133_FNOFFLOAD
 	help
 	  Translate TC_SETUP_FT IPv4 and IPv6 flow rules to NPPT rules.
 
+config ZTE_ZX279133_DIRECT_GE
+	tristate "ZTE ZX279133 direct Gigabit Ethernet ports"
+	depends on ZTE_ZX279133_ETH
+	help
+	  Register the internal SMAC ports as independent netdevs sharing
+	  the NPPT Ethernet DMA rings.
+
 endif # NET_VENDOR_ZTE
