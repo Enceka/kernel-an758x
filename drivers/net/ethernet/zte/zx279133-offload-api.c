@@ -1399,10 +1399,6 @@ void zte_nppt_vlan_status(struct zte_nppt *np, u32 *rows, u32 *users,
 EXPORT_SYMBOL_GPL(zte_nppt_vlan_status);
 
 /* A configured VLAN must admit the first packet before any flow exists. */
-static const struct zte_nppt_vlan_row zx279133_vlan_board = {
-	.words = { 4290772992U, 65535, 4294967295U, 16383 },
-};
-
 static int zx279133_vlan_write_checked(struct zx279133_eth *eth, u16 vid,
 				       const struct zte_nppt_vlan_row *row)
 {
@@ -1418,21 +1414,22 @@ static int zx279133_vlan_write_checked(struct zx279133_eth *eth, u16 vid,
 	return memcmp(&check, row, sizeof(check)) ? -EIO : 0;
 }
 
-static int zx279133_vlan_board_check(struct zx279133_eth *eth)
+static int zx279133_vlan_board_check(struct zx279133_eth *eth,
+				     struct zte_nppt_vlan_row *board)
 {
-	struct zte_nppt_vlan_row row;
+	struct zte_nppt_vlan_row expected = zx279133_vlan_board_row(eth);
 	int ret;
 
-	ret = zx279133_native_vlan_get(eth, 0, &row);
+	ret = zx279133_native_vlan_get(eth, 0, board);
 	if (ret)
 		return ret;
-	return memcmp(&row, &zx279133_vlan_board, sizeof(row)) ? -ESTALE : 0;
+	return memcmp(board, &expected, sizeof(expected)) ? -ESTALE : 0;
 }
 
 int zx279133_vlan_config_replay(struct zx279133_eth *eth)
 {
 	struct zte_nppt *np = eth->flow_offload;
-	struct zte_nppt_vlan_row row;
+	struct zte_nppt_vlan_row board, row;
 	unsigned long vid;
 	int ret;
 
@@ -1443,7 +1440,7 @@ int zx279133_vlan_config_replay(struct zx279133_eth *eth)
 		return -EUCLEAN;
 	if (bitmap_empty(np->configured_vlans, VLAN_N_VID))
 		return 0;
-	ret = zx279133_vlan_board_check(eth);
+	ret = zx279133_vlan_board_check(eth, &board);
 	if (ret)
 		return ret;
 	for_each_set_bit(vid, np->configured_vlans, VLAN_N_VID) {
@@ -1452,13 +1449,13 @@ int zx279133_vlan_config_replay(struct zx279133_eth *eth)
 			return ret;
 		/* NP prepare cleared SDT0. Do not adopt another owner's row. */
 		if (memchr_inv(&row, 0, sizeof(row)) &&
-		    memcmp(&row, &zx279133_vlan_board, sizeof(row)))
+		    memcmp(&row, &board, sizeof(row)))
 			return -EBUSY;
-		ret = zx279133_vlan_write_checked(eth, vid, &zx279133_vlan_board);
+		ret = zx279133_vlan_write_checked(eth, vid, &board);
 		if (ret)
 			return ret;
 		/* An identical owned row can remain after a failed prepare. */
-		if (!memcmp(&row, &zx279133_vlan_board, sizeof(row)))
+		if (!memcmp(&row, &board, sizeof(row)))
 			continue;
 		np->vlan_originals[vid] = row;
 	}
@@ -1504,7 +1501,7 @@ static int zx279133_vlan_config_apply(struct zte_nppt *np,
 		bitmap_copy(np->configured_vlans, vids, VLAN_N_VID);
 		return 0;
 	}
-	ret = zx279133_vlan_board_check(eth);
+	ret = zx279133_vlan_board_check(eth, &board);
 	if (ret)
 		return ret;
 	changes = kvcalloc(count, sizeof(*changes), GFP_KERNEL);
@@ -1528,13 +1525,13 @@ static int zx279133_vlan_config_apply(struct zte_nppt *np,
 				if (ret)
 					goto out;
 				if (memchr_inv(&c->before, 0, sizeof(c->before)) &&
-				    memcmp(&c->before, &zx279133_vlan_board,
+				    memcmp(&c->before, &board,
 					   sizeof(c->before))) {
 					ret = -EBUSY;
 					goto out;
 				}
 			}
-			c->after = zx279133_vlan_board;
+			c->after = board;
 		}
 		for (attempted = 0; attempted < count;) {
 			struct vlan_change *c = &changes[attempted++];
@@ -1577,7 +1574,7 @@ restore_no_resync:
 		if (ret)
 			goto resync;
 		if (test_bit(vid, np->configured_vlans)) {
-			if (memcmp(&c->before, &zx279133_vlan_board, sizeof(c->before))) {
+			if (memcmp(&c->before, &board, sizeof(c->before))) {
 				ret = -ESTALE;
 				goto resync;
 			}
@@ -1587,7 +1584,7 @@ restore_no_resync:
 				ret = -EBUSY;
 				goto resync;
 			}
-			c->after = zx279133_vlan_board;
+			c->after = board;
 		}
 	}
 	for (attempted = 0; attempted < count;) {
@@ -3417,13 +3414,9 @@ struct zte_nppt_vlan *zte_nppt_vlan_get(struct zte_nppt *np, u16 vid)
 	if (!v)
 		return ERR_PTR(-ENOMEM);
 	v->vid = vid;
-	ret = zx279133_native_vlan_get(np->eth, 0, &base);
+	ret = zx279133_vlan_board_check(np->eth, &base);
 	if (ret)
 		goto fail;
-	if (memcmp(&base, &board, sizeof(base))) {
-		ret = -ESTALE;
-		goto fail;
-	}
 	ret = zx279133_native_vlan_get(np->eth, vid, &v->original);
 	if (ret)
 		goto fail;

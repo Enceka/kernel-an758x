@@ -636,9 +636,10 @@ int zx279133_native_vlan_set(struct zx279133_eth *eth, u16 vid,
 	return zx279133_native_sdt128_io(eth, 0, vid, data.words, true);
 }
 
-static bool zx279133_vlan_port_valid(u8 port)
+static bool zx279133_vlan_port_valid(const struct zx279133_eth *eth, u8 port)
 {
 	return port <= 7 || (port >= 16 && port <= 39) ||
+		(eth->zx201_tagging && port == ZX279133_ZX201_UNI_PORT) ||
 		(port >= 58 && port <= 63);
 }
 
@@ -648,7 +649,7 @@ int zx279133_native_vlan_mode_get(struct zx279133_eth *eth, u16 vid, u8 port,
 	struct zte_nppt_vlan_row row;
 	int ret;
 
-	if (!mode || !zx279133_vlan_port_valid(port))
+	if (!mode || !zx279133_vlan_port_valid(eth, port))
 		return -EINVAL;
 	ret = zx279133_native_vlan_get(eth, vid, &row);
 	if (!ret)
@@ -663,7 +664,7 @@ int zx279133_native_vlan_mode_set(struct zx279133_eth *eth, u16 vid, u8 port,
 	u32 shift;
 	int ret;
 
-	if (mode > 3 || !zx279133_vlan_port_valid(port))
+	if (mode > 3 || !zx279133_vlan_port_valid(eth, port))
 		return -EINVAL;
 	ret = zx279133_native_vlan_get(eth, vid, &row);
 	if (ret)

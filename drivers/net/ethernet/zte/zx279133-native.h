@@ -99,6 +99,8 @@ int zx279133_native_red_limits_set(struct zx279133_eth *eth, u16 queue,
 int zx279133_native_red_usage_full_get(struct zx279133_eth *eth, u16 queue,
 				       struct zte_nppt_red_usage_full *usage);
 
+struct zte_nppt_vlan_row zx279133_vlan_board_row(const struct zx279133_eth *eth);
+
 int zx279133_native_vlan_get(struct zx279133_eth *eth,
 			     u16 vid, struct zte_nppt_vlan_row *row);
 

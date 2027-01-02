@@ -760,9 +760,19 @@ static int zx279133_smmu0_write(struct zx279133_eth *eth, u32 addr_ind,
 #define ZX279133_GLOBAL_ERAM_BASE_BLOCK	16384
 #define ZX279133_WANID_BASE_BLOCK	16386
 
-static const u32 zx279133_vlan0_entry[ZX279133_SMMU0_WORDS] = {
-	0xffc00000, 0x0000ffff, 0xffffffff, 0x00003fff,
-};
+struct zte_nppt_vlan_row zx279133_vlan_board_row(const struct zx279133_eth *eth)
+{
+	struct zte_nppt_vlan_row row = {
+		.words = { 0xffc00000, 0x0000ffff, 0xffffffff, 0x00003fff },
+	};
+
+	/* PC 855..867 checks SDT0 before D20 maps UNI57 to XMAC0.
+	 * Give it the same pass-through action as the physical LAN ports.
+	 */
+	if (eth->zx201_tagging)
+		row.words[0] |= 3U << ((ZX279133_ZX201_UNI_PORT % 16) * 2);
+	return row;
+}
 
 /*
  * np_ppu_init() tail recovered from np.ko: the i-key response FIFO almost
@@ -2091,6 +2101,7 @@ out:
 
 int zx279133_vlan_runtime_prepare(struct zx279133_eth *eth)
 {
+	struct zte_nppt_vlan_row board = zx279133_vlan_board_row(eth);
 	u32 vlan_base = zx279133_eram_pre_qmg_block(eth,
 						    ZX279133_VLAN_ERAM_BASE_BLOCK);
 	u16 vid;
@@ -2128,8 +2139,7 @@ int zx279133_vlan_runtime_prepare(struct zx279133_eth *eth)
 	 */
 	ret = zx279133_smmu0_write(eth,
 				  vlan_base << 7,
-				  zx279133_vlan0_entry,
-				  ARRAY_SIZE(zx279133_vlan0_entry),
+				  board.words, ARRAY_SIZE(board.words),
 				  ZX279133_SMMU0_CMD_WRITE);
 	if (ret || eth->multi_port_mode)
 		return ret;
@@ -2138,8 +2148,7 @@ int zx279133_vlan_runtime_prepare(struct zx279133_eth *eth)
 	     vid <= ZX279133_LAN_TRANSPORT_VID_MAX; vid++) {
 		ret = zx279133_smmu0_write(eth,
 					  (vlan_base << 7) + vid * 128,
-					  zx279133_vlan0_entry,
-					  ARRAY_SIZE(zx279133_vlan0_entry),
+					  board.words, ARRAY_SIZE(board.words),
 					  ZX279133_SMMU0_CMD_WRITE);
 		if (ret)
 			return ret;
