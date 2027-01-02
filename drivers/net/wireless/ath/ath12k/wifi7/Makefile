@@ -18,4 +18,3 @@ ath12k_wifi7-y += core.o \
 		  hal_qcc2072.o
 
 ath12k_wifi7-$(CONFIG_ATH12K_AHB) += ahb.o
-ath12k_wifi7-$(CONFIG_ATH12K_ZTE_WOE) += woe.o

@@ -16,7 +16,7 @@ config ATH12K
 
 config ATH12K_ZTE_WOE
 	bool "ZTE NPPT wireless offload for QCN9224"
-	depends on ATH12K=y && ZTE_ZX279133_ETH=y
+	depends on ATH12K && ZTE_ZX279133_ETH=y
 	help
 	  Hand REO8 and TCL3/WBM4 to the ZX279133 WOE engine on PCI
 	  endpoints that specify zte,woe-offload in the device tree.
