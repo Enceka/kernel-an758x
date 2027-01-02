@@ -2880,7 +2880,7 @@ static void zx279133_wifi_cleanup_action(void *data)
 	struct zx279133_eth *eth = data;
 	unsigned int i;
 
-	unregister_switchdev_notifier(&eth->wifi_switchdev_nb);
+	unregister_switchdev_blocking_notifier(&eth->wifi_switchdev_nb);
 	unregister_netdevice_notifier(&eth->wifi_netdev_nb);
 	zte_wifi_offload_clear_rx_hook(zx279133_wifi_offload_rx_cb);
 	if (rcu_access_pointer(zx279133_wifi_primary_eth) == eth) {
@@ -3008,7 +3008,8 @@ int zx279133_wifi_init(struct zx279133_eth *eth)
 	}
 
 	eth->wifi_switchdev_nb.notifier_call = zx279133_wifi_switchdev_event;
-	ret = register_switchdev_notifier(&eth->wifi_switchdev_nb);
+	/* Deferred PORT_BRIDGE_FLAGS updates run on the blocking chain. */
+	ret = register_switchdev_blocking_notifier(&eth->wifi_switchdev_nb);
 	if (ret) {
 		unregister_netdevice_notifier(&eth->wifi_netdev_nb);
 		zte_wifi_offload_clear_rx_hook(zx279133_wifi_offload_rx_cb);

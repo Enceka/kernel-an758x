@@ -2770,6 +2770,26 @@ static void ieee80211_deliver_skb_to_local_stack(struct sk_buff *skb,
 	}
 }
 
+static bool ieee80211_rx_can_forward(struct ieee80211_rx_data *rx)
+{
+	struct ieee80211_sub_if_data *sdata = rx->sdata;
+	const struct ethhdr *ehdr = (const void *)rx->skb->data;
+
+	if ((READ_ONCE(sdata->flags) & IEEE80211_SDATA_DONT_BRIDGE_PACKETS) ||
+	    ehdr->h_proto == sdata->control_port_protocol)
+		return false;
+
+#if IS_ENABLED(CONFIG_ZTE_ZX279133_ETH) && IS_REACHABLE(CONFIG_BRIDGE)
+	/* An RX punt can miss the hardware isolation check or race a
+	 * deferred switchdev update. Internal forwarding bypasses br0.
+	 */
+	if (rx->skb->zte_wifi_punted && netif_is_bridge_port(sdata->dev))
+		return br_port_get_stp_state_rcu(sdata->dev) == BR_STATE_FORWARDING &&
+		       !br_port_flag_is_set(sdata->dev, BR_ISOLATED | BR_PORT_LOCKED);
+#endif
+	return true;
+}
+
 static void ieee80211_learn_peer(struct ieee80211_rx_data *rx,
 				 struct sta_info *dst, struct sk_buff *skb)
 {
@@ -2811,8 +2831,7 @@ ieee80211_deliver_skb(struct ieee80211_rx_data *rx)
 
 	if ((sdata->vif.type == NL80211_IFTYPE_AP ||
 	     sdata->vif.type == NL80211_IFTYPE_AP_VLAN) &&
-	    !(sdata->flags & IEEE80211_SDATA_DONT_BRIDGE_PACKETS) &&
-	    ehdr->h_proto != rx->sdata->control_port_protocol &&
+	    ieee80211_rx_can_forward(rx) &&
 	    (sdata->vif.type != NL80211_IFTYPE_AP_VLAN || !sdata->u.vlan.sta)) {
 		if (is_multicast_ether_addr(ehdr->h_dest) &&
 		    ieee80211_vif_get_num_mcast_if(sdata) != 0) {
@@ -5038,6 +5057,7 @@ static void ieee80211_rx_8023(struct ieee80211_rx_data *rx,
 	struct ieee80211_sta_rx_stats *stats;
 	struct ieee80211_rx_status *status = IEEE80211_SKB_RXCB(rx->skb);
 	struct link_sta_info *link_sta = rx->link_sta;
+	bool internal_forward = fast_rx->internal_forward;
 	struct sk_buff *skb = rx->skb;
 	void *sa = skb->data + ETH_ALEN;
 	void *da = skb->data;
@@ -5101,7 +5121,11 @@ static void ieee80211_rx_8023(struct ieee80211_rx_data *rx,
 	u64_stats_add(&stats->bytes, orig_len);
 	u64_stats_update_end(&stats->syncp);
 
-	if (fast_rx->internal_forward) {
+#if IS_ENABLED(CONFIG_ZTE_ZX279133_ETH)
+	if (skb->zte_wifi_punted && !ieee80211_rx_can_forward(rx))
+		internal_forward = false;
+#endif
+	if (internal_forward) {
 		struct sk_buff *xmit_skb = NULL;
 		struct sta_info *dsta;
 

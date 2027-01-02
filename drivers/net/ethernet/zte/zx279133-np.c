@@ -5785,8 +5785,10 @@ static int zx279133_ppu_wifi_d15_prepare(struct zx279133_eth *eth,
 	}
 
 	if (eth->woe_ext_desc_32b) {
-		/* Dual Overlay Variant B: ath12k QCN9224 (Zone G 8 + Zone E2 132) */
-		if (eth->is_zx279132 ||
+		/* Variant B (QCN9224, Zone G 8 + Zone E2 132) relies on D17
+		 * for same-VAP isolation and RX punts.
+		 */
+		if (eth->is_zx279132 || !eth->ppu_wifi_d17_loaded ||
 		    zx279133_ppu_check_idle_range(fw, ZX279133_PPU_WIFI_D18B_LOW_PC,
 						  ZX279133_PPU_WIFI_D18B_LOW_WORDS) ||
 		    zx279133_ppu_check_idle_range(fw, ZX279133_PPU_WIFI_D18A_PC,

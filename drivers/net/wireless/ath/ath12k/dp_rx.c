@@ -1419,6 +1419,8 @@ void ath12k_dp_rx_deliver_msdu(struct ath12k_pdev_dp *dp_pdev, struct napi_struc
 			dev_kfree_skb_any(msdu);
 			return;
 		}
+		/* Apply the same forwarding policy as an IDM Ethernet copy. */
+		msdu->zte_wifi_punted = 1;
 	}
 #endif
 	pubsta = peer ? peer->sta : NULL;
