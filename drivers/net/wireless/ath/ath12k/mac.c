@@ -9839,6 +9839,20 @@ static int ath12k_mac_start(struct ath12k *ar)
 		goto err;
 	}
 
+	if (pdev->cap.supported_bands == WMI_HOST_WLAN_2GHZ_CAP &&
+	    ab->fw_mode == ATH12K_QMI_FIRMWARE_MODE_NORMAL) {
+		u32 threshold;
+
+		if (!device_property_read_u32(ab->dev, "qcom,ath12k-2ghz-cca-threshold",
+					      &threshold)) {
+			ret = ath12k_wmi_pdev_set_param(ar, WMI_PDEV_PARAM_CCA_THRESHOLD,
+							threshold, pdev->pdev_id);
+			if (ret)
+				ath12k_warn(ab, "failed to configure 2 GHz CCA threshold: %d\n",
+					    ret);
+		}
+	}
+
 	ar->num_started_vdevs = 0;
 	ar->num_created_vdevs = 0;
 	ar->num_peers = 0;
